@@ -7,6 +7,10 @@
 !/src/main/java/io/elasticore/sample/petstore/application/PurchaseOrderService.java
 !/src/main/java/io/elasticore/sample/petstore/application/CustomerService.java
 !/src/main/java/io/elasticore/sample/petstore/adapter/in/web/shop/*.java
+# The contract tests (testCode: contract) are regenerated too; the one the sample edited is kept.
+/src/test/java/io/elasticore/sample/petstore/*ContractSupport.java
+/src/test/java/io/elasticore/sample/petstore/*ContractTest.java
+!/src/test/java/io/elasticore/sample/petstore/PurchaseOrderContractTest.java
 
 /src/main/ts/
 /src/main/resources/blueprint/*.md
@@ -23,3 +27,13 @@ web/node_modules/
 # The message bundle the generator writes beside the error handler; a
 # translation next to it (..._ko.properties) is the developer's and is kept.
 /src/main/resources/i18n/*-messages.properties
+# The label bundle, every file of it generated from @label(en=...) (elasticore-dsl-guide.md 2).
+/src/main/resources/i18n/*-labels.properties
+/src/main/resources/i18n/*-labels_*.properties
+# What GET /schema/info answers from (config: schemaInfo: model, elasticore-env-guide.md 6-6).
+/src/main/resources/elasticore/*-schema.json
+
+# What the generator last wrote, merged against (elasticore-env-guide.md 9-2). A project
+# commits it with its generated files; this one keeps most of those out of git and
+# regenerates them on every build, so the base (.elasticore/generated-base.zip) stays local with them.
+/.elasticore/

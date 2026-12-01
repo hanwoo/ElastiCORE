@@ -49,6 +49,10 @@ public class ElastiCorePluginTest {
         // TypeScript is a second output, not a language to choose, so its
         // task is registered always - running it stays opt-in.
         assertTrue(output.contains("elcore3ts "), output);
+        // And the check before a 2.x project moves, run only when asked.
+        assertTrue(output.contains("elcoreMigrationCheck - Reports what the first 3.0 build"), output);
+        // And the check for CI.
+        assertTrue(output.contains("elcoreValidate - Checks the DSL"), output);
     }
 
     @Test
@@ -59,12 +63,13 @@ public class ElastiCorePluginTest {
 
         String reported = reportOf(run("reportElcore"));
 
-        // This is the promise the whole opt-in design rests on. A default of
-        // "layered" would read identically here and would not be the same
-        // thing: it would send a value down a channel that used to be silent,
-        // and every existing project would become one that is choosing.
+        // The plugin invents no declaration: the generator tells a build that
+        // said nothing from one that chose, and only then checks whether the
+        // project holds 2.x's code before writing the 3.0 code over it.
         assertTrue(!reported.contains("elasticore.architecture"), reported);
         assertTrue(!reported.contains("elasticore.language"), reported);
+        assertTrue(!reported.contains("elasticore.rules.v2"), reported);
+        assertTrue(!reported.contains("elasticore.rules.v3"), reported);
         assertTrue(reported.contains("elasticore.base.path"), reported);
     }
 
@@ -116,6 +121,205 @@ public class ElastiCorePluginTest {
                 "elasticore { architecture = 'hexagonal'; suppress = ['spring-api-errors', 'jpa-comment'] }",
                 REPORTER);
         assertTrue(reportOf(run("reportElcore")).contains("elasticore.publisher.suppress=spring-api-errors,jpa-comment"));
+    }
+
+    @Test
+    @DisplayName("merging edited generated files is passed as said, and left to the generator when unsaid")
+    public void mergeIsPassed() throws IOException {
+        writeSettings("single");
+        writeBuild("plugins { id 'io.elasticore' }", "elasticore { merge = true }", REPORTER);
+        assertTrue(reportOf(run("reportElcore")).contains("elasticore.merge=true"));
+
+        writeBuild("plugins { id 'io.elasticore' }", "elasticore { merge = false }", REPORTER);
+        assertTrue(reportOf(run("reportElcore")).contains("elasticore.merge=false"));
+
+        writeBuild("plugins { id 'io.elasticore' }", "elasticore { }", REPORTER);
+        String reported = reportOf(run("reportElcore"));
+        assertTrue(!reported.contains("elasticore.merge"), reported);
+    }
+
+    @Test
+    @DisplayName("a name for the Ossie model is passed, and only when one is given")
+    public void theOssieNameIsPassed() throws IOException {
+        writeSettings("single");
+        writeBuild("plugins { id 'io.elasticore' }",
+                "elasticore { rules = ['ossie-export']; ossieName = 'acme_erp' }",
+                REPORTER);
+        assertTrue(reportOf(run("reportElcore")).contains("elasticore.ossie.name=acme_erp"));
+
+        // Unset, the exporter names the model after its domains, as before.
+        writeBuild("plugins { id 'io.elasticore' }", "elasticore { rules = ['ossie-export'] }", REPORTER);
+        String reported = reportOf(run("reportElcore"));
+        assertTrue(!reported.contains("elasticore.ossie.name"), reported);
+    }
+
+    @Test
+    @DisplayName("runtimePackages is passed as from=to pairs, and only when given")
+    public void theRuntimePackagesArePassed() throws IOException {
+        writeSettings("single");
+        writeBuild(
+                "plugins { id 'io.elasticore' }",
+                "elasticore {\n"
+                        + "    architecture = 'hexagonal'\n"
+                        + "    runtimePackages = [\n"
+                        + "        'io.elasticore.springboot3': 'com.test.springboot',\n"
+                        + "        'io.elasticore.runtime'    : 'com.test.runtime',\n"
+                        + "        'io.elasticore.base.util'  : 'com.test.util',\n"
+                        + "    ]\n"
+                        + "}",
+                RULE_ENGINE_REPORTER);
+        String reported = run("reportRuleEngine").getOutput();
+        // Every task that runs the rule engine gets it ...
+        for (String task :
+                new String[] {"elcore3", "elcore3ts", "elcoreDdl", "elcoreMigrationCheck", "elcoreValidate"}) {
+            assertTrue(
+                    reported.contains("<<<" + task + ":elasticore.runtime.packages="
+                            + "io.elasticore.base.util=com.test.util,io.elasticore.runtime=com.test.runtime,"
+                            + "io.elasticore.springboot3=com.test.springboot>>>"),
+                    task + ": " + reported);
+        }
+        // ... and the 2.x generator, which never rewrites, does not.
+        assertTrue(reported.contains("<<<elcore:none>>>"), reported);
+
+        // Unset, nothing is passed and the generated code is what it always was.
+        writeBuild("plugins { id 'io.elasticore' }", "elasticore { architecture = 'hexagonal' }", RULE_ENGINE_REPORTER);
+        reported = run("reportRuleEngine").getOutput();
+        assertTrue(!reported.contains("elasticore.runtime.packages"), reported);
+    }
+
+    /** Each generation task's runtimePackages property, as <<<task:value>>> or <<<task:none>>>. */
+    private static final String RULE_ENGINE_REPORTER = "tasks.register('reportRuleEngine') {\n"
+            + "    doLast {\n"
+            + "        ['elcore', 'elcore3', 'elcore3ts', 'elcoreDdl', 'elcoreMigrationCheck', 'elcoreValidate'].each { n ->\n"
+            + "            def v = tasks.getByName(n).systemProperties['elasticore.runtime.packages']\n"
+            + "            println '<<<' + n + ':' + (v == null ? 'none' : 'elasticore.runtime.packages=' + v) + '>>>'\n"
+            + "        }\n"
+            + "    }\n"
+            + "}";
+
+    @Test
+    @DisplayName("with runtimePackages the GraphQL schema writer is the project's copy of it")
+    public void theGraphQlWriterFollowsTheRuntimePackages() throws IOException {
+        String writer = "tasks.register('reportWriter') {\n"
+                + "    doLast { println '<<<' + tasks.getByName('elcoreGraphQl').mainClass.get() + '>>>' }\n"
+                + "}";
+        writeSettings("single");
+        writeBuild(
+                "plugins { id 'io.elasticore' }",
+                "elasticore { runtimePackages = ['io.elasticore.springboot3': 'com.test.springboot',"
+                        + " 'io.elasticore.springboot3.graphql': 'com.test.gql'] }",
+                writer);
+        assertEquals("com.test.gql.GraphQlSchemaWriter", reportOf(run("reportWriter")));
+
+        writeBuild(
+                "plugins { id 'io.elasticore' }",
+                "elasticore { runtimePackages = ['io.elasticore.springboot3': 'com.test.springboot'] }",
+                writer);
+        assertEquals("com.test.springboot.graphql.GraphQlSchemaWriter", reportOf(run("reportWriter")));
+
+        writeBuild("plugins { id 'io.elasticore' }", writer);
+        assertEquals("io.elasticore.springboot3.graphql.GraphQlSchemaWriter", reportOf(run("reportWriter")));
+    }
+
+    @Test
+    @DisplayName("a runtimePackages key outside io.elasticore, or a value that is no package, fails the build")
+    public void aMistypedRuntimePackageFails() throws IOException {
+        writeSettings("single");
+        writeBuild(
+                "plugins { id 'io.elasticore' }",
+                "elasticore { runtimePackages = ['com.acme.runtime': 'com.test.runtime'] }");
+        String key = runAndFail("help").getOutput();
+        assertTrue(key.contains("the key 'com.acme.runtime' is not an ElastiCORE runtime package"), key);
+
+        writeBuild(
+                "plugins { id 'io.elasticore' }",
+                "elasticore { runtimePackages = ['io.elasticore.runtime': 'com.1test'] }");
+        String value = runAndFail("help").getOutput();
+        assertTrue(
+                value.contains("the value 'com.1test' of 'io.elasticore.runtime' is not a Java package name"), value);
+
+        // The code may be Kotlin: a Kotlin keyword is no package name there.
+        writeBuild(
+                "plugins { id 'io.elasticore' }",
+                "elasticore { runtimePackages = ['io.elasticore.runtime': 'com.fun.rt'] }");
+        String kotlin = runAndFail("help").getOutput();
+        assertTrue(kotlin.contains("the value 'com.fun.rt' of 'io.elasticore.runtime'"), kotlin);
+
+        // A value under io.elasticore could be a key's, or under one: rewritten twice.
+        writeBuild(
+                "plugins { id 'io.elasticore' }",
+                "elasticore { runtimePackages = ['io.elasticore.springboot3': 'io.elasticore.x',"
+                        + " 'io.elasticore.x.security': 'com.b'] }");
+        String under = runAndFail("help").getOutput();
+        assertTrue(
+                under.contains("the value 'io.elasticore.x' of 'io.elasticore.springboot3' is under io.elasticore"),
+                under);
+    }
+
+    @Test
+    @DisplayName("runtimePackages beside output = 'v2' is said to be ignored, and not passed")
+    public void theRuntimePackagesAreIgnoredForTheTwoXCode() throws IOException {
+        writeSettings("single");
+        writeBuild(
+                "plugins { id 'io.elasticore' }",
+                "elasticore { output = 'v2'; runtimePackages = ['io.elasticore.runtime': 'com.test.runtime'] }",
+                RULE_ENGINE_REPORTER);
+        BuildResult result = run("reportRuleEngine");
+        assertTrue(result.getOutput().contains("runtimePackages is ignored"), result.getOutput());
+        // elcore3 by hand writes the 2.x-compatible code here: no task is told.
+        assertTrue(!result.getOutput().contains("elasticore.runtime.packages="), result.getOutput());
+        assertTrue(result.getOutput().contains("<<<elcore3:none>>>"), result.getOutput());
+    }
+
+    @Test
+    @DisplayName("ddl comments are passed when they are on, and not otherwise")
+    public void theDdlCommentsArePassedWhenOn() throws IOException {
+        writeSettings("single");
+        writeBuild(
+                "plugins { id 'io.elasticore' }",
+                "elasticore { ddl { databases = ['h2']; comments = true } }",
+                REPORTER);
+        assertTrue(reportOf(run("reportElcore")).contains("elasticore.ddl.comments=true"));
+
+        // Off, as by default: a state written without comments stays without them.
+        writeBuild(
+                "plugins { id 'io.elasticore' }",
+                "elasticore { ddl { databases = ['h2']; comments = false } }",
+                REPORTER);
+        String reported = reportOf(run("reportElcore"));
+        assertTrue(!reported.contains("elasticore.ddl.comments"), reported);
+        writeBuild("plugins { id 'io.elasticore' }", "elasticore { ddl { databases = ['h2'] } }", REPORTER);
+        reported = reportOf(run("reportElcore"));
+        assertTrue(!reported.contains("elasticore.ddl.comments"), reported);
+    }
+
+    @Test
+    @DisplayName("the Oracle version the DDL is for is passed when said, and not otherwise")
+    public void theOracleVersionIsPassedWhenSaid() throws IOException {
+        writeSettings("single");
+        writeBuild(
+                "plugins { id 'io.elasticore' }",
+                "elasticore { ddl { databases = ['oracle']; oracleVersion = 23 } }",
+                REPORTER);
+        assertTrue(reportOf(run("reportElcore")).contains("elasticore.ddl.oracleVersion=23"));
+
+        // Unset, as by default: the DDL is for an Oracle below 23.
+        writeBuild("plugins { id 'io.elasticore' }", "elasticore { ddl { databases = ['oracle'] } }", REPORTER);
+        String reported = reportOf(run("reportElcore"));
+        assertTrue(!reported.contains("elasticore.ddl.oracleVersion"), reported);
+    }
+
+    @Test
+    @DisplayName("the guides' language is passed, and only when one is given")
+    public void theGuidesLanguageIsPassed() throws IOException {
+        writeSettings("single");
+        writeBuild("plugins { id 'io.elasticore' }", "elasticore { guides = 'ko' }", REPORTER);
+        assertTrue(reportOf(run("reportElcore")).contains("elasticore.guides=ko"));
+
+        // Unset, the generator copies the English guides.
+        writeBuild("plugins { id 'io.elasticore' }", "elasticore { architecture = 'hexagonal' }", REPORTER);
+        String reported = reportOf(run("reportElcore"));
+        assertTrue(!reported.contains("elasticore.guides"), reported);
     }
 
     @Test
@@ -250,7 +454,7 @@ public class ElastiCorePluginTest {
     }
 
     @Test
-    @DisplayName("compilation waits for generation")
+    @DisplayName("compilation waits for generation - the rule engine, by default")
     public void compileDependsOnGeneration() throws IOException {
         writeSettings("single");
         writeBuild("plugins { id 'io.elasticore'; id 'java' }");
@@ -259,11 +463,131 @@ public class ElastiCorePluginTest {
 
         // Gradle is otherwise free to compile the previous tree, whose symptom
         // is a compile error in generated code that no longer matches the
-        // model and whose cause is invisible from there. ":elcore SKIPPED",
-        // not ":elcore" - the loose form is also satisfied by :elcore3, which
-        // an audit pointed out makes the assertion unable to say WHICH
-        // generator got wired.
+        // model and whose cause is invisible from there. Since 3.0.261028-rc3 a
+        // build that declares nothing is on the rule engine: ":elcore3
+        // SKIPPED", and not the 2.x generator - ":elcore SKIPPED" exactly,
+        // since the loose ":elcore" is also satisfied by :elcore3.
+        assertTrue(output.contains(":elcore3 SKIPPED"), output);
+        assertTrue(!output.contains(":elcore SKIPPED"), output);
+    }
+
+    @Test
+    @DisplayName("a build that keeps 2.x's code waits for the 2.x generator, and says so to elcore3")
+    public void outputV2KeepsTheTwoXGenerator() throws IOException {
+        writeSettings("single");
+        writeBuild("plugins { id 'io.elasticore'; id 'java' }",
+                "elasticore { output = 'v2' }",
+                REPORTER);
+
+        String output = run("compileJava", "--dry-run").getOutput();
         assertTrue(output.contains(":elcore SKIPPED"), output);
+        assertTrue(!output.contains(":elcore3 SKIPPED"), output);
+
+        // elcore3 run by hand on the same project writes the 2.x-compatible
+        // code too, rather than the default it would otherwise take.
+        String reported = reportOf(run("reportElcore"));
+        assertTrue(reported.contains("elasticore.rules.v2=true"), reported);
+        assertTrue(!reported.contains("elasticore.rules.v3"), reported);
+    }
+
+    @Test
+    @DisplayName("a build that keeps 2.x's code may export the Ossie model, and still not add rule sets of its own")
+    public void outputV2KeepsTheOssieExport() throws IOException {
+        writeSettings("single");
+        writeBuild(
+                "plugins { id 'io.elasticore'; id 'java' }",
+                "elasticore { output = 'v2'; rules = ['ossie-export'] }",
+                REPORTER);
+
+        String output = run("compileJava", "--dry-run").getOutput();
+        assertTrue(output.contains(":elcore SKIPPED"), output);
+        String reported = reportOf(run("reportElcore"));
+        assertTrue(reported.contains("elasticore.rules.v2=true"), reported);
+        assertTrue(reported.contains("elasticore.publisher.rules.add=ossie-export"), reported);
+
+        writeBuild(
+                "plugins { id 'io.elasticore'; id 'java' }",
+                "elasticore { output = 'v2'; rules = ['ossie-export', 'com.acme.rules.AcmeRules'] }");
+        String refused = runAndFail("compileJava", "--dry-run").getOutput();
+        assertTrue(refused.contains("output = 'v2'") && refused.contains("and rules"), refused);
+    }
+
+    @Test
+    @DisplayName(
+            "the DDL of a build keeping 2.x's code comes with elcore, and before the resources only when it generates before compiling")
+    public void theDdlFollowsTheBuildsGeneration() throws IOException {
+        writeSettings("single");
+        writeBuild(
+                "plugins { id 'io.elasticore'; id 'java' }",
+                "elasticore { output = 'v2'; ddl { databases = ['h2'] } }");
+        String resources = run("processResources", "--dry-run").getOutput();
+        assertTrue(resources.contains(":elcoreDdl SKIPPED"), resources);
+        String elcore = run("elcore", "--dry-run").getOutput();
+        assertTrue(elcore.contains(":elcoreDdl SKIPPED"), elcore);
+
+        // Generation only by hand: a build copies its resources without loading the model.
+        writeBuild(
+                "plugins { id 'io.elasticore'; id 'java' }",
+                "elasticore { output = 'v2'; generateBeforeCompile = false; ddl { databases = ['h2'] } }");
+        resources = run("processResources", "--dry-run").getOutput();
+        assertTrue(!resources.contains(":elcoreDdl"), resources);
+        elcore = run("elcore", "--dry-run").getOutput();
+        assertTrue(elcore.contains(":elcoreDdl SKIPPED"), "elcore still writes the DDL: " + elcore);
+    }
+
+    @Test
+    @DisplayName("output = 'v3' is passed as the choice it is")
+    public void outputV3IsPassed() throws IOException {
+        writeSettings("single");
+        writeBuild("plugins { id 'io.elasticore' }",
+                "elasticore { output = 'v3' }",
+                REPORTER);
+
+        String reported = reportOf(run("reportElcore"));
+        assertTrue(reported.contains("elasticore.rules.v3=true"), reported);
+        assertTrue(!reported.contains("elasticore.rules.v2"), reported);
+    }
+
+    @Test
+    @DisplayName("graphql: in blueprint/env.yml wires the schema writer as it does in a domain's env.yml")
+    public void theRootEnvTurnsTheGraphQlWriterOn() throws IOException {
+        writeSettings("single");
+        writeBuild("plugins { id 'java'; id 'io.elasticore' }");
+        write(
+                "src/main/resources/blueprint/shop/env.yml",
+                "elasticore:\n  config:\n    domainName: shop\n  namespace:\n    dto:\n");
+        String none = run("processResources", "--dry-run").getOutput();
+        assertTrue(!none.contains(":elcoreGraphQl"), none);
+
+        // Every domain inherits blueprint/env.yml (issue 248), so graphql: there is graphql: in each.
+        write(
+                "src/main/resources/blueprint/env.yml",
+                "elasticore:\n  config:\n    mode: jpa\n    graphql:\n      enable: true\n      path: /graphql\n");
+        String root = run("processResources", "--dry-run").getOutput();
+        assertTrue(root.contains(":elcoreGraphQl SKIPPED"), root);
+
+        // As in the domain's own file, which it did before.
+        write("src/main/resources/blueprint/env.yml", "elasticore:\n  config:\n    mode: jpa\n");
+        write(
+                "src/main/resources/blueprint/shop/env.yml",
+                "elasticore:\n  config:\n    domainName: shop\n    graphql:\n      enable: true\n");
+        String domain = run("processResources", "--dry-run").getOutput();
+        assertTrue(domain.contains(":elcoreGraphQl SKIPPED"), domain);
+    }
+
+    @Test
+    @DisplayName("2.x's code cannot be asked of a hexagon, and an unknown output is refused")
+    public void outputV2RefusesWhatOnlyTheRuleEngineReads() throws IOException {
+        writeSettings("single");
+        writeBuild("plugins { id 'io.elasticore'; id 'java' }",
+                "elasticore { output = 'v2'; architecture = 'hexagonal' }");
+        String refused = runAndFail("compileJava", "--dry-run").getOutput();
+        assertTrue(refused.contains("output = 'v2'"), refused);
+
+        writeBuild("plugins { id 'io.elasticore'; id 'java' }",
+                "elasticore { output = 'v4' }");
+        String unknown = runAndFail("compileJava", "--dry-run").getOutput();
+        assertTrue(unknown.contains("'v3' (the default) or 'v2'"), unknown);
     }
 
     @Test
@@ -293,11 +617,18 @@ public class ElastiCorePluginTest {
         // Registered, never run by a build: the client went stale after every model change.
         assertTrue(!off.contains(":elcore3ts"), off);
 
-        writeBuild("plugins { id 'io.elasticore'; id 'java' }",
+        writeBuild(
+                "plugins { id 'io.elasticore'; id 'java' }",
                 "elasticore { architecture = 'hexagonal'; typescriptClient = true }",
                 "tasks.register('reportElcore3') {\n"
                         + "    doLast {\n"
                         + "        def t = tasks.getByName('elcore3')\n"
+                        + "        println '<<<' + t.systemProperties.collect { k, v -> k + '=' + v }.join(';') + '>>>'\n"
+                        + "    }\n"
+                        + "}",
+                "tasks.register('reportElcore3ts') {\n"
+                        + "    doLast {\n"
+                        + "        def t = tasks.getByName('elcore3ts')\n"
                         + "        println '<<<' + t.systemProperties.collect { k, v -> k + '=' + v }.join(';') + '>>>'\n"
                         + "    }\n"
                         + "}");
@@ -308,10 +639,48 @@ public class ElastiCorePluginTest {
         assertTrue(on.indexOf(":elcore3ts SKIPPED") < on.indexOf(":compileJava SKIPPED"), on);
         // elcore3 is told, so it does not warn of a client it did not refresh.
         assertTrue(reportOf(run("reportElcore3")).contains("elasticore.rules.tsWithBuild=true"));
+        // And so is the client's run: what the server's run said about the DSL is not said twice (issue 370).
+        assertTrue(reportOf(run("reportElcore3ts")).contains("elasticore.rules.tsWithBuild=true"));
     }
 
     @Test
+    @DisplayName("elcoreValidate runs the build's own configuration as a check, and never with the build")
+    public void theValidationIsTheBuildsOwnCheck() throws IOException {
+        writeSettings("single");
+        writeBuild(
+                "plugins { id 'io.elasticore'; id 'java' }",
+                "elasticore { architecture = 'hexagonal'; language = 'java' }",
+                "tasks.register('reportValidate') {\n"
+                        + "    doLast {\n"
+                        + "        def t = tasks.getByName('elcoreValidate')\n"
+                        + "        println '<<<' + t.systemProperties.collect { k, v -> k + '=' + v }.join(';') + '>>>'\n"
+                        + "    }\n"
+                        + "}");
+        String build = run("compileJava", "--dry-run").getOutput();
+        assertTrue(!build.contains(":elcoreValidate"), build);
+        String plain = reportOf(run("reportValidate"));
+        assertTrue(plain.contains("elasticore.validate=true"), plain);
+        assertTrue(plain.contains("elasticore.architecture=hexagonal"), plain);
+        assertTrue(!plain.contains("elasticore.validate.strict"), plain);
+        assertTrue(reportOf(run("reportValidate", "-Pstrict")).contains("elasticore.validate.strict=true"));
 
+        // A build that keeps 2.x's code: the 2.x generator's own check.
+        writeBuild(
+                "plugins { id 'io.elasticore'; id 'java' }",
+                "elasticore { output = 'v2' }",
+                "tasks.register('reportValidate') {\n"
+                        + "    doLast {\n"
+                        + "        def t = tasks.getByName('elcoreValidate')\n"
+                        + "        println '<<<' + t.mainClass.get() + ';' + t.systemProperties.collect { k, v -> k + '=' + v }"
+                        + ".join(';') + '>>>'\n"
+                        + "    }\n"
+                        + "}");
+        String twoX = reportOf(run("reportValidate"));
+        assertTrue(twoX.startsWith("io.elasticore.base.extract.ModelExtractor;"), twoX);
+        assertTrue(twoX.contains("mode=valid"), twoX);
+    }
+
+    @Test
     @DisplayName("turning the ordering off leaves compilation alone")
     public void theOrderingCanBeDeclined() throws IOException {
         writeSettings("single");
@@ -360,6 +729,15 @@ public class ElastiCorePluginTest {
                 .withArguments(withStacktrace)
                 .forwardOutput()
                 .build();
+    }
+
+    private BuildResult runAndFail(String... arguments) {
+        return GradleRunner.create()
+                .withProjectDir(projectDir.toFile())
+                .withPluginClasspath()
+                .withArguments(arguments)
+                .forwardOutput()
+                .buildAndFail();
     }
 
     private void writeSettings(String name, String... modules) throws IOException {

@@ -80,8 +80,34 @@ public final class RuleCatalog {
         return java.util.Collections.unmodifiableSet(bundles.keySet());
     }
 
+    /** The set names a name stands for: a bundle's, through the bundles it names; a set or class name itself. */
+    public java.util.Set<String> setNamesOf(String name) {
+        java.util.Set<String> out = new java.util.LinkedHashSet<String>();
+        if (bundles.containsKey(name)) {
+            for (String member : bundles.get(name)) out.addAll(setNamesOf(member));
+        } else {
+            out.add(name);
+        }
+        return out;
+    }
+
+    /**
+     * The rule sets removed in 3.1 (issue 370): domainService:,
+     * processManager: and @specification are written by hand now. A selection
+     * that still names one runs without it rather than stopping the build;
+     * the generator says so once (RemovedDsl).
+     */
+    private static final java.util.Set<String> REMOVED = java.util.Collections.unmodifiableSet(
+            new java.util.LinkedHashSet<String>(java.util.Arrays.asList("ddd-specification", "ddd-domain-service")));
+
+    /** Whether a name is a rule set removed in 3.1, which a selection may still list. */
+    public static boolean removed(String name) {
+        return name != null && REMOVED.contains(name.trim());
+    }
+
     private List<CodeRules> resolve(String name) {
         List<CodeRules> result = new ArrayList<CodeRules>();
+        if (removed(name) && !sets.containsKey(name.trim())) return result;
         if (bundles.containsKey(name)) {
             for (String member : bundles.get(name)) {
                 result.addAll(resolve(member));
@@ -199,11 +225,6 @@ public final class RuleCatalog {
                 return new io.elasticore.base.model.pub.rules.ddd.DddFactoryRules();
             }
         });
-        c.register("ddd-specification", new Factory() {
-            public CodeRules create() {
-                return new io.elasticore.base.model.pub.rules.ddd.DddSpecificationRules();
-            }
-        });
         c.register("ddd-repository-port", new Factory() {
             public CodeRules create() {
                 return new io.elasticore.base.model.pub.rules.ddd.DddRepositoryPortRules();
@@ -227,6 +248,49 @@ public final class RuleCatalog {
                 return new io.elasticore.base.model.pub.rules.base.ServiceAccessRules();
             }
         });
+        // states: in the layered CoreService (issue 320): a command per move, the delete guard, @stamp.
+        // Writes nothing under the DDD bundles, whose roots have a behaviour class for it.
+        c.register("jpa-service-state", new Factory() {
+            @Override
+            public CodeRules create() {
+                return new io.elasticore.base.model.pub.rules.base.ServiceStateRules();
+            }
+        });
+        // @signin(refresh=request): a filter that reads the signed-in row again on each request.
+        c.register("spring-signin-refresh", new Factory() {
+            @Override
+            public CodeRules create() {
+                return new io.elasticore.base.model.pub.rules.base.SignInRefreshRules();
+            }
+        });
+        // @onDelete(cascade | restrict | setNull), carried out by the deleted row's CoreService.
+        // @count(Comment.post), kept by the counted row's CoreService.
+        c.register("jpa-count", new Factory() {
+            @Override
+            public CodeRules create() {
+                return new io.elasticore.base.model.pub.rules.base.CountRules();
+            }
+        });
+        // html fields cleaned by the CoreService before the row is written (jsoup's Safelist), @plain copies.
+        c.register("jpa-html", new Factory() {
+            @Override
+            public CodeRules create() {
+                return new io.elasticore.base.model.pub.rules.base.HtmlRules();
+            }
+        });
+        // @encrypt fields kept encrypted in their column (the runtime's converter or type handler), blind indexes.
+        c.register("jpa-encrypt", new Factory() {
+            @Override
+            public CodeRules create() {
+                return new io.elasticore.base.model.pub.rules.base.EncryptRules();
+            }
+        });
+        c.register("jpa-on-delete", new Factory() {
+            @Override
+            public CodeRules create() {
+                return new io.elasticore.base.model.pub.rules.base.OnDeleteRules();
+            }
+        });
         c.register("jpa-value-object-boundary", new Factory() {
             public CodeRules create() {
                 return new io.elasticore.base.model.pub.rules.base.ValueObjectBoundaryRules();
@@ -237,9 +301,12 @@ public final class RuleCatalog {
                 return new io.elasticore.base.model.pub.rules.base.ApiErrorRules();
             }
         });
-        c.register("ddd-domain-service", new Factory() {
+        // GraphQL controllers, where a domain's env.yml turns graphql.enable on;
+        // nothing otherwise, so every v3 bundle can carry it.
+        c.register("spring-graphql", new Factory() {
+            @Override
             public CodeRules create() {
-                return new io.elasticore.base.model.pub.rules.ddd.DddDomainServiceRules();
+                return new io.elasticore.base.model.pub.rules.graphql.GraphQlRules();
             }
         });
         c.register("ddd-outbox", new Factory() {
@@ -441,6 +508,69 @@ public final class RuleCatalog {
             }
         });
 
+        // MyBatis (env.yml mode: mybatis): the entity without JPA, its mapper
+        // interface and XML, the service over them and the schema.
+        c.register("mybatis-entity-file", new Factory() {
+            public CodeRules create() {
+                return new io.elasticore.base.model.pub.rules.mybatis.MyBatisEntityFileRules();
+            }
+        });
+        c.register("mybatis-mapper", new Factory() {
+            public CodeRules create() {
+                return new io.elasticore.base.model.pub.rules.mybatis.MyBatisMapperRules();
+            }
+        });
+        c.register("mybatis-mapper-members", new Factory() {
+            public CodeRules create() {
+                return new io.elasticore.base.model.pub.rules.mybatis.MyBatisMapperMemberRules();
+            }
+        });
+        c.register("mybatis-search", new Factory() {
+            public CodeRules create() {
+                return new io.elasticore.base.model.pub.rules.mybatis.MyBatisSearchRules();
+            }
+        });
+        c.register("mybatis-service-file", new Factory() {
+            public CodeRules create() {
+                return new io.elasticore.base.model.pub.rules.mybatis.MyBatisServiceFileRules();
+            }
+        });
+        c.register("mybatis-schema", new Factory() {
+            public CodeRules create() {
+                return new io.elasticore.base.model.pub.rules.mybatis.MyBatisSchemaRules();
+            }
+        });
+        c.register("mybatis-port", new Factory() {
+            public CodeRules create() {
+                return new io.elasticore.base.model.pub.rules.mybatis.MyBatisPortRules();
+            }
+        });
+        c.register("mybatis-ddd", new Factory() {
+            public CodeRules create() {
+                return new io.elasticore.base.model.pub.rules.mybatis.MyBatisDddRules();
+            }
+        });
+        // MongoDB (env.yml mode: mongo): the entity mapped by Spring Data
+        // MongoDB, its repository with the search, and the service over them.
+        c.register("mongo-entity-file", new Factory() {
+            @Override
+            public CodeRules create() {
+                return new io.elasticore.base.model.pub.rules.mongo.MongoEntityFileRules();
+            }
+        });
+        c.register("mongo-repository", new Factory() {
+            @Override
+            public CodeRules create() {
+                return new io.elasticore.base.model.pub.rules.mongo.MongoRepositoryRules();
+            }
+        });
+        c.register("mongo-service-file", new Factory() {
+            @Override
+            public CodeRules create() {
+                return new io.elasticore.base.model.pub.rules.mongo.MongoServiceFileRules();
+            }
+        });
+
         // Everything a JPA Spring Boot project got from the 2.x pipeline.
         // Not a generator: the set is the opt-in for the Apache Ossie
         // semantic-model export, read by OssieSemanticModelExporter. It is
@@ -453,14 +583,36 @@ public final class RuleCatalog {
             }
         });
 
-        c.bundle("jpa-springboot",
-                "jpa-entity", "jpa-entity-class", "jpa-entity-file-compat", "jpa-q",
-                "jpa-dto", "jpa-dto-file", "jpa-searchdto", "jpa-searchdto-file",
-                "jpa-enum", "jpa-views", "jpa-support-types",
-                "jpa-repository", "jpa-repository-helper",
-                "jpa-mapper", "jpa-mapper-assemble", "jpa-mapper-spec", "jpa-mapper-spec-shell", "jpa-mapper-file",
-                "spring-service-extend", "spring-controller", "spring-service-test",
-                "port", "proto", "grpc-stub");
+        c.bundle(
+                "jpa-springboot",
+                "jpa-entity",
+                "jpa-entity-class",
+                "jpa-entity-file-compat",
+                "jpa-q",
+                "jpa-dto",
+                "jpa-dto-file",
+                "jpa-searchdto",
+                "jpa-searchdto-file",
+                "jpa-enum",
+                "jpa-views",
+                "jpa-support-types",
+                "jpa-repository",
+                "jpa-repository-helper",
+                "jpa-mapper",
+                "jpa-mapper-assemble",
+                "jpa-mapper-spec",
+                "jpa-mapper-spec-shell",
+                "jpa-mapper-file",
+                "spring-service-extend",
+                "spring-controller",
+                "spring-service-test",
+                "jpa-on-delete",
+                "jpa-count",
+                "jpa-html",
+                "jpa-encrypt",
+                "port",
+                "proto",
+                "grpc-stub");
 
         // The clean-mode counterpart: field rules are mode-agnostic and stay
         // the same, but "jpa-entity-file-compat" (the 2.x-identical file
@@ -469,15 +621,162 @@ public final class RuleCatalog {
         // ${importList} slot by a different mechanism (a plain var vs a
         // paragraph), and a paragraph entry wins the substitution regardless
         // of which rule ran second, silently corrupting the plain var's text.
-        c.bundle("jpa-springboot-v3",
-                "jpa-entity", "jpa-entity-annotations", "jpa-entity-file", "jpa-q",
-                "jpa-dto", "jpa-dto-file-v3", "jpa-searchdto", "jpa-searchdto-file-v3",
-                "jpa-enum", "jpa-views", "jpa-support-types",
-                "jpa-repository", "jpa-repository-helper",
-                "jpa-mapper", "jpa-mapper-assemble", "jpa-mapper-spec", "jpa-mapper-spec-shell", "jpa-mapper-file",
-                "spring-service-extend", "spring-controller", "spring-service-test", "spring-api-errors", "jpa-write-guard",
-                "jpa-value-object-boundary", "jpa-service-access",
-                "port", "proto", "grpc-stub");
+        c.bundle(
+                "jpa-springboot-v3",
+                "jpa-entity",
+                "jpa-entity-annotations",
+                "jpa-entity-file",
+                "jpa-q",
+                "jpa-dto",
+                "jpa-dto-file-v3",
+                "jpa-searchdto",
+                "jpa-searchdto-file-v3",
+                "jpa-enum",
+                "jpa-views",
+                "jpa-support-types",
+                "jpa-repository",
+                "jpa-repository-helper",
+                "jpa-mapper",
+                "jpa-mapper-assemble",
+                "jpa-mapper-spec",
+                "jpa-mapper-spec-shell",
+                "jpa-mapper-file",
+                "spring-service-extend",
+                "spring-controller",
+                "spring-service-test",
+                "spring-api-errors",
+                "spring-graphql",
+                "jpa-write-guard",
+                "jpa-value-object-boundary",
+                "jpa-service-access",
+                "jpa-service-state",
+                "spring-signin-refresh",
+                "jpa-on-delete",
+                "jpa-count",
+                "jpa-html",
+                "jpa-encrypt",
+                "port",
+                "proto",
+                "grpc-stub");
+        // The v3 layered bundle over MyBatis: the same DTOs, mapper, controller
+        // and access checks, with the JPA entity shell, repository, Q and
+        // Specification search given way to the MyBatis sets. No generated
+        // service test: its skeleton is written against JPA.
+        c.bundle(
+                "mybatis-springboot",
+                "jpa-entity",
+                "mybatis-entity-file",
+                "jpa-dto",
+                "jpa-dto-file-v3",
+                "jpa-searchdto",
+                "jpa-searchdto-file-v3",
+                "jpa-enum",
+                "jpa-views",
+                "jpa-support-types",
+                "mybatis-mapper",
+                "mybatis-search",
+                "jpa-repository-helper",
+                "jpa-mapper",
+                "jpa-mapper-assemble",
+                "jpa-mapper-file",
+                "mybatis-mapper-members",
+                "mybatis-service-file",
+                "spring-service-extend",
+                "spring-controller",
+                "spring-api-errors",
+                "spring-graphql",
+                "jpa-write-guard",
+                "jpa-value-object-boundary",
+                "jpa-service-access",
+                "jpa-service-state",
+                "spring-signin-refresh",
+                "jpa-on-delete",
+                "jpa-count",
+                "jpa-html",
+                "jpa-encrypt",
+                "mybatis-schema",
+                "port",
+                "proto",
+                "grpc-stub");
+        // The v3 layered bundle over MongoDB: the same DTOs, mapper, controller
+        // and access checks, with the entity mapped by Spring Data MongoDB, a
+        // MongoRepository and a search of Criteria. The search DTO's conditions
+        // are read as for MyBatis (mybatis-search), and the members an entity
+        // embeds are mapped with it as MyBatis writes them with their root.
+        c.bundle(
+                "mongo-springboot",
+                "jpa-entity",
+                "mongo-entity-file",
+                "jpa-dto",
+                "jpa-dto-file-v3",
+                "jpa-searchdto",
+                "jpa-searchdto-file-v3",
+                "jpa-enum",
+                "jpa-views",
+                "jpa-support-types",
+                "mongo-repository",
+                "mybatis-search",
+                "jpa-repository-helper",
+                "jpa-mapper",
+                "jpa-mapper-assemble",
+                "jpa-mapper-file",
+                "mybatis-mapper-members",
+                "mongo-service-file",
+                "spring-service-extend",
+                "spring-controller",
+                "spring-api-errors",
+                "spring-graphql",
+                "jpa-write-guard",
+                "jpa-value-object-boundary",
+                "jpa-service-access",
+                "jpa-service-state",
+                "spring-signin-refresh",
+                "jpa-on-delete",
+                "jpa-count",
+                "jpa-html",
+                "jpa-encrypt",
+                "port",
+                "proto",
+                "grpc-stub");
+        // The same over MongoDB in Kotlin: the Kotlin file shells (entity,
+        // DTOs, enums, mapper) with the MongoDB entity mapping, repository and
+        // service, whose skeletons are under kt/ (mongo_*.tmpl).
+        c.bundle(
+                "mongo-springboot-kt",
+                "jpa-entity",
+                "mongo-entity-file",
+                "jpa-entity-file-kt",
+                "jpa-dto",
+                "jpa-dto-file-kt",
+                "jpa-searchdto",
+                "jpa-searchdto-file-kt",
+                "jpa-enum-kt",
+                "jpa-views",
+                "jpa-support-types",
+                "mongo-repository",
+                "mybatis-search",
+                "jpa-repository-helper",
+                "jpa-mapper",
+                "jpa-mapper-assemble-kt",
+                "jpa-mapper-file",
+                "mybatis-mapper-members",
+                "mongo-service-file",
+                "spring-service-extend",
+                "spring-controller",
+                "spring-api-errors",
+                "spring-graphql",
+                "jpa-write-guard",
+                "jpa-value-object-boundary",
+                "jpa-service-access",
+                "jpa-service-state",
+                "spring-signin-refresh",
+                "jpa-on-delete",
+                "jpa-count",
+                "jpa-html",
+                "jpa-encrypt",
+                "port",
+                "proto",
+                "grpc-stub");
         // The domain-model reading of the same artifacts: everything the v3
         // bundle produces, minus what an aggregate boundary says should not
         // exist. The subtraction is the rules declining, not a mode.
@@ -485,13 +784,23 @@ public final class RuleCatalog {
         // A Kotlin project composes the pieces instead -
         //   publisher.rules: [jpa-springboot-kt, ddd-aggregate]
         // since the boundary is language-neutral and Lombok is not.
-        c.bundle("ddd-springboot",
+        c.bundle(
+                "ddd-springboot",
                 "jpa-springboot-v3",
-                "ddd-aggregate", "ddd-reference", "ddd-mapper-ref",
-                "ddd-collection", "ddd-value-object", "ddd-event",
-                "ddd-invariant", "ddd-factory", "ddd-specification", "ddd-domain-service",
-                "ddd-repository-port", "ddd-behavior", "ddd-command", "ddd-outbox",
-                "ddd-state", "ddd-derive");
+                "ddd-aggregate",
+                "ddd-reference",
+                "ddd-mapper-ref",
+                "ddd-collection",
+                "ddd-value-object",
+                "ddd-event",
+                "ddd-invariant",
+                "ddd-factory",
+                "ddd-repository-port",
+                "ddd-behavior",
+                "ddd-command",
+                "ddd-outbox",
+                "ddd-state",
+                "ddd-derive");
         // The full hexagon: the domain reading plus the inbound port. The
         // name waited until it was earned - an interface alone was not it.
         // What makes it whole now is that both directions exist and run:
@@ -502,34 +811,98 @@ public final class RuleCatalog {
         // in the blueprint and generated whenever one is.
         c.bundle("hexagonal-springboot",
                 "ddd-springboot", "hex-usecase");
+        // The same two over MyBatis: the MyBatis layered bundle with the
+        // domain rules on top, and mybatis-ddd for what JPA did by itself -
+        // the callbacks become the aggregate's Lifecycle, which the
+        // generated repository adapter calls, and the JPA annotations the
+        // domain rules write go.
+        c.bundle(
+                "ddd-mybatis-springboot",
+                "mybatis-springboot",
+                "ddd-aggregate",
+                "ddd-reference",
+                "ddd-mapper-ref",
+                "ddd-collection",
+                "ddd-value-object",
+                "ddd-event",
+                "ddd-invariant",
+                "ddd-factory",
+                "ddd-repository-port",
+                "ddd-behavior",
+                "ddd-command",
+                "ddd-outbox",
+                "ddd-state",
+                "ddd-derive",
+                "mybatis-ddd");
+        c.bundle("hexagonal-mybatis-springboot",
+                "ddd-mybatis-springboot", "hex-usecase");
 
         // Kotlin. The field rules are the Java ones - an annotation reads the
         // same in both - and only the file shell is written per language.
         // Artifacts without a kt/ skeleton are absent from this bundle rather
         // than falling back to a Java one, which would emit Java silently.
-        c.bundle("jpa-springboot-kt",
-                "jpa-entity", "jpa-entity-annotations", "jpa-entity-file-kt",
-                "jpa-dto", "jpa-dto-file-kt",
-                "jpa-searchdto", "jpa-searchdto-file-kt",
-                "jpa-repository", "jpa-repository-file-v3", "jpa-repository-helper",
-                "port", "proto", "grpc-stub",
-                "jpa-enum-kt", "jpa-identity-kt", "jpa-q-kt",
-                "jpa-mapper", "jpa-mapper-assemble-kt", "jpa-mapper-spec", "jpa-mapper-spec-shell-kt", "jpa-mapper-file",
-                "jpa-service-file", "spring-service-extend", "spring-controller", "spring-service-test", "spring-api-errors", "jpa-write-guard",
-                "jpa-value-object-boundary", "jpa-service-access",
-                "jpa-views", "jpa-support-types");
+        c.bundle(
+                "jpa-springboot-kt",
+                "jpa-entity",
+                "jpa-entity-annotations",
+                "jpa-entity-file-kt",
+                "jpa-dto",
+                "jpa-dto-file-kt",
+                "jpa-searchdto",
+                "jpa-searchdto-file-kt",
+                "jpa-repository",
+                "jpa-repository-file-v3",
+                "jpa-repository-helper",
+                "port",
+                "proto",
+                "grpc-stub",
+                "jpa-enum-kt",
+                "jpa-identity-kt",
+                "jpa-q-kt",
+                "jpa-mapper",
+                "jpa-mapper-assemble-kt",
+                "jpa-mapper-spec",
+                "jpa-mapper-spec-shell-kt",
+                "jpa-mapper-file",
+                "jpa-service-file",
+                "spring-service-extend",
+                "spring-controller",
+                "spring-service-test",
+                "spring-api-errors",
+                "spring-graphql",
+                "jpa-write-guard",
+                "jpa-value-object-boundary",
+                "jpa-service-access",
+                "jpa-service-state",
+                "spring-signin-refresh",
+                "jpa-on-delete",
+                "jpa-count",
+                "jpa-html",
+                "jpa-encrypt",
+                "jpa-views",
+                "jpa-support-types");
 
         // The same two readings in Kotlin. They are separate bundles rather
         // than a language flag on one because the members differ: the value
         // object is made immutable by Lombok in Java and by the language
         // itself in Kotlin, so each names its own rule for that.
-        c.bundle("ddd-springboot-kt",
+        c.bundle(
+                "ddd-springboot-kt",
                 "jpa-springboot-kt",
-                "ddd-aggregate", "ddd-reference", "ddd-mapper-ref",
-                "ddd-collection", "ddd-value-object-kt",
-                "ddd-invariant", "ddd-specification", "ddd-factory",
-                "ddd-event", "ddd-domain-service", "ddd-repository-port", "ddd-behavior", "ddd-command", "ddd-outbox",
-                "ddd-state", "ddd-derive");
+                "ddd-aggregate",
+                "ddd-reference",
+                "ddd-mapper-ref",
+                "ddd-collection",
+                "ddd-value-object-kt",
+                "ddd-invariant",
+                "ddd-factory",
+                "ddd-event",
+                "ddd-repository-port",
+                "ddd-behavior",
+                "ddd-command",
+                "ddd-outbox",
+                "ddd-state",
+                "ddd-derive");
         c.bundle("hexagonal-springboot-kt",
                 "ddd-springboot-kt", "hex-usecase");
 
@@ -537,16 +910,20 @@ public final class RuleCatalog {
         // data - no service, no repository, nothing that runs on the server.
         // The field walks are the shared ones; what they annotate is dropped
         // by the renderer, since this language has no annotations.
-        // The domain rules a browser can honestly hold: a specification is a
-        // question about data it already has, and an invariant is what the
+        // The domain rule a browser can honestly hold: an invariant is what the
         // server will refuse - worth asking early, never worth trusting here.
         // The boundary needs no member: a member of an aggregate has no
         // endpoint, so ts-api generates no client for one and the browser
         // cannot reach past a root even if it wanted to.
-        c.bundle("ts-model",
-                "jpa-dto", "jpa-dto-file-ts",
-                "jpa-searchdto", "jpa-enum-ts", "ts-api", "jpa-service-access",
-                "ddd-specification", "ddd-invariant");
+        c.bundle(
+                "ts-model",
+                "jpa-dto",
+                "jpa-dto-file-ts",
+                "jpa-searchdto",
+                "jpa-enum-ts",
+                "ts-api",
+                "jpa-service-access",
+                "ddd-invariant");
         return c;
     }
 }

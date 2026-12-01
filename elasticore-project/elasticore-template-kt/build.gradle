@@ -14,13 +14,13 @@ import org.gradle.api.tasks.JavaExec
 // generated from the same DSL and can be compared.
 
 plugins {
-	id 'org.jetbrains.kotlin.jvm' version '1.9.24'
+	id 'org.jetbrains.kotlin.jvm'
 	// A JPA entity has to be open to be proxied and needs a no-arg
 	// constructor; Kotlin classes are final and have neither by default.
 	// These are the plugins a Kotlin JPA project applies, and the generated
 	// entities assume them - which is why they are not declared open.
-	id 'org.jetbrains.kotlin.plugin.allopen' version '1.9.24'
-	id 'org.jetbrains.kotlin.plugin.jpa' version '1.9.24'
+	id 'org.jetbrains.kotlin.plugin.allopen'
+	id 'org.jetbrains.kotlin.plugin.jpa'
 	id 'io.spring.dependency-management' version '1.1.6'
 	id 'io.elasticore'
 }
@@ -30,6 +30,11 @@ plugins {
 // only where it deviates from what the project said here.
 elasticore {
 	language = 'kotlin'
+	// The tables the Kotlin entities map, for each database (db/schema-{db}.sql),
+	// checked by SchemaValidateTest.
+	ddl {
+		databases = ['h2', 'postgresql', 'oracle', 'sqlserver']
+	}
 }
 
 // Inside this repository elasticore-base is the module next door rather than a
@@ -74,11 +79,14 @@ dependencies {
 	implementation 'org.springdoc:springdoc-openapi-starter-webmvc-ui:2.2.0'
 	implementation 'io.swagger.core.v3:swagger-annotations:2.2.15'
 	implementation 'org.hibernate:hibernate-envers:6.6.13.Final'
-	// A domain with supportAI writes its extension service as Spring AI tools.
-	implementation 'org.springframework.ai:spring-ai-core:1.0.0-M6'
+	// shop: graphql.enable - the generated GraphQL controllers (ShopGraphQlTest)
+	implementation 'org.springframework.boot:spring-boot-starter-graphql'
+	testImplementation 'org.springframework.graphql:spring-graphql-test'
 
 	implementation project(':elasticore-project:elasticore-base')
 	implementation project(':elasticore-project:elasticore-springboot3')
+	// content: Comment.content is an html field, cleaned with jsoup's Safelist before it is saved
+	implementation 'org.jsoup:jsoup:1.23.2'
 
 	testImplementation 'org.jetbrains.kotlin:kotlin-test-junit5'
 	testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
@@ -127,7 +135,15 @@ task elcore3clean(type: Delete) {
 	// The files rather than the directories: on Windows a handle held on a
 	// generated tree by the daemon that just compiled it fails a directory
 	// delete, and the clean is not worth a flaky build.
-	delete fileTree('src/main/kotlin'), fileTree('src/test/kotlin/io'),
+	// The contract tests' support class is the sample's own (written once, then edited: it names the
+	// application the tests start), so it stays; the tests beside it are regenerated.
+	// So is the content domain's CommentService, which overrides the html field's cleaning (CommentHtmlTest), and the
+	// hand-written domain service, listener and order rules (issue 370).
+	delete fileTree('src/main/kotlin') {
+		exclude '**/content/service/CommentService.kt', '**/shop/domainservice/PricingService.kt',
+				'**/shop/entity/OrderRules.kt', '**/shop/service/LoyaltyListener.kt'
+	},
+			fileTree('src/test/kotlin/io') { exclude '**/*ContractSupport.kt' },
 			fileTree('src/main/ts') { include '*.ts' }
 }
 

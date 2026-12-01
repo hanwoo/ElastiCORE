@@ -19,9 +19,10 @@ import static io.elasticore.base.model.pub.rules.Ctx.ctx;
  *   public static Specification&lt;E&gt; toSpec(ESrchDTO searchDTO, Specification&lt;E&gt; sp){...}
  *
  * The spec fed to this rule set is the SEARCH DTO: only fields carrying a
- * @search annotation take part, and the annotation value selects the
- * condition. Deriving those annotations from the entity is the search-DTO
- * publisher's job, upstream of emission.
+ * search annotation (@search), or a condition the search DTO rule derived
+ * for them (FieldSpec.derivedSearch), take part, and that value selects the
+ * condition. Deriving it from the entity is the search-DTO rule's job,
+ * upstream of emission.
  *
  * Conditions, exactly as 2.x resolves them:
  *   (no value) auto   sp=setSpec(sp, "f", searchDTO.getF())
@@ -50,16 +51,26 @@ public class MapperSpecRules implements CodeRules {
 
     @Rule(value = "mapper-spec-field", target = "mapper", order = 110)
     void field(EntitySpec e, FieldSpec f) {
-        if (!f.hasDsl("search") && !f.hasDslAny("searchable", "s", "srch", "filter")) return;
+        // A condition the search DTO rule derived counts as declared.
+        String derived = f.derivedSearch();
+        if (!f.hasDsl("search") && !f.hasDslAny("searchable", "s", "srch", "filter") && derived == null) return;
 
         SourceCode c = ctx(e);
         // The search DTO dropped it; the identity field carries the condition.
+        if (SearchDtoBaseRules.searchedByItsFlattenedId(f)) return;
         if (SearchDtoBaseRules.flattensAReferenceById(e, f)) return;
 
         String type = f.typeName();
         String fieldNm = f.name();
 
+        java.util.List<String> words = SearchDtoBaseRules.wordsOf(f);
+        if (words != null) {
+            words(c, e, f, words);
+            return;
+        }
+
         String raw = f.dslValueAny("searchable", "search", "s", "srch", "filter");
+        if (raw == null && derived != null) raw = derived;
         String condition;
         if (raw == null) {
             condition = "auto";
@@ -80,7 +91,7 @@ public class MapperSpecRules implements CodeRules {
         } else if (!c.compatible() && !knownCondition(condition)) {
             io.elasticore.base.model.pub.rules.SourceCode.dslWarnOnce(String.format(
                     "[%s] %s.%s @search(%s) is not a search condition, so it searches by equality - say eq, like,"
-                            + " %%_%%, %%__%%, __=, _%%, %%_, >, >=, <, <=, in, between or isnull.",
+                            + " %%_%%, %%__%%, __=, _%%, %%_, >, >=, <, <=, != (or gt, gte/ge, lt, lte/le, ne/neq), in, between or isnull.",
                     e.domainClassName(), e.getName(), f.name(), condition));
         }
 
@@ -100,6 +111,21 @@ public class MapperSpecRules implements CodeRules {
                 entityFieldNm = ref;
             }
             isListEntityField = false;
+        } else if (isListEntityField) {
+            // A list of values searched against one column of the entity - an
+            // enum, a code - is that column's in(...); only a collection of the
+            // entity is joined.
+            FieldSpec column = entityField(e, entityFieldNm);
+            // A to-one relation (customer: Customer) is not a column of values: it joins as before.
+            if (column != null && !column.isList() && !column.isEntityRef()) isListEntityField = false;
+        }
+
+        // An encrypted column is compared by its blind index (EncryptRules).
+        FieldSpec encrypted =
+                c.compatible() || !childField.isEmpty() ? null : EncryptRules.encryptedTarget(e, f, entityFieldNm);
+        if (encrypted != null) {
+            byIndex(c, e, f, encrypted, condition, fieldNm, type);
+            return;
         }
 
         // Clean output only, as the search DTO declares it: the 2.x
@@ -144,6 +170,79 @@ public class MapperSpecRules implements CodeRules {
         }
     }
 
+    /**
+     * {@code @search(words: title, body, author.nickname)}: every word of the text, each in any of the
+     * fields - the runtime's Words, a contains ignoring case with the word escaped, a relation joined
+     * LEFT. Not in the 2.x-compatible output, whose mapper has no runtime to call (issue 182).
+     */
+    private void words(SourceCode c, EntitySpec e, FieldSpec f, java.util.List<String> paths) {
+        if (c.compatible()) {
+            SourceCode.dslWarnOnce(String.format(
+                    "[%s] %s.%s: @search(words: ...) is not searched in the"
+                            + " 2.x-compatible output - the 3.0 code (output = 'v3') searches by it.",
+                    e.domainClassName(), e.getName(), f.name()));
+            return;
+        }
+        if (paths.isEmpty()) return;
+        StringBuilder quoted = new StringBuilder();
+        for (String path : paths) quoted.append(", ").append(RuleText.quote(path));
+        String name = f.name();
+        c.line(
+                        BLOCK,
+                        "%s%s",
+                        I2,
+                        c.syntax().localVar(f.typeName(), name, c.syntax().getter("searchDTO", name)))
+                .line(BLOCK, "%sif(hasValue(%s)){", I2, name);
+        and(c, e.getName(), "io.elasticore.springboot3.mapper.Words.match(r, q, c, %s%s)", nn(c, name), quoted);
+        c.line(BLOCK, "%s}", I2);
+    }
+
+    /**
+     * An encrypted column searched by equality: its blind index compared with the index of the value - the column
+     * itself holds a different text for the same value each time. Any other condition, or a field without an index,
+     * is refused: a search that compared the encrypted column would find nothing.
+     */
+    private void byIndex(
+            SourceCode c,
+            EntitySpec e,
+            FieldSpec f,
+            FieldSpec encrypted,
+            String condition,
+            String fieldNm,
+            String type) {
+        // The entity's own @search was checked with the model (SpecFactory.prepareEncrypt).
+        boolean own = f.hasDsl(EncryptRules.ENCRYPT);
+        String at = String.format("[%s] %s.%s", e.domainClassName(), e.searchDtoClassName(), f.name());
+        if (!EncryptRules.equality(condition)) {
+            if (!own) {
+                String said = f.dslValueAny("searchable", "search", "s", "srch", "filter");
+                io.elasticore.base.model.pub.rules.ModelCheck.fail(at + ": @search(" + (said == null ? condition : said)
+                        + ") on "
+                        + encrypted.name() + ", which is encrypted - an encrypted column is searched by equality only"
+                        + " (@search(eq))");
+            }
+            return;
+        }
+        FieldSpec index = EncryptRules.indexOf(e, encrypted.name());
+        if (index == null) {
+            if (!own) {
+                io.elasticore.base.model.pub.rules.ModelCheck.fail(at + ": " + encrypted.name() + " is encrypted and"
+                        + " has no blind index to search by - mark it @search(eq) on the entity");
+            }
+            return;
+        }
+        c.line(BLOCK, "%s%s", I2, c.syntax().localVar(type, fieldNm, c.syntax().getter("searchDTO", fieldNm)))
+                .line(BLOCK, "%sif(hasValue(%s)){", I2, fieldNm);
+        and(
+                c,
+                e.getName(),
+                "c.equal(%s,%s(%s))",
+                path(c.syntax(), index.name(), "", "String"),
+                EncryptRules.bidxCall(index),
+                nn(c, fieldNm));
+        c.line(BLOCK, "%s}", I2);
+    }
+
     // ------------------------------------------------------------------
 
     private void emitCondition(SourceCode c, EntitySpec e, FieldSpec f, String condition,
@@ -161,43 +260,82 @@ public class MapperSpecRules implements CodeRules {
             and(c, e.getName(), "c.greaterThan(%s,%s)", path, nn(c, fieldNm));
         } else if ("<".equals(condition)) {
             and(c, e.getName(), "c.lessThan(%s,%s)", path, nn(c, fieldNm));
+        } else if ("!=".equals(condition) && !c.compatible()) {
+            // Clean output only: 2.x read != as an equality.
+            and(c, e.getName(), "c.notEqual(%s,%s)", path, nn(c, fieldNm));
         } else if ("like".equals(condition) || "%_%".equals(condition) || "%%".equals(condition)) {
-            and(c, e.getName(), "c.like(%s,\"%%\" +trim(%s)+ \"%%\")", path, fieldNm);
+            and(c, e.getName(), "c.like(%s,\"%%\" +%s+ \"%%\"%s)", path, text(c, "trim(" + fieldNm + ")"), esc(c));
         } else if ("%__%".equals(condition)) {
-            and(c, e.getName(), "c.like(c.lower(%s),\"%%\" +%s+ \"%%\")", path, lowered(c, fieldNm, true));
+            and(
+                    c,
+                    e.getName(),
+                    "c.like(c.lower(%s),\"%%\" +%s+ \"%%\"%s)",
+                    path,
+                    text(c, lowered(c, fieldNm, true)),
+                    esc(c));
         } else if ("__=".equals(condition) || "=__".equals(condition)) {
             and(c, e.getName(), "c.equal(c.lower(%s),%s)", path, lowered(c, fieldNm, false));
         } else if (condition.startsWith("%")) {
             if (condition.endsWith("__")) {
-                and(c, e.getName(), "c.like(c.lower(%s),\"%%\" +%s)", path, lowered(c, fieldNm, true));
+                and(
+                        c,
+                        e.getName(),
+                        "c.like(c.lower(%s),\"%%\" +%s%s)",
+                        path,
+                        text(c, lowered(c, fieldNm, true)),
+                        esc(c));
             } else {
-                and(c, e.getName(), "c.like(%s,\"%%\" +trim(%s))", path, fieldNm);
+                and(c, e.getName(), "c.like(%s,\"%%\" +%s%s)", path, text(c, "trim(" + fieldNm + ")"), esc(c));
             }
         } else if (condition.endsWith("%")) {
             if (condition.startsWith("__")) {
-                and(c, e.getName(), "c.like(c.lower(%s),%s+ \"%%\")", path, lowered(c, fieldNm, true));
+                and(
+                        c,
+                        e.getName(),
+                        "c.like(c.lower(%s),%s+ \"%%\"%s)",
+                        path,
+                        text(c, lowered(c, fieldNm, true)),
+                        esc(c));
             } else {
-                and(c, e.getName(), "c.like(%s,trim(%s)+ \"%%\")", path, fieldNm);
+                and(c, e.getName(), "c.like(%s,%s+ \"%%\"%s)", path, text(c, "trim(" + fieldNm + ")"), esc(c));
             }
         } else if ("in".equals(condition)) {
             emitIn(c, e, f, entityFieldNm, childField, fieldNm, isListEntityField);
         } else if ("between".equals(condition) || "~".equals(condition)) {
             emitBetween(c, e.getName(), entityFieldNm, childField, fieldNm, type);
+        } else if (joinSingle && !isListEntityField && childField.isEmpty() && f.dslValue("ref") == null) {
+            // One value searched against one column of the entity - an enum, a
+            // code - is that column's equality; only a collection is joined.
+            and(c, e.getName(), "c.equal(%s,%s)", path(c.syntax(), entityFieldNm, "", "Any"), nn(c, joinItemNm));
         } else if (joinSingle) {
             Syntax sx = c.syntax();
             String sp = String.format("Specification<%s>", e.getName());
-            c.line(BLOCK, "%ssp = sp.and(%s", I3,
-                            sx.samBlockOpen(sp, "(root, query, criteriaBuilder)"))
-             .line(BLOCK, "%s  %s", I3, sx.localVar(
-                            String.format("Join<%s, %s>", e.getName(), f.coreItemType()), "join",
-                            sx.genericCall("root", "join",
-                                    f.coreItemType(), RuleText.quote(entityFieldNm))))
-             .line(BLOCK, "%s  %s", I3, sx.lambdaReturn(
-                            String.format("criteriaBuilder.equal(join, %s)", joinItemNm)))
-             .line(BLOCK, "%s%s", I3, sx.samBlockClose());
+            c.line(BLOCK, "%ssp = sp.and(%s", I3, sx.samBlockOpen(sp, "root, query, criteriaBuilder"))
+                    .line(
+                            BLOCK,
+                            "%s  %s",
+                            I3,
+                            sx.localVar(
+                                    String.format("Join<%s, %s>", e.getName(), f.coreItemType()),
+                                    "join",
+                                    sx.genericCall("root", "join", f.coreItemType(), RuleText.quote(entityFieldNm))))
+                    .line(
+                            BLOCK,
+                            "%s  %s",
+                            I3,
+                            sx.lambdaReturn(String.format("criteriaBuilder.equal(join, %s)", joinItemNm)))
+                    .line(BLOCK, "%s%s", I3, sx.samBlockClose());
         } else {
             and(c, e.getName(), "c.equal(%s,%s)", path, nn(c, fieldNm));
         }
+    }
+
+    /** The entity's own field of that name - the search DTO's spec carries them as allFields - or null. */
+    private static FieldSpec entityField(EntitySpec e, String name) {
+        for (FieldSpec column : e.allFields()) {
+            if (name.equals(column.name())) return column;
+        }
+        return null;
     }
 
     /**
@@ -228,15 +366,22 @@ public class MapperSpecRules implements CodeRules {
         Syntax syntax = c.syntax();
         String spec = String.format("Specification<%s>", e.getName());
         if (isListEntityField) {
-            c.line(BLOCK, "%ssp = sp.and(%s", I3,
-                            syntax.samBlockOpen(spec, "(root, query, criteriaBuilder)"))
-             .line(BLOCK, "%s    %s", I3, syntax.localVar(
-                            String.format("Join<%s, %s>", e.getName(), f.coreItemType()), "join",
-                            syntax.genericCall("root", "join",
-                                    f.coreItemType(), RuleText.quote(entityFieldNm))))
-             .line(BLOCK, "%s    %s", I3, syntax.lambdaReturn(
-                            String.format("join.%s(%s)", syntax.escapeName("in"), fieldNm)))
-             .line(BLOCK, "%s%s", I3, syntax.samBlockClose());
+            c.line(BLOCK, "%ssp = sp.and(%s", I3, syntax.samBlockOpen(spec, "root, query, criteriaBuilder"))
+                    .line(
+                            BLOCK,
+                            "%s    %s",
+                            I3,
+                            syntax.localVar(
+                                    String.format("Join<%s, %s>", e.getName(), f.coreItemType()),
+                                    "join",
+                                    syntax.genericCall(
+                                            "root", "join", f.coreItemType(), RuleText.quote(entityFieldNm))))
+                    .line(
+                            BLOCK,
+                            "%s    %s",
+                            I3,
+                            syntax.lambdaReturn(String.format("join.%s(%s)", syntax.escapeName("in"), fieldNm)))
+                    .line(BLOCK, "%s%s", I3, syntax.samBlockClose());
         } else if (!childField.isEmpty()) {
             c.line(BLOCK, "%s%s", I3, syntax.statement(String.format("sp = sp.and(%s)",
                     syntax.sam(spec, "r,q,c", String.format("%s.%s(%s)",
@@ -311,6 +456,17 @@ public class MapperSpecRules implements CodeRules {
     }
 
     /**
+     * With {@code @deleted}, every search leaves the deleted rows out, whatever it is
+     * given - the last condition of toSpec. Null when the rows are deleted
+     * outright, and in the 2.x-compatible output.
+     */
+    public static String softDeleteCondition(SourceCode c, EntitySpec e) {
+        String field = e.softDeleteField();
+        if (field == null || c.compatible()) return null;
+        return and(c.syntax(), e.getName(), "c.isNull(%s)", path(c.syntax(), field, "", "Any"));
+    }
+
+    /**
      * One accumulated condition. Java writes a bare lambda and reads its type
      * off Specification.and; Kotlin converts a lambda to a Java interface only
      * where it can name it, so the interface is named.
@@ -332,11 +488,27 @@ public class MapperSpecRules implements CodeRules {
         return c.syntax().lowerCase(nn(c, trim ? "trim(" + value + ")" : value));
     }
 
+    /**
+     * The searched value of a like: matched as written - its own %, _ and the
+     * escape character escaped (the mapper's likeText) - so a contains search
+     * for "100%" finds "100%", not every row with 100 in it. 2.x's text as it
+     * was: the value as a pattern. auto keeps the value as a pattern too: it
+     * is a like only when the value holds a % (issue 159).
+     */
+    private static String text(SourceCode c, String value) {
+        return c.compatible() ? value : "likeText(" + value + ")";
+    }
+
+    /** The escape character the clean output's like passes with likeText's value; 2.x passes none. */
+    private static String esc(SourceCode c) {
+        return c.compatible() ? "" : ",'!'";
+    }
+
     /** The conditions emitCondition reads; anything else falls through to an equality. */
     static boolean knownCondition(String condition) {
         if (condition == null) return false;
         String[] known = {"", "auto", "eq", "=", "like", "%_%", "%%", "%__%", "__=", "=__", ">", ">=", "<", "<=",
-                "in", "between", "~"};
+                "!=", "in", "between", "~"};
         for (String k : known) {
             if (k.equals(condition)) return true;
         }

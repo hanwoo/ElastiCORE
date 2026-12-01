@@ -320,6 +320,23 @@ public final class SourceCode {
         return this;
     }
 
+    /**
+     * Rewrites the lines a slot's paragraph holds, each through the function;
+     * a null answer drops the line. For a rule that reads what the rules
+     * before it wrote - MyBatis taking JPA's callbacks out of a class body.
+     */
+    public SourceCode rewriteVarLines(String name, java.util.function.UnaryOperator<String> rewrite) {
+        CodeTemplate.Paragraph p = paragraphVars.get(name);
+        if (p == null) return this;
+        CodeTemplate.Paragraph out = CodeTemplate.newParagraph();
+        for (int i = 0; i < p.size(); i++) {
+            String line = rewrite.apply(p.toString(i));
+            if (line != null) out.add((Object) line);
+        }
+        paragraphVars.put(name, out);
+        return this;
+    }
+
     /** True once a slot's paragraph has been given a line. */
     public boolean hasVarLines(String name) {
         CodeTemplate.Paragraph p = paragraphVars.get(name);
@@ -510,6 +527,38 @@ public final class SourceCode {
     private static final java.util.Set<String> LANGUAGE_NEUTRAL =
             new java.util.HashSet<String>(java.util.Arrays.asList("proto"));
 
+    /**
+     * The text without the single-type imports nothing else in it names. A
+     * wildcard, a static import and a Kotlin alias are kept as they are.
+     */
+    static String withoutUnusedImports(String text) {
+        String[] lines = text.split("\n", -1);
+        StringBuilder body = new StringBuilder();
+        for (String line : lines) {
+            if (!line.startsWith("import ")) body.append(line).append('\n');
+        }
+        String rest = body.toString();
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i];
+            String t = line.trim();
+            boolean drop = false;
+            if (t.startsWith("import ") && !t.startsWith("import static ") && !t.contains(" as ")) {
+                String path = t.substring("import ".length()).replace(";", "").trim();
+                String simple = path.substring(path.lastIndexOf('.') + 1).replace("`", "");
+                drop = !simple.equals("*")
+                        && !java.util.regex.Pattern.compile("\\b" + java.util.regex.Pattern.quote(simple) + "\\b")
+                                .matcher(rest)
+                                .find();
+            }
+            if (!drop) {
+                out.append(line);
+                if (i < lines.length - 1) out.append('\n');
+            }
+        }
+        return out.toString();
+    }
+
     public String render() {
         String name = templateName == null ? target : templateName;
         String tmplName = String.format("%s%s.tmpl", templateSet.dir(), name);
@@ -575,12 +624,43 @@ public final class SourceCode {
                     .annotateMethods(methodAnnotations)
                     .text();
         }
+        // A controller narrowed by @expose(methods) / @readonly keeps no import only a
+        // method it left out used (issue 172). The 3.0 code only, and only narrowed:
+        // every other file is written as before.
+        if (templateSet != TemplateSet.COMPATIBLE
+                && templateSet.syntax() != Syntax.TYPESCRIPT
+                && "control".equals(target)
+                && (!excludedMethods.isEmpty() || unusedImportsDropped)) {
+            rendered = withoutUnusedImports(rendered);
+        }
         // A package segment Kotlin reserves - the "in" of adapter.in.web,
         // the hexagon's own naming - has to be quoted in Kotlin source, or
         // not one file of the layer compiles.
         return templateSet.syntax() == Syntax.KOTLIN
                 ? io.elasticore.base.model.pub.rules.lang.kotlin.KotlinKeywords.escapeQualifiedNames(rendered)
                 : rendered;
+    }
+
+    private boolean unusedImportsDropped;
+
+    /**
+     * Has the controller keep no import nothing in it names - the DTOUtils of a GET /schema/info that the
+     * runtime answers from the model (schemaInfo: model). The 3.0 controller only, as for @expose(methods).
+     */
+    public SourceCode dropUnusedImports() {
+        this.unusedImportsDropped = true;
+        return this;
+    }
+
+    /** The text of the skeleton this artifact is rendered from, as render() resolves it; empty when none is found. */
+    public String skeleton() {
+        String name = templateName == null ? target : templateName;
+        String tmplName = String.format("%s%s.tmpl", templateSet.dir(), name);
+        if (templateSet.dir().length() > 0
+                && SourceCode.class.getResource("/elasticore-template/" + tmplName) == null) {
+            tmplName = String.format("%s.tmpl", name);
+        }
+        return rawTemplate(tmplName);
     }
 
     private String templateName;
@@ -938,6 +1018,45 @@ public final class SourceCode {
         return this;
     }
 
+    /**
+     * Takes off every annotation - on the class and on each field - whose type
+     * the test accepts, and the member a field carries for a lifecycle
+     * callback (@PrePersist and the like), which nothing would call once its
+     * persistence's annotations are gone. The entity listeners go with
+     * EntityListeners.
+     *
+     * For a persistence that is not JPA: the same field rules describe the
+     * class, and what only JPA reads is taken off afterwards. A raw line - a
+     * native annotation the DSL handed through - is tested by its marker.
+     */
+    public SourceCode removeAnnotations(java.util.function.Predicate<String> fqcn) {
+        java.util.Iterator<AnnoCode> it = classAnnotations.iterator();
+        while (it.hasNext()) {
+            AnnoCode a = it.next();
+            if (a.getFqcn() != null && fqcn.test(a.getFqcn())) it.remove();
+        }
+        if (fqcn.test(ENTITY_LISTENERS)) entityListeners.clear();
+        // The types those annotations' values named (GenerationType, FetchType).
+        java.util.Iterator<String> imports = extraImports.iterator();
+        while (imports.hasNext()) {
+            if (fqcn.test(imports.next())) imports.remove();
+        }
+        for (FieldCode fc : fieldCodes.values()) {
+            java.util.Iterator<AnnoCode> f = fc.annotations().iterator();
+            while (f.hasNext()) {
+                AnnoCode a = f.next();
+                if (a.getFqcn() != null && fqcn.test(a.getFqcn())) f.remove();
+            }
+            for (String line : fc.afterLines()) {
+                if (line.trim().matches("@(Pre|Post)[A-Z][A-Za-z]*")) {
+                    fc.removeAfter();
+                    break;
+                }
+            }
+        }
+        return this;
+    }
+
     public String renderClassAnnotations() {
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < classAnnotations.size(); i++) {
@@ -950,6 +1069,11 @@ public final class SourceCode {
     private static final String ENTITY_LISTENERS = "jakarta.persistence.EntityListeners";
 
     private final java.util.List<String> entityListeners = new java.util.ArrayList<String>();
+
+    /** The entity listeners registered so far, by simple class name. */
+    public java.util.List<String> entityListeners() {
+        return new java.util.ArrayList<String>(entityListeners);
+    }
 
     /**
      * Registers one JPA entity listener, keeping whatever another rule

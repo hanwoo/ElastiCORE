@@ -24,36 +24,68 @@ import static io.elasticore.base.model.pub.rules.Ctx.ctx;
  */
 public class ServiceTestBaseRules implements CodeRules {
 
+    /**
+     * The test calls only what the service has. With {@code @readonly} - or a
+     * {@code @restExclude} naming a service method, or an abstract entity, which is
+     * never saved as itself - the v3 service leaves those methods out, and
+     * their tests go too: a call of a method that is not there does not
+     * compile. The 2.x-compatible output keeps every test, as its service
+     * keeps every method.
+     */
+    @Rule(value = "service-test-method-filter", target = "service_test", order = 20)
+    void methodFilter(EntitySpec e) {
+        SourceCode c = ctx(e);
+        if (c.compatible()) return;
+        java.util.Set<String> gone = ControllerBaseRules.restExcluded(e, true);
+        if (e.hasMeta("readonly")) {
+            gone.addAll(java.util.Arrays.asList(
+                    "save", "update", "batchUpdate", "delete", "deleteById", "updateBySpecification"));
+        }
+        if (gone.contains("save")) c.excludeMethod("test:save", "test:saveAndFindById");
+        if (gone.contains("update")) c.excludeMethod("test:update");
+        if (gone.contains("deleteById")) c.excludeMethod("test:deleteById");
+        if (gone.contains("delete")) c.excludeMethod("test:deleteBySearch");
+    }
+
     @Rule(value = "service-test-vars", target = "service_test", order = 10)
     void vars(EntitySpec e) {
         SourceCode c = ctx(e);
         String name = e.getName();
 
         c.var("packageName", e.pkg("service"))
-         .var("entityPackageName", e.pkg("entity"))
-         .var("dtoPackageName", e.pkg("dto"))
-         .var("repositoryPackageName", e.pkg("repository"))
-         .var("j2eePkgName", "jakarta")
-         .var("className", "%sService", name)
-         .var("testClassName", "%sServiceTest", name)
-         .var("domainName", e.domainClassName())
-         .var("entityClassName", name)
-         .var("orgEntityClassName", name)
-         .var("dtoClassName", "%sDTO", name)
-         .var("mapperName", "%sMapper", e.domainClassName())
-         .var("searchDTOClassName", e.searchDtoClassName())
-         .var("searchResultDTOClassName", searchResultDto(e))
-         // 2.x tests the extended service of an exposed entity and asserts
-         // nothing about the shape of its search result; only the CoreService
-         // of an unexposed one gets a list or page section, chosen by whether
-         // the search DTO names a page size.
-         .var("isExposeOutput", String.valueOf(exposed(e)))
-         .var("isPageOutput", String.valueOf(!exposed(e) && e.searchPageable()))
-         .var("isListOutput", String.valueOf(!exposed(e) && !e.searchPageable()))
-         // The helper holds its repositories as fields with accessors in Java
-         // and as properties in Kotlin, as the service itself does.
-         .var("repositoryRef", c.syntax().getter("helper", RuleText.uncapital(name)))
-         .var("entityFieldName", RuleText.uncapital(name));
+                .var("entityPackageName", e.pkg("entity"))
+                .var("dtoPackageName", e.pkg("dto"))
+                .var("repositoryPackageName", e.pkg("repository"))
+                .var("j2eePkgName", "jakarta")
+                .var("className", "%sService", name)
+                .var("testClassName", "%sServiceTest", name)
+                .var("domainName", e.domainClassName())
+                .var("entityClassName", name)
+                .var("isAbstractEntity", String.valueOf(e.isAbstractEntity()))
+                // An abstract entity has no instance to make, so the fixture is a mock that keeps its accessors.
+                .var(
+                        "newEntity",
+                        e.isAbstractEntity()
+                                ? String.format(
+                                        "org.mockito.Mockito.mock(%s::class.java, org.mockito.Mockito.CALLS_REAL_METHODS)",
+                                        name)
+                                : String.format("%s()", name))
+                .var("orgEntityClassName", name)
+                .var("dtoClassName", "%sDTO", name)
+                .var("mapperName", "%sMapper", e.domainClassName())
+                .var("searchDTOClassName", e.searchDtoClassName())
+                .var("searchResultDTOClassName", searchResultDto(e))
+                // 2.x tests the extended service of an exposed entity and asserts
+                // nothing about the shape of its search result; only the CoreService
+                // of an unexposed one gets a list or page section, chosen by whether
+                // the search DTO names a page size.
+                .var("isExposeOutput", String.valueOf(exposed(e)))
+                .var("isPageOutput", String.valueOf(!exposed(e) && e.searchPageable()))
+                .var("isListOutput", String.valueOf(!exposed(e) && !e.searchPageable()))
+                // The helper holds its repositories as fields with accessors in Java
+                // and as properties in Kotlin, as the service itself does.
+                .var("repositoryRef", c.syntax().getter("helper", RuleText.uncapital(name)))
+                .var("entityFieldName", RuleText.uncapital(name));
 
         // An entity with @access is tested as the application itself: these
         // tests are of what the service does, and nobody signs in to them.
@@ -123,20 +155,20 @@ public class ServiceTestBaseRules implements CodeRules {
         if (!composite) {
             FieldSpec pk = keys.get(0);
             c.var("pkDtoInfo2", pk.name())
-             .var("idConstruction", c.syntax().getter("mockEntity", pk.name()))
-             .var("pkFieldParams", "id")
-             .var("idVariableCreation", c.syntax().localVar(
-                     pk.typeName(), pk.name(), sampleValue(c, pk)))
-             .var("setupMockDtoKeyValues", "")
-             // The fixture leaves a generated key unset, but the test still
-             // has to look a row up by something - so the key it passes is a
-             // value of the right type rather than the fixture's empty one.
-             .var("pkTestValue", keySample(c, pk))
-             .var("anyId", "any()")
-             // The update path looks the row up by the DTO's own key, so the
-             // fixture has to carry one - a generated key leaves it unset.
-             .var("pkDtoAssign", c.syntax().statement(
-                     c.syntax().setter("mockDto", pk.name(), keySample(c, pk))));
+                    .var("idConstruction", c.syntax().getter("mockEntity", pk.name()))
+                    .var("pkFieldParams", "id")
+                    .var("idVariableCreation", c.syntax().localVar(pk.typeName(), pk.name(), sampleValue(c, pk)))
+                    .var("setupMockDtoKeyValues", "")
+                    // The fixture leaves a generated key unset, but the test still
+                    // has to look a row up by something - so the key it passes is a
+                    // value of the right type rather than the fixture's empty one.
+                    .var("pkTestValue", keySample(c, pk))
+                    .var("anyId", anyKey(c, e, pk))
+                    // The update path looks the row up by the DTO's own key, so the
+                    // fixture has to carry one - a generated key leaves it unset.
+                    .var(
+                            "pkDtoAssign",
+                            c.syntax().statement(c.syntax().setter("mockDto", pk.name(), keySample(c, pk))));
             return;
         }
 
@@ -164,6 +196,18 @@ public class ServiceTestBaseRules implements CodeRules {
          .var("pkFieldParams", args.toString())
          .var("idVariableCreation", Lines.indented("        ", variables))
          .var("setupMockDtoKeyValues", Lines.indented("        ", mockSetup));
+    }
+
+    /**
+     * The matcher for the key a repository call takes. With @deleted the Kotlin
+     * repository redeclares findById and existsById with a key that is not null,
+     * where Mockito's any() is null - so the test gives a value of the type when
+     * it is (as the DDD port test does). Any other keeps any().
+     */
+    private String anyKey(SourceCode c, EntitySpec e, FieldSpec pk) {
+        if (c.syntax() != io.elasticore.base.model.pub.rules.Syntax.KOTLIN || !SoftDelete.applies(e)) return "any()";
+        return String.format(
+                "(any(%s::class.javaObjectType) ?: %s)", RuleText.simpleName(pk.typeName()), keySample(c, pk));
     }
 
     /**
@@ -213,6 +257,8 @@ public class ServiceTestBaseRules implements CodeRules {
             if (!seen.add(f.name())) continue;
             // A field only the entity's own methods write has no setter here.
             if (entity && c.isSystemManaged(f.name())) continue;
+            // An encrypted field's blind index is written when the row is (EncryptRules), never a sample value.
+            if (f.blindIndexOf() != null) continue;
             String value = sampleValue(c, f);
             if (value == null) continue;
             String target = entity ? c.writeTarget(variable, f.name()) : variable;

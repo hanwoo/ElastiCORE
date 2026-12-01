@@ -1,5 +1,15 @@
 plugins {
     id 'maven-publish'
+    // The merge gates (gradle/quality.gradle) apply these to the libraries.
+    id 'info.solidsoft.pitest' version '1.19.0' apply false
+    // The Kotlin samples (elasticore-template-kt, elasticore-template-kt-mongo) apply these; declared once
+    // here, so the Kotlin Gradle plugin is loaded once for the build rather than once per module.
+    id 'org.jetbrains.kotlin.jvm' version '1.9.24' apply false
+    id 'org.jetbrains.kotlin.plugin.allopen' version '1.9.24' apply false
+    id 'org.jetbrains.kotlin.plugin.jpa' version '1.9.24' apply false
+    // The SBOM of each published artifact (gradle/publishing.gradle applies it). The plugin build,
+    // elasticore-project/elasticore-gradle-plugin, declares the same version: bump both.
+    id 'org.cyclonedx.bom' version '3.6.1' apply false
 }
 
 allprojects {
@@ -29,6 +39,46 @@ allprojects {
     }
     tasks.withType(Jar).configureEach {
         exclude '**/.*/**'
+    }
+}
+
+// The history, assembled. A change records itself as a file of its own in
+// changes/ - see changes/README.md - rather than in elasticore-history.md,
+// which every pull request used to edit at the same lines, so every second
+// one conflicted. Run when cutting a release (RELEASING.md): the fragments
+// go into the section of this version - "## 3.0.261029" for
+// 3.0.261029-SNAPSHOT - in the order of their names, and are removed.
+tasks.register('assembleHistory') {
+    group = 'documentation'
+    description = 'Moves the change fragments in changes/ into elasticore-history.md'
+    doLast {
+        def history = file('elasticore-project/elasticore-base/src/main/resources/elasticore-guide/elasticore-history.md')
+        def fragments = (file('changes').listFiles() ?: [] as File[])
+                .findAll { it.isFile() && it.name.endsWith('.md') && it.name != 'README.md' }
+                .sort { it.name }
+        if (fragments.isEmpty()) {
+            println '[assembleHistory] no fragment in changes/ - nothing to do'
+            return
+        }
+        def heading = '## ' + version.toString().replace('-SNAPSHOT', '')
+        def text = history.getText('UTF-8').replace('\r\n', '\n')
+        def added = fragments.collect { it.getText('UTF-8').replace('\r\n', '\n').trim() }.join('\n\n')
+        def lines = text.split('\n', -1) as List
+        int at = lines.indexOf(heading)
+        if (at < 0) {
+            text = heading + '\n\n' + added + '\n\n' + text
+        } else {
+            int end = lines.size()
+            for (int i = at + 1; i < lines.size(); i++) {
+                if (lines[i].startsWith('## ')) { end = i; break }
+            }
+            def before = lines.subList(0, end).join('\n').replaceAll(/\n+$/, '')
+            def after = lines.subList(end, lines.size()).join('\n')
+            text = before + '\n\n' + added + '\n' + (after.isEmpty() ? '' : '\n' + after)
+        }
+        history.setText(text, 'UTF-8')
+        fragments.each { it.delete() }
+        println "[assembleHistory] ${fragments.size()} fragment(s) into '${heading}': ${fragments*.name.join(', ')}"
     }
 }
 
@@ -130,6 +180,38 @@ project(':elasticore-project:elasticore-base').tasks.matching { it.name == 'chec
     // always passes through here.
     dependsOn gradle.includedBuild('elasticore-gradle-plugin').task(':check')
 }
+// elasticore-base's tests read files other modules' generation writes: the 2.x
+// reference tree of elasticore-template (written by elcore and by its compile,
+// through the annotation processor) and the blueprints of the samples, where
+// elcore3 writes semantic_model.yml, schema.yml and the guides. Serially the
+// order happened to keep them apart; in a parallel build (CI's --parallel) a
+// test could read a file while it is written. The tests wait for generation,
+// which itself waits only for elasticore-base's classes (elcoreGraphQl, which
+// waits for a sample's compile and writes only its graphql/ resources, is left out).
+def generationTasks = ['elcore', 'elcore3', 'elcore3clean', 'elcore3ts', 'elcoreDdl']
+project(':elasticore-project:elasticore-base').tasks.matching { it.name == 'test' }.configureEach {
+    def samples = rootProject.subprojects.findAll { it.path.startsWith(':elasticore-project:elasticore-template') || it.path.startsWith(':elasticore-project:elasticore-sample-') }
+    mustRunAfter samples.collect { s -> s.tasks.matching { it.name in generationTasks } }
+    mustRunAfter project(':elasticore-project:elasticore-template').tasks.matching { it.name == 'compileJava' }
+}
+// elasticore-base's tests are the longest task of a build, so in a parallel one
+// they go first. Gradle runs one task of a project at a time: base's Error Prone
+// compile and javadoc held the project while its test classes waited (CI's
+// compileTestJava started at 228 s, its compileJava ended at 50 s). They now
+// wait for base's tests. The other modules' tests wait for every module's
+// compiles: taken in project order, the first samples' tests held the workers
+// while the last samples' compiles waited (template-kt's Kotlin compile started
+// at 390 s, and its tests ended the build at 612 s).
+def baseProject = project(':elasticore-project:elasticore-base')
+baseProject.tasks.matching { it.name in ['errorprone', 'javadoc'] }.configureEach {
+    mustRunAfter baseProject.tasks.matching { it.name == 'test' }
+}
+def compileTasks = ['compileJava', 'compileKotlin', 'compileTestJava', 'compileTestKotlin']
+rootProject.subprojects.findAll { it != baseProject }.each { other ->
+    other.tasks.withType(Test).configureEach {
+        mustRunAfter rootProject.subprojects.collect { p -> p.tasks.matching { it.name in compileTasks } }
+    }
+}
 ['publish', 'publishToMavenLocal'].each { name ->
     tasks.named(name) {
         dependsOn gradle.includedBuild('elasticore-gradle-plugin').task(':' + name)
@@ -178,7 +260,8 @@ tasks.register('centralBundle', Zip) {
                 poms++
             }
             if (name.endsWith("-${releaseVersion}.jar")) {
-                ['-sources.jar', '-javadoc.jar'].each { classifier ->
+                // the SBOM (gradle/publishing.gradle) as well
+                ['-sources.jar', '-javadoc.jar', '-cyclonedx.json'].each { classifier ->
                     String companion = name - '.jar' + classifier
                     if (!new File(file.parentFile, companion).isFile()) {
                         problems << companion
@@ -210,3 +293,6 @@ gradle.taskGraph.whenReady { graph ->
         }
     }
 }
+
+// The merge gates: coverage of the change, and the rest gradle/quality.gradle lists.
+apply from: rootProject.file('gradle/quality.gradle')

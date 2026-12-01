@@ -149,10 +149,8 @@ public class MapperSrcPublisher extends SrcFilePublisher {
         }
     }
 
-
-
-
-    private void makeSpecificationFieldCode(DataTransfer searchDto, CodeStringBuilder cb, String entityNm) {
+    private void makeSpecificationFieldCode(
+            DataTransfer searchDto, CodeStringBuilder cb, String entityNm, Entity targetEntity) {
 
         ListMap<String, Field> listMap = searchDto.getAllFieldListMap();
 
@@ -166,9 +164,10 @@ public class MapperSrcPublisher extends SrcFilePublisher {
             if(shadowModel!=null && shadowModel.getField(f.getName())==null)
                 continue;
 
+            // the same decision as SearchDtoSrcFilePublisher, which no longer writes it into the field
+            String autoCondition = getAutoSearchCondition(searchDto, f);
 
-            if(!f.hasAnnotation(EntityAnnotation.SEARCH))
-                continue;
+            if (!f.hasAnnotation(EntityAnnotation.SEARCH) && autoCondition == null) continue;
 
             if ("entity".equals(searchDto.getMetaInfo().getMetaAnnotationValue("type"))
                     && f.getTypeInfo().isList())
@@ -181,8 +180,9 @@ public class MapperSrcPublisher extends SrcFilePublisher {
             String type = f.getTypeInfo().getDefaultTypeName();
             String fieldNm = f.getName();
 
-
-            String condition = f.getAnnotationValue(EntityAnnotation.SEARCH); // =, eq, like, between, !=, neq
+            String condition = autoCondition != null
+                    ? autoCondition
+                    : f.getAnnotationValue(EntityAnnotation.SEARCH); // =, eq, like, between, !=, neq
             String[] conditionItems = splitConditionText(condition);
 
             String customerFieldName = null;
@@ -204,6 +204,22 @@ public class MapperSrcPublisher extends SrcFilePublisher {
 
             boolean isListfield = f.getTypeInfo().isList();
             boolean isListEntityField = isListfield;
+            if (isListfield) {
+                // A list of values searched against one column of the entity - an
+                // enum, a code - is that column's in(...); only a collection is joined.
+                Object column = targetEntity.getAllFieldListMap().get(entityFieldNm);
+                // A to-one relation (customer: Customer) is not a column of values: it joins as before.
+                if (column instanceof Field
+                        && !((Field) column).getTypeInfo().isList()
+                        && this.publisher
+                                        .getECoreModelContext()
+                                        .findModelComponent(
+                                                ((Field) column).getTypeInfo().getBaseTypeName(), Entity.class)
+                                == null) isListEntityField = false;
+            }
+            // A list field named as one of the entity's single columns (not reached through @ref).
+            boolean listOfValues =
+                    isListfield && !isListEntityField && f.getAnnotationValue(EntityAnnotation.REFERENCE) == null;
 
             String childFieldName="";
             String refFieldNm = f.getAnnotationValue(EntityAnnotation.REFERENCE);
@@ -369,7 +385,13 @@ public class MapperSrcPublisher extends SrcFilePublisher {
             } else {
                 // equals
 
-                if( isJoinWithSingleData) {
+                if (isJoinWithSingleData && listOfValues) {
+                    // One value searched against one column of the entity - an enum,
+                    // a code - is that column's equality; only a collection is joined.
+                    cb.line(
+                            "sp = sp.and((r,q,c) -> c.equal(r.get(%s),%s));",
+                            quoteString(entityFieldNm), joinWithSingleDatafieldName);
+                } else if (isJoinWithSingleData) {
 
                     cb.line("sp = sp.and((root, query, criteriaBuilder) -> {");
                     cb.line("  Join<%s, %s> join = root.join(%s);",entityNm
@@ -416,7 +438,7 @@ public class MapperSrcPublisher extends SrcFilePublisher {
         cb2.line("public static Specification<%s> %s(%s searchDTO, Specification<%s> sp)", entityNm, mainMethodNm, dtoNm, entityNm);
         cb2.block();
 
-        makeSpecificationFieldCode(searchDto, cb2 ,entityNm);
+        makeSpecificationFieldCode(searchDto, cb2, entityNm, targetEntity);
 
         cb2.line("return sp;");
         cb2.end();
@@ -620,6 +642,14 @@ public class MapperSrcPublisher extends SrcFilePublisher {
                                         , getFieldNm
                                 );
                                 cb.line("to.set%s(t);", StringUtils.capitalize(targetRefFieldNm));
+                                cb.end("}");
+                            }
+                            // @forceupdate: no id takes the relation away - on a full update only, since a
+                            // PATCH skips what it does not send.
+                            if (fieldWithRefInfo.hasAnnotation("forceupdate")) {
+                                cb.line("else if(!isSkipNull)");
+                                cb.block("{");
+                                cb.line("to.set%s(null);", StringUtils.capitalize(targetRefFieldNm));
                                 cb.end("}");
                             }
 
@@ -844,8 +874,8 @@ public class MapperSrcPublisher extends SrcFilePublisher {
 
                     if(chkDto!=null) {
 
-
-                        Entity entityByName = this.findEntityByName(chkDto.getMetaInfo().getMetaAnnotationValue(DataTransferAnnotation.META_TEMPLATE));
+                        Entity entityByName = this.findEntityByName(
+                                io.elasticore.base.model.dto.TemplateList.namesOf(chkDto.getMetaInfo()));
 
                         String mapperClassName = getMapperName(checkTypeName);
 
@@ -917,7 +947,11 @@ public class MapperSrcPublisher extends SrcFilePublisher {
 
 
                 cb.line("if(c==null || c.fd(%s).checkEnable())", StringUtils.quoteString(fieldName));
-                if(fromField.hasAnnotation("forceupdate")) {
+                // @forceupdate assigns straight through - a value, which needs no call. A field
+                // read through a mapper method (a relation, a list) opened that call and never
+                // closed it, so the mapper did not compile: it goes through setVal, as the rule
+                // engine's 2.x-compatible code writes it (issue 166).
+                if (fromField.hasAnnotation("forceupdate") && mappingfunc == null) {
                     cb.line("to.set%s(%sfrom.get%s()%s);", fldNm,prefix, fldNm ,postfix);
                 }else {
                     if(mappingfunc!=null)
@@ -1053,7 +1087,8 @@ public class MapperSrcPublisher extends SrcFilePublisher {
 
                         if(chkDto!=null) {
 
-                            Entity entityByName = this.findEntityByName(chkDto.getMetaInfo().getMetaAnnotationValue(DataTransferAnnotation.META_TEMPLATE));
+                            Entity entityByName = this.findEntityByName(
+                                    io.elasticore.base.model.dto.TemplateList.namesOf(chkDto.getMetaInfo()));
 
                             String mapperClassName = getMapperName(checkTypeName);
 
@@ -1083,7 +1118,7 @@ public class MapperSrcPublisher extends SrcFilePublisher {
                     if (this.isDisableField(fromField)) continue;
 
                     cbEm.line("if(c==null || c.fd(%s).checkEnable())", StringUtils.quoteString(fieldName));
-                    if(fromField.hasAnnotation("forceupdate")) {
+                    if (fromField.hasAnnotation("forceupdate") && mappingfunc == null) {
                         cbEm.line("to.set%s(%sfrom.get%s()%s);", fldNm, prefix, fldNm, postfix);
                     }else {
                         if(mappingfunc!=null)

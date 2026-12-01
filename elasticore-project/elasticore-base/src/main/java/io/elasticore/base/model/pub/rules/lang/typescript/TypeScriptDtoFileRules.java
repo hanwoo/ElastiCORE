@@ -4,6 +4,7 @@ import io.elasticore.base.model.pub.rules.base.DtoBaseRules;
 import io.elasticore.base.model.pub.rules.base.RuleText;
 import io.elasticore.base.model.pub.rules.CodeRules;
 import io.elasticore.base.model.pub.rules.EntitySpec;
+import io.elasticore.base.model.pub.rules.FieldFacts;
 import io.elasticore.base.model.pub.rules.FieldSpec;
 import io.elasticore.base.model.pub.rules.Rule;
 import io.elasticore.base.model.pub.rules.SourceCode;
@@ -85,6 +86,10 @@ public class TypeScriptDtoFileRules implements CodeRules {
         // of them is. The DSL's "!" says what an entity must hold, not what a
         // search must ask; the Java search DTO declares none of them required.
         for (FieldSpec f : e.fields()) c.field(f).optional();
+        for (FieldSpec f : e.fields()) {
+            String shape = keyShape(f, c.syntax());
+            if (shape != null) c.field(f).type(shape);
+        }
         write(c, e, e.searchDtoClassName(), false);
 
         // Sorting and paging, as the Java search DTO carries them. Without
@@ -105,6 +110,43 @@ public class TypeScriptDtoFileRules implements CodeRules {
         paging.add("");
         paging.add("sortAscending?: boolean;");
         for (String line : paging) c.varLine("fieldList", line);
+    }
+
+    /**
+     * A relation a search compares by, as the server reads it: the Java
+     * search DTO holds the entity, and a search sends its key alone -
+     * {"insurer": {"id": "C1"}}. The browser has no entity interfaces, so the
+     * property is that key's shape rather than a type no file declares. Null
+     * for a field that names no entity with a key (an enum, a DTO, a value).
+     */
+    private static String keyShape(FieldSpec f, Syntax syntax) {
+        if (f.isBaseType() || f.isList()) return null;
+        io.elasticore.base.model.DataModelComponent named;
+        try {
+            io.elasticore.base.ECoreModelContext ctx =
+                    io.elasticore.base.model.core.BaseECoreModelContext.getContext();
+            named = ctx == null ? null : ctx.findModelComponent(f.typeName());
+        } catch (RuntimeException notInTheModel) {
+            return null;
+        }
+        if (!(named instanceof io.elasticore.base.model.entity.Entity)) return null;
+        io.elasticore.base.model.core.ListMap<String, io.elasticore.base.model.entity.Field> fields =
+                ((io.elasticore.base.model.entity.Entity) named).getAllFieldListMap();
+        if (fields == null) return null;
+        List<String> keys = new ArrayList<String>();
+        for (io.elasticore.base.model.entity.Field k : fields.getList()) {
+            if (k.hasAnnotation("id") || k.hasAnnotation("pk")) {
+                keys.add(String.format("%s: %s", syntax.escapeName(k.getName()),
+                        syntax.typeName(k.getTypeInfo().getDefaultTypeName())));
+            }
+        }
+        if (keys.isEmpty()) return null;
+        StringBuilder shape = new StringBuilder("{ ");
+        for (int i = 0; i < keys.size(); i++) {
+            if (i > 0) shape.append(", ");
+            shape.append(keys.get(i));
+        }
+        return shape.append(" }").toString();
     }
 
     /**
@@ -132,17 +174,20 @@ public class TypeScriptDtoFileRules implements CodeRules {
         // replaced.
         String fields = RuleText.stripTrailing(c.renderFieldBlock(1));
 
+        // Every name the file imports is a field's type - a DTO, a value object, an
+        // enum - and nothing else here reads it, so each is a type-only import: a
+        // project with verbatimModuleSyntax (create-vite's) refuses a type imported as a value (TS1484).
         StringBuilder imports = new StringBuilder();
         for (String name : declaredTypesIn(fields)) {
             if (name.equals(className)) continue;
-            imports.append(syntax.importLine(name)).append('\n');
+            imports.append(syntax.typeImportLine(name)).append('\n');
         }
 
         c.var("className", className)
          .var("importList", imports.length() == 0 ? "" : imports.toString())
          .varLines("fieldList", RuleText.linesOf(fields));
         c.slot("metaList");
-        if (withMeta) meta(c, e, className, fields);
+        if (withMeta) meta(c, e, className, fields, declaredTypesIn(fields));
     }
 
     /**
@@ -153,7 +198,7 @@ public class TypeScriptDtoFileRules implements CodeRules {
      * what is wrong beside the field, in the DSL's own words, before the
      * round trip. Only what a request may write is checked.
      */
-    private void meta(SourceCode c, EntitySpec e, String className, String rendered) {
+    private void meta(SourceCode c, EntitySpec e, String className, String rendered, Set<String> named) {
         // shown: the fields the constant describes - not a list. checked: the
         // fields validate() looks at - those, and a list with a @minsize the
         // server refuses (400) when it is missing or shorter.
@@ -173,109 +218,286 @@ public class TypeScriptDtoFileRules implements CodeRules {
         }
         String base = className.endsWith("DTO") ? className.substring(0, className.length() - 3) : className;
 
+        // The type's own label, for a page title or a column of types: only where the DSL gives one.
+        FieldFacts.Label typeLabel = FieldFacts.entityLabel(e);
+        // A name the file already imports or declares - a type ItemMeta a field holds - is left
+        // to it: a second declaration of it does not compile (TS2440).
+        String metaName = base + "Meta";
+        boolean taken = metaName.equals(className) || named.contains(metaName);
+        if (!taken && typeLabel != null) {
+            c.varLine("metaList", "")
+                    .varLine(
+                            "metaList",
+                            "/** The type's label, as the DSL declares it, and in other languages: language -> label. */")
+                    .varLine(
+                            "metaList",
+                            "export const %sMeta: { label: string; labels: Record<string, string> } = { label: %s, labels: %s };",
+                            base,
+                            string(typeLabel.text()),
+                            languages(typeLabel.translations()));
+        }
+
         c.varLine("metaList", "")
          .varLine("metaList", "/** Each field's label and limits, as the DSL declares them. */")
          .varLine("metaList", "export const %sFields = {", base);
         for (FieldSpec f : shown) {
             StringBuilder m = new StringBuilder();
-            m.append("label: ").append(RuleText.quote(labelOf(f)));
-            if (!writable(f)) {
-                m.append(", readOnly: true");
-            } else {
-                if (f.required()) m.append(", required: true");
-                if (f.validationMaxLength() >= 0 && f.isStringType()) m.append(", maxLength: ").append(f.validationMaxLength());
-                if (f.minLength() > 0 && f.isStringType()) m.append(", minLength: ").append(f.minLength());
-                String min = bound(f.dslValueAny("min", "minval", "minvalue"));
-                if (min != null) m.append(", min: ").append(min);
-                String max = bound(f.dslValueAny("max", "maxval", "maxvalue"));
-                if (max != null) m.append(", max: ").append(max);
-            }
+            m.append("label: ").append(RuleText.quote(FieldFacts.label(f)));
+            // @label(en="Unit cost"): the label in the other languages the DSL gives it.
+            java.util.Map<String, String> translations = FieldFacts.labels(f);
+            if (!translations.isEmpty()) m.append(", labels: ").append(languages(translations));
+            // Markup the server cleaned before saving: a screen may render it as HTML.
+            if (FieldFacts.html(f)) m.append(", html: true");
+            // A read-only field is asked for nothing else: FieldFacts says none of the rest of it.
+            if (FieldFacts.readOnly(f)) m.append(", readOnly: true");
+            if (FieldFacts.required(f)) m.append(", required: true");
+            Integer maxLength = FieldFacts.maxLength(f);
+            if (maxLength != null) m.append(", maxLength: ").append(maxLength);
+            Integer minLength = FieldFacts.minLength(f);
+            if (minLength != null) m.append(", minLength: ").append(minLength);
+            String min = FieldFacts.min(f);
+            if (min != null) m.append(", min: ").append(min);
+            String max = FieldFacts.max(f);
+            if (max != null) m.append(", max: ").append(max);
             c.varLine("metaList", "    %s: { %s },", c.syntax().escapeName(f.name()), m);
         }
+        // Only a required field reads partial. Where none is checked the parameter is
+        // still taken, so every validate function is called the same way, but named
+        // _partial: a project with noUnusedParameters (create-vite's) refuses an unread one (TS6133).
+        String partial = readsPartial(checked) ? "partial" : "_partial";
         c.varLine("metaList", "} as const;")
-         .varLine("metaList", "")
-         .varLine("metaList", "/**")
-         .varLine("metaList", " * The DSL's checks, before sending: field -> message, empty when nothing is")
-         .varLine("metaList", " * wrong. The server checks them again; this is so a form can say it first.")
-         .varLine("metaList", " * partial: an update that sends only what changed - what is required is not asked for.")
-         .varLine("metaList", " */")
-         .varLine("metaList", "export function validate%s(value: Partial<%s> | null | undefined, partial = false): Record<string, string> {", base, className)
-         .varLine("metaList", "    const errors: Record<string, string> = {};")
-         .varLine("metaList", "    if (value == null) return errors;");
+                .varLine("metaList", "")
+                .varLine("metaList", "/**")
+                .varLine("metaList", " * The DSL's checks, before sending: field -> message, empty when nothing is")
+                .varLine("metaList", " * wrong. The server checks them again; this is so a form can say it first.")
+                .varLine(
+                        "metaList",
+                        " * %s: an update that sends only what changed - what is required is not asked for.",
+                        partial)
+                .varLine("metaList", " */")
+                .varLine(
+                        "metaList",
+                        "export function validate%s(value: Partial<%s> | null | undefined, %s = false): Record<string, string> {",
+                        base,
+                        className,
+                        partial)
+                .varLine("metaList", "    const errors: Record<string, string> = {};")
+                .varLine("metaList", "    if (value == null) return errors;");
+        // What validateXxxCodes says for the same checks: the code and values per field, in order.
+        List<String> codeLines = new ArrayList<String>();
         for (FieldSpec f : checked) {
-            if (!writable(f)) continue;
+            if (FieldFacts.readOnly(f)) continue;
             String name = c.syntax().escapeName(f.name());
             String v = "value." + name;
-            String label = labelOf(f);
-            List<String> checks = new ArrayList<String>();
+            String label = FieldFacts.label(f);
+            Checks checks = new Checks(name, f.name());
             if (f.isList()) {
                 // @minsize(1, '...'): what the server's @NotNull and @Size refuse with 400, said first.
                 // Missing counts as too short, so it also says what "!" on the list would.
                 int least = minSize(f);
                 String message = DtoBaseRules.Bound.split(f.dslValueAny("minsize"))[1];
-                checks.add(String.format("if (!partial && (%s == null || %s.length < %d)) errors.%s = %s;",
-                        v, v, least, name, RuleText.quote(message != null ? message : label + " needs at least " + least)));
-                c.varLine("metaList", "    %s", checks.get(0));
+                c.varLine(
+                        "metaList",
+                        "    %s",
+                        String.format(
+                                "if (!partial && (%s == null || %s.length < %d)) errors.%s = %s;",
+                                v,
+                                v,
+                                least,
+                                name,
+                                RuleText.quote(message != null ? message : label + " needs at least " + least)));
+                // The server's two constraints, each by its own code.
+                checks.add(String.format("!partial && %s == null", v), null, "NotNull", "{}");
+                checks.add(
+                        String.format("!partial && %s != null && %s.length < %d", v, v, least),
+                        null,
+                        "Size",
+                        String.format("{ min: %d }", least));
+                codeLines.addAll(checks.codes());
                 continue;
             }
-            if (f.required()) {
+            // The same facts XxxFields states (FieldFacts), read-only fields skipped above.
+            if (FieldFacts.required(f)) {
                 // Only a string can be empty; comparing anything else with '' does not compile.
-                checks.add(f.isStringType()
-                        ? String.format("if (partial ? %s === '' : (%s == null || %s === '')) errors.%s = %s;", v, v, v, name, RuleText.quote(label + " is required"))
-                        : String.format("if (!partial && %s == null) errors.%s = %s;", v, name, RuleText.quote(label + " is required")));
+                checks.add(
+                        f.isStringType()
+                                ? String.format("partial ? %s === '' : (%s == null || %s === '')", v, v, v)
+                                : String.format("!partial && %s == null", v),
+                        RuleText.quote(label + " is required"),
+                        "NotNull",
+                        "{}");
             }
             if (f.isStringType()) {
-                if (f.validationMaxLength() >= 0) {
-                    checks.add(String.format("else if (%s != null && String(%s).length > %d) errors.%s = %s;",
-                            v, v, f.validationMaxLength(), name,
-                            RuleText.quote(label + " is at most " + f.validationMaxLength() + " characters")));
+                // One @Size carries both lengths, so a value too long and one too short name both.
+                String size = sizeValues(f);
+                Integer maxLength = FieldFacts.maxLength(f);
+                if (maxLength != null) {
+                    checks.add(
+                            String.format("%s != null && String(%s).length > %d", v, v, maxLength),
+                            RuleText.quote(label + " is at most " + maxLength + " characters"),
+                            "Size",
+                            size);
                 }
-                if (f.minLength() > 0) {
-                    checks.add(String.format("else if (%s != null && %s !== '' && String(%s).length < %d) errors.%s = %s;",
-                            v, v, v, f.minLength(), name,
-                            RuleText.quote(label + " is at least " + f.minLength() + " characters")));
+                Integer minLength = FieldFacts.minLength(f);
+                if (minLength != null) {
+                    checks.add(
+                            String.format("%s != null && %s !== '' && String(%s).length < %d", v, v, v, minLength),
+                            RuleText.quote(label + " is at least " + minLength + " characters"),
+                            "Size",
+                            size);
                 }
                 if (f.hasDsl("email")) {
-                    checks.add(String.format("else if (%s && !/^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$/.test(String(%s))) errors.%s = 'Email format invalid';",
-                            v, v, name));
+                    checks.add(
+                            String.format("%s && !/^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$/.test(String(%s))", v, v),
+                            "'Email format invalid'",
+                            "Email",
+                            "{}");
                 }
                 // Read as the DTO's @Pattern reads it, so the two check the same thing.
                 String regexp = f.hasDsl("pattern") ? f.patternRegexp() : null;
                 if (regexp != null) {
                     String msg = f.patternMessage();
-                    checks.add(String.format("else if (%s && !new RegExp(%s).test(String(%s))) errors.%s = %s;",
-                            v, RuleText.quote("^(?:" + regexp + ")$"), v, name,
-                            RuleText.quote(msg == null ? DtoBaseRules.notInTheExpectedForm(f) : msg)));
+                    checks.add(
+                            String.format(
+                                    "%s && !new RegExp(%s).test(String(%s))",
+                                    v, RuleText.quote("^(?:" + regexp + ")$"), v),
+                            RuleText.quote(msg == null ? DtoBaseRules.notInTheExpectedForm(f) : msg),
+                            "Pattern",
+                            String.format("{ regexp: %s }", RuleText.quote(regexp)));
                 }
             }
             String minDecl = f.dslValueAny("min", "minval", "minvalue");
-            String min = bound(minDecl);
+            String min = FieldFacts.min(f);
             if (min != null) {
-                checks.add(String.format("else if (%s != null && Number(%s) < %s) errors.%s = %s;", v, v, min, name,
-                        RuleText.quote(message(minDecl, label + " must be at least " + min))));
+                checks.add(
+                        String.format("%s != null && Number(%s) < %s", v, v, min),
+                        RuleText.quote(message(minDecl, label + " must be at least " + min)),
+                        DtoBaseRules.decimalBound(f, min, false) ? "DecimalMin" : "Min",
+                        String.format("{ value: %s }", min));
             }
             String maxDecl = f.dslValueAny("max", "maxval", "maxvalue");
-            String max = bound(maxDecl);
+            String max = FieldFacts.max(f);
             if (max != null) {
-                checks.add(String.format("else if (%s != null && Number(%s) > %s) errors.%s = %s;", v, v, max, name,
-                        RuleText.quote(message(maxDecl, label + " must be at most " + max))));
+                checks.add(
+                        String.format("%s != null && Number(%s) > %s", v, v, max),
+                        RuleText.quote(message(maxDecl, label + " must be at most " + max)),
+                        DtoBaseRules.decimalBound(f, max, false) ? "DecimalMax" : "Max",
+                        String.format("{ value: %s }", max));
             }
-            // A chain of else-ifs reports the first thing wrong with a field.
-            for (int i = 0; i < checks.size(); i++) {
-                String line = checks.get(i);
-                if (i == 0 && line.startsWith("else ")) line = line.substring(5);
-                c.varLine("metaList", "    %s", line);
-            }
+            for (String line : checks.messages()) c.varLine("metaList", "    %s", line);
+            codeLines.addAll(checks.codes());
         }
         c.varLine("metaList", "    return errors;")
          .varLine("metaList", "}");
+
+        // The same checks as the server's fieldErrors say them: a screen in another
+        // language says each in its own words, from the code and the constraint's values.
+        String fieldError = "Array<{ field: string; code: string; values: Record<string, number | string> }>";
+        c.varLine("metaList", "")
+                .varLine("metaList", "/**")
+                .varLine(
+                        "metaList",
+                        " * The same checks as validate%s, as the server's fieldErrors codes: the field,",
+                        base)
+                .varLine(
+                        "metaList",
+                        " * the constraint (NotNull, Size, Min, Max, Pattern ...) and its values (Size: min,")
+                .varLine("metaList", " * max; Min, Max: value; Pattern: regexp). Empty when nothing is wrong.")
+                .varLine("metaList", " */")
+                .varLine(
+                        "metaList",
+                        "export function validate%sCodes(value: Partial<%s> | null | undefined, %s = false): %s {",
+                        base,
+                        className,
+                        partial,
+                        fieldError)
+                .varLine("metaList", "    const errors: %s = [];", fieldError)
+                .varLine("metaList", "    if (value == null) return errors;");
+        for (String line : codeLines) c.varLine("metaList", "    %s", line);
+        c.varLine("metaList", "    return errors;").varLine("metaList", "}");
     }
 
-    /** What a request may write: not shown-only, not derived, not the persistence layer's. */
-    private static boolean writable(FieldSpec f) {
-        if (f.hasDslAny("readonly", "noinput", "behavior", "statefield", "snapshot", "compute", "formula")) return false;
-        if (f.dslValue("ref") != null || f.systemManaged()) return false;
-        return true;
+    /**
+     * The checks of one field: each a condition, the message validateXxx sets
+     * and the code validateXxxCodes adds. A chain of else-ifs reports the
+     * first thing wrong with a field, in both.
+     */
+    private static final class Checks {
+        private final String name;
+        private final String field;
+        private final List<String> messages = new ArrayList<String>();
+        private final List<String> codes = new ArrayList<String>();
+
+        Checks(String name, String field) {
+            this.name = name;
+            this.field = field;
+        }
+
+        /** message: the TypeScript expression validateXxx sets, or null when it says the field another way. */
+        void add(String condition, String message, String code, String values) {
+            String start = codes.isEmpty() ? "if" : "else if";
+            if (message != null) {
+                messages.add(String.format(
+                        "%s (%s) errors.%s = %s;", messages.isEmpty() ? "if" : "else if", condition, name, message));
+            }
+            codes.add(String.format(
+                    "%s (%s) errors.push({ field: %s, code: %s, values: %s });",
+                    start, condition, RuleText.quote(field), RuleText.quote(code), values));
+        }
+
+        List<String> messages() {
+            return messages;
+        }
+
+        List<String> codes() {
+            return codes;
+        }
+    }
+
+    /** The values of the server's @Size on a writable text: the least and the most length it declares. */
+    private static String sizeValues(FieldSpec f) {
+        List<String> values = new ArrayList<String>();
+        Integer minLength = FieldFacts.minLength(f);
+        if (minLength != null) values.add("min: " + minLength);
+        Integer maxLength = FieldFacts.maxLength(f);
+        if (maxLength != null) values.add("max: " + maxLength);
+        StringBuilder sb = new StringBuilder("{ ");
+        for (int i = 0; i < values.size(); i++) sb.append(i == 0 ? "" : ", ").append(values.get(i));
+        return sb.append(" }").toString();
+    }
+
+    /** A language -> text map as a TypeScript object: { en: "Unit cost", "zh-TW": "..." }; {} when empty. */
+    static String languages(java.util.Map<String, String> translations) {
+        if (translations.isEmpty()) return "{}";
+        StringBuilder m = new StringBuilder("{ ");
+        boolean first = true;
+        for (java.util.Map.Entry<String, String> t : translations.entrySet()) {
+            if (!first) m.append(", ");
+            first = false;
+            m.append(key(t.getKey())).append(": ").append(string(t.getValue()));
+        }
+        return m.append(" }").toString();
+    }
+
+    /** A language as an object key: zh-TW is not a name, so it is quoted, as a TypeScript key must be. */
+    static String key(String language) {
+        return language.indexOf('-') < 0 ? language : RuleText.quote(language);
+    }
+
+    /** A text as a TypeScript string, its backslashes and double quotes escaped. */
+    static String string(String text) {
+        return RuleText.quote(text.replace("\\", "\\\\").replace("\"", "\\\""));
+    }
+
+    /**
+     * Whether validateXxx and validateXxxCodes read partial: a checked list (one with a
+     * minsize), or a required field - the checks below that ask "!partial".
+     */
+    private static boolean readsPartial(List<FieldSpec> checked) {
+        for (FieldSpec f : checked) {
+            if (FieldFacts.required(f) || (FieldFacts.writable(f) && f.isList())) return true;
+        }
+        return false;
     }
 
     /** The least size @minsize(n) or @minsize(n, 'message') declares; 0 when none, or not a number. */
@@ -288,18 +510,6 @@ public class TypeScriptDtoFileRules implements CodeRules {
             // a bound the server does not read as a number either
             return 0;
         }
-    }
-
-    private static String labelOf(FieldSpec f) {
-        String label = f.label();
-        return label == null || label.trim().isEmpty() ? f.name() : label.trim();
-    }
-
-    /** The number of @min(1) or @min(0.01, 'message'). */
-    private static String bound(String declared) {
-        if (declared == null) return null;
-        String v = declared.split(",")[0].trim();
-        return v.matches("-?\\d+(\\.\\d+)?") ? v : null;
     }
 
     /** The message of @min(0.01, 'message'), or the fallback. */

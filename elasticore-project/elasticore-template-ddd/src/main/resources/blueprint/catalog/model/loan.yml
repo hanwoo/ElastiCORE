@@ -1,0 +1,31 @@
+# A lifecycle in the layered reading (states:, issue 320): each move is a command of
+# LoanCoreService - checked, moved, stamped, an onLend hook - not of a behaviour class;
+# the entity stays plain data. The contract tests (testCode: contract) drive each move.
+enumeration:
+  LoanStatus:
+    meta: enum @db(code) @json(code) -- loan status
+    fields:
+      code:  string(3) @code
+      label: string(20)
+    enum:
+      REQUESTED: REQ, Requested
+      LENT:      LNT, Lent
+      RETURNED:  RET, Returned
+      REFUSED:   REF, Refused
+
+entity:
+  Loan:
+    meta: entity @root @expose(20) -- a book lent
+    fields:
+      loanId:   long @id @sequence
+      borrower: string(40)!
+      status:   LoanStatus
+      lentAt:   timestamp @stamp(LENT)
+      closedAt: timestamp @stamp(RETURNED, REFUSED)
+    states:
+      status:
+        initial:  REQUESTED
+        lend:     REQUESTED -> LENT
+        refuse:   REQUESTED -> REFUSED
+        giveBack: LENT -> RETURNED       # POST /{loanId}/give-back
+        delete:   RETURNED, REFUSED

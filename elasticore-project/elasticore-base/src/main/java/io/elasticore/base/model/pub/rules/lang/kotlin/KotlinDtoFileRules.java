@@ -61,9 +61,13 @@ public class KotlinDtoFileRules implements CodeRules {
                     .valueRaw("com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL"));
         }
 
+        // Only the fields the file declares: a key DTO imports what its key
+        // uses, not the enums of the fields it left out.
         for (FieldSpec f : e.fields()) {
+            if (c.field(f) != null && c.field(f).isRemoved()) continue;
             RuleText.registerFieldTypeImport(c, e, f, e.pkg("dto"));
         }
+        RuleText.registerParentImport(c, parentName(e), e.pkg("dto"));
 
         c.var("packageName", e.pkg("dto"))
          .var("className", className)
@@ -108,6 +112,7 @@ public class KotlinDtoFileRules implements CodeRules {
      */
     private String parentName(EntitySpec e) {
         if (e.hasMeta("dto")) return null;
-        return e.metaValue("extend");
+        // A parent of another domain is named simply, as 2.x reads common:ContactDTO (issue 331).
+        return RuleText.simpleModelName(e.metaValue("extend"));
     }
 }

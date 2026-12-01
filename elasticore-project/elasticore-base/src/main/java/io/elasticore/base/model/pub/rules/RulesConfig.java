@@ -69,7 +69,169 @@ public final class RulesConfig {
     }
 
     /**
-     * The bundle two choices name, so that they cannot be named separately.
+     * Where the generated code keeps its data: the third choice beside the
+     * architecture and the language. A domain says it in env.yml as its mode
+     * (config.mode, "jpa" when unsaid) - the key 2.x already reads for jpa and
+     * mongo - so that one word, not two, names it.
+     *
+     * The rule engine writes JPA, MyBatis and MongoDB code - MongoDB as layered
+     * Java or Kotlin only (mongoRefusal says what else is asked of it).
+     */
+    public enum Persistence {
+        JPA, MYBATIS, MONGO;
+
+        /** Whether the rule engine writes code for it: every one it names now. */
+        public boolean generated() {
+            return true;
+        }
+    }
+
+    /** The MongoDB bundle: layered Java, the JPA bundle's DTOs and API over Spring Data MongoDB. */
+    public static final String MONGO_BUNDLE = "mongo-springboot";
+
+    /** Whether a domain whose env.yml mode is this one is generated as MongoDB code. */
+    public static boolean mongo(String mode) {
+        return persistenceOfMode(mode) == Persistence.MONGO;
+    }
+
+    /** The MongoDB bundle in Kotlin: the same layered code, written in Kotlin. */
+    public static final String MONGO_BUNDLE_KT = "mongo-springboot-kt";
+
+    /**
+     * Why an architecture and language cannot be generated as MongoDB code, or
+     * null when they can. MongoDB code is layered, in Java or Kotlin, so far;
+     * the client (TypeScript) is shaped as for any server.
+     */
+    public static String mongoRefusal(Architecture architecture, Language language) {
+        if (language == Language.TYPESCRIPT) return null;
+        if (architecture == Architecture.DOMAIN_MODEL || architecture == Architecture.HEXAGONAL) {
+            return "MongoDB code is written layered (architecture = 'layered'); architecture = '"
+                    + (architecture == Architecture.HEXAGONAL ? "hexagonal" : "ddd")
+                    + "' is generated for JPA and MyBatis";
+        }
+        return null;
+    }
+
+    /** The MyBatis bundle: layered Java, the JPA bundle's DTOs and API over MyBatis mappers. */
+    public static final String MYBATIS_BUNDLE = "mybatis-springboot";
+
+    /** Whether a domain whose env.yml mode is this one is generated as MyBatis code. */
+    public static boolean mybatis(String mode) {
+        return persistenceOfMode(mode) == Persistence.MYBATIS;
+    }
+
+    /** The domain model over MyBatis: the MyBatis bundle with the DDD rules, and what JPA did by itself said out loud. */
+    public static final String MYBATIS_DDD_BUNDLE = "ddd-mybatis-springboot";
+
+    /** The hexagon over MyBatis: the domain model over MyBatis plus the inbound port. */
+    public static final String MYBATIS_HEXAGONAL_BUNDLE = "hexagonal-mybatis-springboot";
+
+    /**
+     * Why an architecture and language cannot be generated as MyBatis code, or
+     * null when they can. MyBatis code is Java - the Kotlin service is the JPA
+     * one; every architecture is written for it.
+     */
+    public static String mybatisRefusal(Architecture architecture, Language language) {
+        if (language == Language.TYPESCRIPT) return null;
+        if (language == Language.KOTLIN) {
+            return "MyBatis code is written in Java; language = 'kotlin' is generated for JPA only";
+        }
+        return null;
+    }
+
+    /**
+     * The MyBatis bundle of a JPA one a domain names (publisher.rules): mode
+     * says the persistence and the bundle the architecture, so a domain moved
+     * to MyBatis keeps naming its architecture. Null for a name without one.
+     */
+    public static String mybatisBundleOf(String bundle) {
+        if (bundle == null) return null;
+        switch (bundle.trim()) {
+            case "ddd-springboot": return MYBATIS_DDD_BUNDLE;
+            case "hexagonal-springboot": return MYBATIS_HEXAGONAL_BUNDLE;
+            case "jpa-springboot-v3": return MYBATIS_BUNDLE;
+            default: return null;
+        }
+    }
+
+    /**
+     * The MongoDB bundle of a JPA one a domain names (publisher.rules), as
+     * mybatisBundleOf: only the layered one has one. Null for any other name.
+     */
+    public static String mongoBundleOf(String bundle) {
+        if (bundle == null) return null;
+        String name = bundle.trim();
+        return DEFAULT_BUNDLE_V3.equals(name) || MONGO_BUNDLE.equals(name) ? MONGO_BUNDLE : null;
+    }
+
+    /**
+     * As mongoBundleOf, for the language being written: a Kotlin run reads
+     * the Kotlin layered bundles (jpa-springboot-kt, mongo-springboot-kt) as
+     * the Kotlin MongoDB one. Null for any other name.
+     */
+    public static String mongoBundleOf(String bundle, Language language) {
+        if (language != Language.KOTLIN) return mongoBundleOf(bundle);
+        if (bundle == null) return null;
+        String name = bundle.trim();
+        return DEFAULT_BUNDLE_KT.equals(name) || MONGO_BUNDLE_KT.equals(name) ? MONGO_BUNDLE_KT : null;
+    }
+
+    /**
+     * The persistence the rule engine writes for a domain's mode, or null
+     * when the mode names none.
+     *
+     * The mode is a list - "jpa,uml" writes JPA code and a UML document; uml
+     * and dsl are documents. 2.x writes every persistence a mode names, so
+     * "jpa,mongo" is a project 2.x already serves; here the first in the
+     * order of the enum is the one written, JPA before the others, and the
+     * caller says what is left to the 2.x generator. Unsaid is JPA, as it
+     * always was.
+     */
+    public static Persistence persistenceOfMode(String mode) {
+        if (mode == null || mode.trim().isEmpty()) return Persistence.JPA;
+        Persistence found = null;
+        for (String part : mode.split(",")) {
+            Persistence p = persistenceNamed(part);
+            if (p != null && (found == null || p.ordinal() < found.ordinal())) found = p;
+        }
+        return found;
+    }
+
+    /** One word of a mode as a persistence, or null when it is not one. */
+    public static Persistence persistenceNamed(String name) {
+        if (name == null) return null;
+        String key = name.trim().toLowerCase();
+        if (key.equals("jpa")) return Persistence.JPA;
+        if (key.equals("mybatis")) return Persistence.MYBATIS;
+        if (key.equals("mongo") || key.equals("mongodb")) return Persistence.MONGO;
+        return null;
+    }
+
+    /**
+     * The bundle three choices name. A combination with no bundle is refused
+     * here as well as by the runner, so a caller cannot get a JPA bundle for
+     * a domain that asked for something else. The browser's model is the same
+     * whatever the server keeps its data in.
+     */
+    public static String bundleFor(Architecture architecture, Language language, Persistence persistence) {
+        if (persistence == null || persistence == Persistence.JPA || language == Language.TYPESCRIPT) {
+            return bundleFor(architecture, language);
+        }
+        if (persistence == Persistence.MYBATIS) {
+            String refusal = mybatisRefusal(architecture, language);
+            if (refusal != null) throw new IllegalArgumentException(refusal + ".");
+            if (architecture == Architecture.DOMAIN_MODEL) return MYBATIS_DDD_BUNDLE;
+            if (architecture == Architecture.HEXAGONAL) return MYBATIS_HEXAGONAL_BUNDLE;
+            return MYBATIS_BUNDLE;
+        }
+        String refusal = mongoRefusal(architecture, language);
+        if (refusal != null) throw new IllegalArgumentException(refusal + ".");
+        return language == Language.KOTLIN ? MONGO_BUNDLE_KT : MONGO_BUNDLE;
+    }
+
+    /**
+     * The bundle two choices name, so that they cannot be named separately -
+     * for JPA, the persistence every bundle here writes.
      *
      * A bundle decides which rules run; a system property decides which tree
      * and which extension. They are two switches for one decision, and the
@@ -100,7 +262,55 @@ public final class RulesConfig {
                 return kotlin ? "hexagonal-springboot-kt" : "hexagonal-springboot";
             case LAYERED:
             default:
-                return kotlin ? DEFAULT_BUNDLE_KT : DEFAULT_BUNDLE;
+                // Layered Java is the v3 bundle since 3.0.261028-rc3; the code 2.x
+                // generates (DEFAULT_BUNDLE) is chosen, not defaulted to.
+                return kotlin ? DEFAULT_BUNDLE_KT : DEFAULT_BUNDLE_V3;
+        }
+    }
+
+    /**
+     * The rule set of a name (a set or a bundle) that writes Java and only
+     * Java, or null when it has none - a Kotlin bundle, a language-neutral set
+     * (ddd-aggregate, ossie-export) or a project's own class.
+     *
+     * A set the Java bundles hold and the Kotlin ones do not is Java's: a
+     * file shell, a Lombok value object. Asked of the bundles rather than
+     * listed - a Kotlin bundle is named -kt, the TypeScript one ts-, every
+     * other one is Java - so a set or a bundle joining them is placed by
+     * where it is put. The two Java shells no bundle names are said by name.
+     */
+    public static String javaOnlySetOf(RuleCatalog catalog, String name) {
+        java.util.Set<String> kotlinSets = new java.util.HashSet<String>();
+        java.util.Set<String> javaSets = new java.util.LinkedHashSet<String>();
+        for (String b : catalog.bundleNames()) {
+            if (b.endsWith("-kt")) kotlinSets.addAll(catalog.setNamesOf(b));
+            else if (!b.startsWith("ts-")) javaSets.addAll(catalog.setNamesOf(b));
+        }
+        javaSets.add("jpa-identity");
+        javaSets.add("jpa-service-compat");
+        javaSets.removeAll(kotlinSets);
+        for (String set : catalog.setNamesOf(name.trim())) {
+            if (javaSets.contains(set)) return set;
+        }
+        return null;
+    }
+
+    /** The Kotlin name of a Java bundle or set, or null when it has none. */
+    public static String kotlinCounterpartOf(String name) {
+        switch (name.trim()) {
+            case DEFAULT_BUNDLE:
+            case DEFAULT_BUNDLE_V3:
+                return DEFAULT_BUNDLE_KT;
+            case "ddd-springboot":
+                return "ddd-springboot-kt";
+            case "hexagonal-springboot":
+                return "hexagonal-springboot-kt";
+            case "ddd-value-object":
+                return "ddd-value-object-kt";
+            case "jpa-identity":
+                return "jpa-identity-kt";
+            default:
+                return null;
         }
     }
 
@@ -110,11 +320,10 @@ public final class RulesConfig {
     /**
      * The architecture a build declared, or null when it declared nothing.
      *
-     * Null is not "layered". A project that says nothing must reach the
-     * generator down the same silent channel it always has; answering LAYERED
-     * here would turn every existing project into one that is making a
-     * choice, and the promise that declaring nothing changes nothing is the
-     * most expensive one this product makes.
+     * Null is not "layered": it is a project that made no choice, which the
+     * generator treats differently from one that did - a project that said
+     * nothing and holds the code 2.x generated is stopped rather than
+     * rewritten (RulesGenRunner.twoXGenerated).
      */
     public static Architecture declaredArchitecture() {
         return architectureNamed(System.getProperty(PROP_ARCHITECTURE));
@@ -330,6 +539,66 @@ public final class RulesConfig {
             if (!name.isEmpty()) out.add(name);
         }
         return out.isEmpty() ? null : out;
+    }
+
+    /**
+     * The keys a publisher.rules map is read by: kt by the elcore3 of a
+     * Kotlin build, ts by elcore3ts. Java has none - its list is the plain
+     * publisher.rules: [...].
+     */
+    public static final List<String> RULES_KEYS =
+            java.util.Collections.unmodifiableList(java.util.Arrays.asList("kt", "ts"));
+
+    /**
+     * The rule list a domain's env.yml holds at this key (publisher.rules,
+     * publisher.rules.kt, publisher.rules.ts), or null when it holds none.
+     *
+     * publisher.rules is a list, or a map of the per-language lists (kt:,
+     * ts:). Read as text the map came back as "{ts=[ts-model]}", which named
+     * a rule set that does not exist and stopped the run. A map is not a
+     * list: a run whose own key the map does not hold reads nothing, as if
+     * the domain named no rules, and takes its default.
+     */
+    public static List<String> domainList(io.elasticore.base.model.ECoreModel model, String key) {
+        if (model == null) return null;
+        if (configValue(model.getConfigMap(), key) instanceof java.util.Map) return null;
+        return configuredList(model.getConfig(key));
+    }
+
+    /**
+     * The warning for the keys of a domain's publisher.rules map that no run
+     * reads (java:, a typo such as kts:), or null. Said, not refused: the run
+     * goes on as if the key were not there.
+     */
+    public static String unreadRulesKeys(io.elasticore.base.model.ECoreModel model) {
+        if (model == null) return null;
+        Object rules = configValue(model.getConfigMap(), "publisher.rules");
+        if (!(rules instanceof java.util.Map)) return null;
+        List<String> unread = new ArrayList<String>();
+        for (Object key : ((java.util.Map<?, ?>) rules).keySet()) {
+            String name = String.valueOf(key);
+            if (!RULES_KEYS.contains(name)) unread.add(name);
+        }
+        if (unread.isEmpty()) return null;
+        return String.format(
+                "[%s] publisher.rules has a key no run reads: %s - the keys are kt (a Kotlin build's"
+                        + " elcore3) and ts (elcore3ts). A run whose key the map does not hold takes its default"
+                        + " rules; a Java build names its own in a list, publisher.rules: [...].",
+                model.getInternalDomainName(), String.join(", ", unread));
+    }
+
+    /** The value at a dotted path of a config map, as YAML parsed it, or null. */
+    private static Object configValue(java.util.Map<String, Object> config, String key) {
+        Object value = config;
+        int from = 0;
+        while (true) {
+            int dot = key.indexOf('.', from);
+            String part = dot < 0 ? key.substring(from) : key.substring(from, dot);
+            if (!(value instanceof java.util.Map)) return null;
+            value = ((java.util.Map<?, ?>) value).get(part);
+            if (dot < 0) return value;
+            from = dot + 1;
+        }
     }
 
     /** Domain rules win; otherwise the project property; otherwise the default bundle. */

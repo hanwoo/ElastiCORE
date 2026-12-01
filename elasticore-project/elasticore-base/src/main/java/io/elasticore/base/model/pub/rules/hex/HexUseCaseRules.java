@@ -115,6 +115,36 @@ public class HexUseCaseRules implements CodeRules, ArtifactContributor {
     }
 
     /**
+     * The GraphQL controller is a driving adapter too: it is handed the
+     * port, whose search always answers a page.
+     */
+    @Rule(value = "hex-usecase-graphql", target = "graphql", order = 20)
+    void graphqlInjectsThePort(EntitySpec e) {
+        if (!applies(e)) return;
+        SourceCode c = Ctx.ctx(e);
+        c.var("serviceClassName", "%sUseCase", e.getName()).var("searchPage", "true");
+        String portPkg = inboundPortPackage(e);
+        if (portPkg != null && !portPkg.isEmpty()) c.var("servicePackageName", portPkg);
+    }
+
+    /**
+     * The same for the filter @signin(refresh=request) writes beside the
+     * controller: it reads the row through the inbound port's me(), as the
+     * controller's GET /me does.
+     */
+    @Rule(value = "hex-usecase-refresh", target = "sessionRefresh", order = 20)
+    void sessionRefreshUsesThePort(EntitySpec e) {
+        if (!applies(e)) return;
+
+        SourceCode c = Ctx.ctx(e);
+        c.var("serviceClassName", "%sUseCase", e.getName());
+        String portPkg = inboundPortPackage(e);
+        if (portPkg != null && !portPkg.isEmpty()) {
+            c.var("servicePackageName", portPkg);
+        }
+    }
+
+    /**
      * The inbound port's name as the file naming it has to write it.
      *
      * Simple where the two share a package, which is every project that has
@@ -165,6 +195,7 @@ public class HexUseCaseRules implements CodeRules, ArtifactContributor {
         // port" is a fact the compiler establishes rather than a hope.
         String resultDto = e.searchResultDtoName();
         if (resultDto == null) resultDto = dto;
+        else c.addImport("%s.%s", e.pkg("dto"), resultDto);
 
         // A read-only entity's service is missing every write method, so a
         // port that named them would promise what nothing behind it can do.
@@ -206,6 +237,14 @@ public class HexUseCaseRules implements CodeRules, ArtifactContributor {
                     s.parameter(s.nullableType("String"), login) + ", " + s.parameter(s.nullableType("String"), "password")));
             if (io.elasticore.base.model.pub.rules.base.ServiceAccessRules.signsIn(e)) {
                 methods.add(method(s, String.format("Optional<%s>", dto), "me", ""));
+            }
+            // @signin(refresh=password): the session refresh reads the roles and the password's stamp.
+            if (io.elasticore.base.model.pub.rules.base.ServiceAccessRules.refreshesWithPassword(e)) {
+                methods.add(method(
+                        s,
+                        "Optional<io.elasticore.springboot3.security.PasswordRefreshFilter.Row>",
+                        "signedInRow",
+                        ""));
             }
         }
 

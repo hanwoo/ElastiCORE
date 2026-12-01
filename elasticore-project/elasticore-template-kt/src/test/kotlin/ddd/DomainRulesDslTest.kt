@@ -15,7 +15,9 @@ import io.elasticore.springboot3.security.CurrentUser
 import io.elasticore.springboot3.security.ForbiddenException
 import io.elasticore.springboot3.security.NotSignedInException
 import io.elasticore.springboot3.security.SessionCurrentUser
+import io.elasticore.springboot3.validation.ErrorMessages
 import io.elasticore.springboot3.validation.InvariantViolationException
+import io.elasticore.springboot3.validation.Label
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
@@ -64,6 +66,47 @@ class DomainRulesDslTest {
         assertThat(refused.message).contains("cannot close when status is CLOSED")
     }
 
+    /**
+     * A model with no English label: every refusal is answered in English
+     * exactly as before the labels (issue 274) - the sentence of the default
+     * bundle with the values the runtime says, equal to the exception's own
+     * message, which is the sentence the answer had.
+     */
+    @Test
+    fun withoutEnglishLabelsTheEnglishAnswerIsAsBefore() {
+        val messages = ErrorMessages(null, "i18n/shop-messages")
+        org.springframework.context.i18n.LocaleContextHolder.setLocale(java.util.Locale.ENGLISH)
+        try {
+            val closed = Ticket()
+            closed.close()
+            val move = assertThrows<InvariantViolationException> { closed.close() }
+            val billed = Ticket()
+            billed.bill()
+            val together = assertThrows<InvariantViolationException> { billed.cancel() }
+            val delete = assertThrows<InvariantViolationException> { Ticket().checkDeletable() }
+            val below = assertThrows<InvariantViolationException> {
+                io.elasticore.blueprint.domain.shop.entity.CategoryInvariants()
+                    .check(io.elasticore.blueprint.domain.shop.entity.Category().apply { sortOrder = -1 })
+            }
+            val above = assertThrows<InvariantViolationException> {
+                io.elasticore.blueprint.domain.shop.entity.CategoryInvariants()
+                    .check(io.elasticore.blueprint.domain.shop.entity.Category().apply { sortOrder = 1000 })
+            }
+            assertThat(messages.text(below.code, "x", *below.args)).isEqualTo("sortOrder must be at least 0")
+            assertThat(messages.text(above.code, "x", *above.args)).isEqualTo("sortOrder must be at most 999")
+            for (refused in listOf(move, together, delete, below, above)) {
+                assertThat(messages.text(refused.code, "not in the bundle", *refused.args)).isEqualTo(refused.message)
+            }
+            assertThat(messages.text(move.code, "x", *move.args)).isEqualTo("Ticket cannot close when status is CLOSED; it must be OPEN")
+            assertThat(messages.text(together.code, "x", *together.args))
+                .isEqualTo("Ticket cannot cancel when billing is BILLED; it must be UNBILLED")
+            assertThat(messages.text(delete.code, "x", *delete.args))
+                .isEqualTo("Ticket cannot be deleted when status is OPEN; it must be [CLOSED]")
+        } finally {
+            org.springframework.context.i18n.LocaleContextHolder.resetLocaleContext()
+        }
+    }
+
     @Test
     fun aCommandOfTwoLifecyclesMovesBothOrNeither() {
         val ticket = Ticket()
@@ -79,6 +122,100 @@ class DomainRulesDslTest {
         val refused = assertThrows<InvariantViolationException> { billed.cancel() }
         assertThat(refused.message).contains("cannot cancel when billing is BILLED")
         assertThat(billed.status).isEqualTo(TicketStatus.OPEN)
+        // The codes, then the labels the answer says in its language (issue 274).
+        assertThat(refused.args.map { it.toString() })
+            .containsExactly("BILLED", "UNBILLED", "billing", "Ticket", "BILLED", "UNBILLED")
+        assertThat(refused.args[5]).isEqualTo(Label.anyOf("BillingStatus", BillingStatus.UNBILLED))
+    }
+
+    @Test
+    fun eitherCommandThatClosesTheTicketRecordsWhen() {
+        val closed = Ticket()
+        assertThat(closed.closedAt).isNull()
+        closed.close()
+        assertThat(closed.closedAt).isNotNull()
+
+        // cancel moves two lifecycles; it stamps the one that enters CLOSED.
+        val cancelled = Ticket()
+        cancelled.cancel()
+        assertThat(cancelled.closedAt).isNotNull()
+
+        // Refused: nothing moves, nothing is stamped.
+        val billed = Ticket()
+        billed.bill()
+        assertThrows<InvariantViolationException> { billed.cancel() }
+        assertThat(billed.closedAt).isNull()
+    }
+
+    @Test
+    fun theStampIsStoredAndNoRequestWritesIt() {
+        val lee = agent("choi").agentId!!
+        asAgent(lee)
+        val made = tickets.save(TicketDTO().apply { subject = "stamp"; closedAt = java.time.Instant.EPOCH })!!
+        assertThat(made.closedAt).isNull()
+
+        val before = java.time.Instant.now().minusSeconds(2)
+        tickets.close(made.ticketId!!)
+        val read = tickets.findById(made.ticketId!!).get()
+        assertThat(read.status).isEqualTo(TicketStatus.CLOSED)
+        assertThat(read.closedAt).isAfter(before)
+    }
+
+    @Autowired lateinit var jdbc: org.springframework.jdbc.core.JdbcTemplate
+    @Autowired lateinit var tx: org.springframework.transaction.support.TransactionTemplate
+    @Autowired lateinit var em: jakarta.persistence.EntityManager
+
+    /** An administrator's request. */
+    private fun asAdmin() {
+        val request = MockHttpServletRequest()
+        SessionCurrentUser.signIn(request, 0L, "ADMIN")
+        RequestContextHolder.setRequestAttributes(ServletRequestAttributes(request))
+    }
+
+    private fun ticketWithAnEntry(subject: String): String {
+        val owner = agent("sd-" + System.nanoTime()).agentId!!
+        asAgent(owner)
+        // An entry with no product: this application keeps no product table.
+        return tickets.save(TicketDTO().apply {
+            this.subject = subject
+            entries = listOf(io.elasticore.blueprint.domain.shop.dto.TicketEntryDTO().apply { hours = Quantity.of(2) })
+        })!!.ticketId!!
+    }
+
+    private fun count(sql: String, id: String): Long = jdbc.queryForObject(sql, Long::class.java, id)!!
+
+    @Test
+    fun aDeleteKeepsTheTicketAndItsEntriesAndTheLifecycleStillGuardsIt() {
+        val id = ticketWithAnEntry("soft")
+        asAdmin()
+        // Open: the lifecycle refuses the delete, as it did before (states: delete), and nothing is kept as deleted.
+        // Spring hands the refusal on wrapped, as it did before the delete was kept (states: delete).
+        val refused = assertThrows<RuntimeException> { tickets.deleteById(id) }
+        assertThat(generateSequence<Throwable>(refused) { it.cause }.any { it is InvariantViolationException }).isTrue()
+        assertThat(count("SELECT COUNT(*) FROM shop_ticket WHERE ticket_id = ? AND deleted_at IS NULL", id)).isEqualTo(1L)
+
+        tickets.close(id)
+        assertThat(tickets.deleteById(id)).isTrue()
+        assertThat(count("SELECT COUNT(*) FROM shop_ticket WHERE ticket_id = ? AND deleted_at IS NOT NULL", id)).isEqualTo(1L)
+        // Its members are kept with it, as @deleted rows of their own.
+        assertThat(count("SELECT COUNT(*) FROM shop_ticket_entry WHERE ticket_ticket_id = ? AND deleted_at IS NOT NULL", id))
+            .isEqualTo(1L)
+        assertThat(tickets.findById(id)).isEmpty
+    }
+
+    @Test
+    fun anEntryTakenOutIsKeptAndDoesNotComeBack() {
+        val id = ticketWithAnEntry("orphan")
+        val read = tickets.findById(id).get()
+        assertThat(read.entries).hasSize(1)
+        // Taken out of its aggregate: orphan removal is the delete, and the delete keeps the row.
+        tx.executeWithoutResult {
+            val ticket = em.find(Ticket::class.java, id)
+            ticket.removeTicketEntry(ticket.entries!!.first())
+        }
+        assertThat(count("SELECT COUNT(*) FROM shop_ticket_entry WHERE ticket_ticket_id = ? AND deleted_at IS NOT NULL", id))
+            .isEqualTo(1L)
+        assertThat(tickets.findById(id).get().entries ?: emptyList()).isEmpty()
     }
 
     @Test
@@ -88,6 +225,9 @@ class DomainRulesDslTest {
         val refused = assertThrows<InvariantViolationException> { open.checkDeletable() }
         assertThat(refused.code).isEqualTo("state.Ticket.status.delete")
         assertThat(refused.message).isEqualTo("Ticket cannot be deleted when status is OPEN; it must be [CLOSED]")
+        assertThat(refused.args.toList()).containsExactly("OPEN", "[CLOSED]",
+            Label.of("Ticket.status"), Label.of("Ticket"),
+            Label.of("TicketStatus", TicketStatus.OPEN), Label.listOf("TicketStatus", TicketStatus.CLOSED))
 
         val cancelled = Ticket()
         cancelled.cancel()

@@ -403,10 +403,19 @@ public class ShopModelTest {
     public void everyRefusalHasACodeTheBundleLists() throws Exception {
         String base = java("domain/model/PtOrderBase.java");
         assertTrue(base.contains("InvariantViolationException(\"state.PtOrder.status.\" + command,"), base);
-        assertTrue(base.contains("String.valueOf(this.status), java.util.Arrays.toString(from));"), base);
+        // The codes {0} {1} as before, then the labels {2}..{5} the answer says in its language (issue 274).
+        assertTrue(base.contains("String.valueOf(this.status), java.util.Arrays.toString(from),"), base);
+        assertTrue(
+                base.contains("io.elasticore.springboot3.validation.Label.of(\"PtOrder.status\"),"
+                        + " io.elasticore.springboot3.validation.Label.of(\"PtOrder\"),"
+                        + " io.elasticore.springboot3.validation.Label.of(\"PtOrderStatus\", this.status),"
+                        + " io.elasticore.springboot3.validation.Label.listOf(\"PtOrderStatus\", from));"),
+                base);
 
         String bundle = read("src/main/resources/i18n/ptshop-messages.properties");
-        assertTrue(bundle.contains("state.PtOrder.status.ship=PtOrder cannot ship when status is {0}; it must be {1}"), bundle);
+        assertTrue(
+                bundle.contains("state.PtOrder.status.ship={3} cannot ship when {2} is {4}; it must be {5}"), bundle);
+        assertTrue(bundle.contains("# state.*: {0} the state, {1} the states it must be (codes)"), bundle);
         // One command of two lifecycles: either can refuse it, each by its own code.
         assertTrue(bundle.contains("state.PtBill.status.cancel="), bundle);
         assertTrue(bundle.contains("state.PtBill.payment.cancel="), bundle);
@@ -451,7 +460,12 @@ public class ShopModelTest {
         assertFalse(base.contains("void delete(") || base.contains("abstract void delete"), base);
         assertFalse(java("adapter/in/web/PtOrderController.java").contains("}/delete\""), "delete is no command");
         assertTrue(read("src/main/resources/i18n/ptshop-messages.properties")
-                .contains("state.PtOrder.status.delete=PtOrder cannot be deleted when status is {0}; it must be {1}"));
+                .contains("state.PtOrder.status.delete={3} cannot be deleted when {2} is {4}; it must be {5}"));
+        assertTrue(
+                base.contains(
+                        "io.elasticore.springboot3.validation.Label.listOf(\"PtOrderStatus\", PtOrderStatus.PLACED,"
+                                + " PtOrderStatus.LOST));"),
+                base);
     }
 
     /** Two promises with one condition get two codes; a message keeps its backslash; delete: needs a split root. */
@@ -617,7 +631,10 @@ public class ShopModelTest {
     public void theClientHasTheServersShape() throws Exception {
         String order = ts("PtOrderDTO");
         assertTrue(order.contains("buyerId?: number;"), order);
-        assertTrue(order.contains("address?: PtAddress;") && order.contains("import { PtAddress } from './PtAddress';"), order);
+        assertTrue(
+                order.contains("address?: PtAddress;")
+                        && order.contains("import type { PtAddress } from './PtAddress';"),
+                order);
         assertTrue(order.contains("card?: PtCard;"), order);
         assertTrue(ts("PtLineDTO").contains("itemId?: number;"), ts("PtLineDTO"));
 
@@ -664,8 +681,17 @@ public class ShopModelTest {
         assertFalse(ts("PtOrderDTO").contains("buyer?: PtBuyerDTO"), "the browser is not promised the row the server leaves out");
         String api = ts("PtOrderApi");
         assertTrue(api.contains("export function canShip(value: PtOrderDTO | null | undefined): boolean"), api);
+        // The state enum is compared as a value (PtOrderStatus.SHIPPED): a value import; the DTO a type one.
         assertTrue(api.contains("import { PtOrderStatus } from './PtOrderStatus';"), api);
-        assertTrue(read("src/main/ts/apiSupport.ts").contains("readonly fieldErrors: Record<string, string>"));
+        assertTrue(api.contains("import type { PtOrderDTO } from './PtOrderDTO';"), api);
+        String support = read("src/main/ts/apiSupport.ts");
+        assertTrue(support.contains("readonly fieldErrors: Record<string, string>"));
+        // erasableSyntaxOnly: fields, not constructor parameter properties (TS1294) - the same public shape.
+        assertTrue(
+                support.contains("    readonly status: number;") && support.contains("    readonly path: string;"),
+                support);
+        assertTrue(support.contains("constructor(status: number, path: string, message: string) {"), support);
+        assertFalse(support.contains("constructor(readonly"), support);
     }
 
     /** A search may leave any condition out, and pages and sorts as the Java one does. */

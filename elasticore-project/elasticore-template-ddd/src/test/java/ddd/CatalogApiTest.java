@@ -60,6 +60,33 @@ class CatalogApiTest {
     }
 
     @Test
+    @DisplayName("@repository: code of its own reads and writes Supplier through the helper, and there is no API")
+    void aRepositoryWithoutAnApi() throws Exception {
+        io.elasticore.sample.ddd.catalog.repository.CatalogRepositoryHelper helper =
+                context.getBean(io.elasticore.sample.ddd.catalog.repository.CatalogRepositoryHelper.class);
+        io.elasticore.sample.ddd.catalog.entity.Supplier supplier = new io.elasticore.sample.ddd.catalog.entity.Supplier();
+        supplier.setSupplierId("SUP-1");
+        supplier.setName("Acme Paper");
+        helper.getSupplier().save(supplier);
+        assertThat(helper.getSupplier().findById("SUP-1")).get()
+                .extracting(io.elasticore.sample.ddd.catalog.entity.Supplier::getName).isEqualTo("Acme Paper");
+
+        assertThat(status(get("/api/v1/catalog/supplier/SUP-1"))).isEqualTo(404);
+        assertThat(context.getBeanNamesForType(io.elasticore.sample.ddd.catalog.repository.SupplierRepository.class)).hasSize(1);
+        assertThat(classExists("io.elasticore.sample.ddd.catalog.service.SupplierCoreService")).isFalse();
+        assertThat(classExists("io.elasticore.sample.ddd.catalog.controller.SupplierController")).isFalse();
+    }
+
+    private static boolean classExists(String name) {
+        try {
+            Class.forName(name);
+            return true;
+        } catch (ClassNotFoundException e) {
+            return false;
+        }
+    }
+
+    @Test
     @DisplayName("create, read, update and delete through the plain v3 service")
     void crud() throws Exception {
         long id = createBook("The Dispossessed");
@@ -124,6 +151,21 @@ class CatalogApiTest {
     }
 
     @Test
+    @DisplayName("a fractional bound on a double holds on both sides: 400 outside, stored inside")
+    void fractionalBoundOnADouble() throws Exception {
+        long id = createBook("Rated");
+        assertThat(status(put(BOOKS).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"bookId\":" + id + ",\"rating\":5.5}"))).isEqualTo(400);
+        assertThat(status(put(BOOKS).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"bookId\":" + id + ",\"rating\":0.4}"))).isEqualTo(400);
+        assertThat(status(put(BOOKS).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"bookId\":" + id + ",\"rating\":4.5}"))).isEqualTo(200);
+        assertThat(book(id).path("rating").asDouble()).isEqualTo(4.5);
+        assertThat(status(put(BOOKS).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"bookId\":" + id + ",\"rating\":5.0}"))).isEqualTo(200);
+    }
+
+    @Test
     @DisplayName("delete and update by condition go row by row, and one bean serves each type")
     void conditionalWrites() throws Exception {
         createBook("Bulk-A");
@@ -140,5 +182,33 @@ class CatalogApiTest {
         assertThat(service.countBySearch(bulk)).isZero();
 
         assertThat(context.getBeansOfType(BookCoreService.class)).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("@onDelete(setNull) through the relation: deleting an author keeps the book, without its author")
+    void onDeleteSetNull() throws Exception {
+        long id = createBook("Orphaned");
+        long author = book(id).path("authorAuthorId").asLong();
+        assertThat(author).isPositive();
+
+        assertThat(status(delete(AUTHORS + "/" + author))).isEqualTo(200);
+        assertThat(status(get(AUTHORS + "/" + author))).isEqualTo(404);
+        assertThat(book(id).path("title").asText()).isEqualTo("Orphaned");
+        assertThat(book(id).path("authorAuthorId").asLong(0)).as(book(id).toString()).isZero();
+
+        // and by a search, the other way a row goes - an author of this test's own, by a name no other test uses
+        long secondAuthor = postJson(AUTHORS, "{\"name\":\"OnDelete Writer\"}").path("authorId").asLong();
+        long second = postJson(BOOKS, "{\"title\":\"Orphaned-2\",\"price\":10.00,\"authorAuthorId\":" + secondAuthor + "}")
+                .path("bookId").asLong();
+        long version = book(second).path("version").asLong();
+        io.elasticore.sample.ddd.catalog.service.AuthorCoreService authors =
+                context.getBean(io.elasticore.sample.ddd.catalog.service.AuthorService.class);
+        io.elasticore.sample.ddd.catalog.dto.AuthorSrchDTO byName = new io.elasticore.sample.ddd.catalog.dto.AuthorSrchDTO();
+        byName.setName("OnDelete Writer");
+        assertThat(authors.delete(byName)).isEqualTo(1);
+        assertThat(status(get(AUTHORS + "/" + secondAuthor))).isEqualTo(404);
+        assertThat(book(second).path("authorAuthorId").asLong(0)).as(book(second).toString()).isZero();
+        // cleared through JPA: the book's version moved, so a stale copy cannot write the author back
+        assertThat(book(second).path("version").asLong()).isEqualTo(version + 1);
     }
 }

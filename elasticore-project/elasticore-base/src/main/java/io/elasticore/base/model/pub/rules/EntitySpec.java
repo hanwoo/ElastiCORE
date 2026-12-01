@@ -365,6 +365,119 @@ public final class EntitySpec {
         return referencingEntities.contains(entityName);
     }
 
+    /**
+     * A reference that says what becomes of it when the row it points to is deleted:
+     * {@code post: Post @onDelete(cascade)} on Comment.
+     */
+    public static final class OnDeleteRef {
+        /** The entity that points, Comment. */
+        public final String entity;
+        /** Its field, post. */
+        public final String field;
+        /** The JPQL attribute the pointed-to key is compared with: postId, or post.postId. */
+        public final String where;
+        /** The JPQL attribute set to null: postId, or post. */
+        public final String set;
+        /** cascade, restrict or setNull. */
+        public final String mode;
+        /** The key field of the entity pointed to, postId: what the row's id is read from. */
+        public final String targetKey;
+        /** The pointing entity's @deleted field, or null when its rows are deleted outright. */
+        public final String deleted;
+        /** Whether the pointing entity has a @Version: setNull then moves it, as a write through JPA would. */
+        public final boolean versioned;
+
+        public OnDeleteRef(
+                String entity,
+                String field,
+                String where,
+                String set,
+                String mode,
+                String targetKey,
+                String deleted,
+                boolean versioned) {
+            this.entity = entity;
+            this.field = field;
+            this.where = where;
+            this.set = set;
+            this.mode = mode;
+            this.targetKey = targetKey;
+            this.deleted = deleted;
+            this.versioned = versioned;
+        }
+    }
+
+    private java.util.Map<String, java.util.List<OnDeleteRef>> onDelete = java.util.Collections.emptyMap();
+
+    /** The domain's @onDelete references, by the entity they point to. */
+    public EntitySpec knownOnDelete(java.util.Map<String, java.util.List<OnDeleteRef>> byTarget) {
+        this.onDelete =
+                byTarget == null ? java.util.Collections.<String, java.util.List<OnDeleteRef>>emptyMap() : byTarget;
+        return this;
+    }
+
+    /** The @onDelete references that point to that entity, in the order the model declares them. */
+    public java.util.List<OnDeleteRef> onDeleteOf(String entityName) {
+        java.util.List<OnDeleteRef> refs = onDelete.get(entityName);
+        return refs == null ? java.util.Collections.<OnDeleteRef>emptyList() : refs;
+    }
+
+    /**
+     * A count kept on a row of the rows of another entity that point to it:
+     * {@code commentCount: long @count(Comment.post, status == PUBLISHED)} on Post.
+     */
+    public static final class CountRef {
+        /** The update that counts the row {@code :id} again. */
+        public final String jpql;
+        /** The select that locks the row {@code :id} before it is counted. */
+        public final String lock;
+        /** The counted entity's reference: its identity field (postId), or null for a relation. */
+        public final String joinBy;
+        /** The relation (post) and the key of the counting entity (postId), for an object relation. */
+        public final String relation;
+
+        public final String key;
+        /** Post.commentCount, for what is said. */
+        public final String counter;
+
+        public CountRef(String jpql, String lock, String joinBy, String relation, String key, String counter) {
+            this.jpql = jpql;
+            this.lock = lock;
+            this.joinBy = joinBy;
+            this.relation = relation;
+            this.key = key;
+            this.counter = counter;
+        }
+
+        /** The key of the row a counted row points to, read off it as the language does; null when none. */
+        public String idOf(String row, boolean kotlin) {
+            if (joinBy != null) return kotlin ? row + "." + joinBy : row + ".get" + cap(joinBy) + "()";
+            return kotlin
+                    ? row + "." + relation + "?." + key
+                    : "(" + row + ".get" + cap(relation) + "() == null ? null : " + row + ".get" + cap(relation)
+                            + "().get" + cap(key) + "())";
+        }
+
+        private static String cap(String s) {
+            return Character.toUpperCase(s.charAt(0)) + s.substring(1);
+        }
+    }
+
+    private java.util.Map<String, java.util.List<CountRef>> counts = java.util.Collections.emptyMap();
+
+    /** The domain's @count fields, by the entity whose rows they count. */
+    public EntitySpec knownCounts(java.util.Map<String, java.util.List<CountRef>> byCounted) {
+        this.counts =
+                byCounted == null ? java.util.Collections.<String, java.util.List<CountRef>>emptyMap() : byCounted;
+        return this;
+    }
+
+    /** The @count fields that count rows of that entity. */
+    public java.util.List<CountRef> countsOf(String entityName) {
+        java.util.List<CountRef> refs = counts.get(entityName);
+        return refs == null ? java.util.Collections.<CountRef>emptyList() : refs;
+    }
+
     private int signInEntities;
 
     /** How many entities of the application say @signin - the generated sign-in is written for one only. */
@@ -387,6 +500,28 @@ public final class EntitySpec {
 
     public java.util.List<String> otherLoginEntities() {
         return otherLoginEntities;
+    }
+
+    private String roleEnum;
+    private java.util.List<String> roleConstants;
+
+    /**
+     * The enum the application's @signin entity holds its role in, and its
+     * constants - the role names @access may use. Null when there is none to
+     * check a name against: no @signin entity, or a string role.
+     */
+    public EntitySpec knownRoles(String enumName, java.util.List<String> constants) {
+        this.roleEnum = enumName;
+        this.roleConstants = constants;
+        return this;
+    }
+
+    public String roleEnum() {
+        return roleEnum;
+    }
+
+    public java.util.List<String> roleConstants() {
+        return roleConstants;
     }
 
     private final java.util.Set<String> optionalEmbeddables = new java.util.HashSet<String>();
@@ -556,6 +691,81 @@ public final class EntitySpec {
         return value != null ? value : metaKeyValues.get(name.toLowerCase());
     }
 
+    private final java.util.Map<String, java.util.Map<String, String>> metaProperties =
+            new java.util.LinkedHashMap<String, java.util.Map<String, String>>();
+
+    /**
+     * Records one key=value parameter of a meta annotation as the loader
+     * parsed it: @expose(20, methods="read,search") has the parameter
+     * methods = read,search. Kept apart from metaKeyValues, which joins the
+     * pairs into one text and so cannot hold a value with a comma.
+     */
+    public EntitySpec metaProperty(String name, String key, String value) {
+        if (name == null || key == null || value == null) return this;
+        String annotation = name.toLowerCase(java.util.Locale.ROOT);
+        java.util.Map<String, String> props = metaProperties.get(annotation);
+        if (props == null) {
+            props = new java.util.LinkedHashMap<String, String>();
+            metaProperties.put(annotation, props);
+        }
+        props.put(key, value);
+        return this;
+    }
+
+    /** One key=value parameter of a meta annotation, or null when it was not written. */
+    public String metaProperty(String name, String key) {
+        java.util.Map<String, String> props = metaProperties.get(name.toLowerCase(java.util.Locale.ROOT));
+        return props == null ? null : props.get(key);
+    }
+
+    /** The key=value parameters of a meta annotation, in the order written; empty when none. */
+    public java.util.Map<String, String> metaProperties(String name) {
+        java.util.Map<String, String> props = metaProperties.get(name.toLowerCase(java.util.Locale.ROOT));
+        return props == null
+                ? java.util.Collections.<String, String>emptyMap()
+                : java.util.Collections.unmodifiableMap(props);
+    }
+
+    /**
+     * The meta label in other languages, meta: entity @label(en="Pet") -- ...:
+     * language -> text, by language in name order; empty when none is written.
+     */
+    public java.util.Map<String, String> labelTranslations() {
+        return labelTranslations;
+    }
+
+    private java.util.Map<String, String> labelTranslations = java.util.Collections.emptyMap();
+
+    /** The meta label's translations, as the loader read them (LabelTranslations.of). */
+    public EntitySpec labelTranslations(java.util.Map<String, String> translations) {
+        this.labelTranslations = translations == null
+                ? java.util.Collections.<String, String>emptyMap()
+                : java.util.Collections.unmodifiableMap(new java.util.TreeMap<String, String>(translations));
+        return this;
+    }
+
+    private final java.util.Map<String, java.util.List<String>> metaFlags =
+            new java.util.LinkedHashMap<String, java.util.List<String>>();
+
+    /** Records the values a meta annotation holds without '=' beside its pairs. */
+    public EntitySpec metaFlags(String name, java.util.List<String> flags) {
+        if (name == null || flags == null || flags.isEmpty()) return this;
+        metaFlags.put(
+                name.toLowerCase(java.util.Locale.ROOT),
+                java.util.Collections.unmodifiableList(new java.util.ArrayList<String>(flags)));
+        return this;
+    }
+
+    /**
+     * The values a meta annotation holds without '=' beside its key=value pairs, in
+     * order: {@code @ui(menu=sales, order=30, staff)} -> [staff], and its pairs in
+     * {@link #metaProperties(String)}. Empty when there are none.
+     */
+    public java.util.List<String> metaFlags(String name) {
+        java.util.List<String> flags = metaFlags.get(name.toLowerCase(java.util.Locale.ROOT));
+        return flags == null ? java.util.Collections.<String>emptyList() : flags;
+    }
+
     private final java.util.Map<String, java.util.List<String>> repeatedMeta =
             new java.util.LinkedHashMap<String, java.util.List<String>>();
 
@@ -625,22 +835,6 @@ public final class EntitySpec {
     public EntitySpec testCode(boolean enabled) {
         this.testCode = enabled;
         return this;
-    }
-
-    private boolean supportAI;
-
-    /**
-     * env.yml's supportAI. A domain that turns it on gets its extension
-     * service written as Spring AI tools over the core one, so a model can
-     * call what the DSL declared.
-     */
-    public EntitySpec supportAI(boolean enabled) {
-        this.supportAI = enabled;
-        return this;
-    }
-
-    public boolean supportAI() {
-        return supportAI;
     }
 
     private String containedIn;
@@ -960,6 +1154,18 @@ public final class EntitySpec {
         return tablePrefix;
     }
 
+    /**
+     * The table the entity maps to: the prefix, then what @table names or the
+     * snake-cased name - as 2.x names it, so a project keeps its tables.
+     */
+    public String tableName() {
+        String explicit = metaValue("table");
+        String name = explicit != null && !explicit.isEmpty()
+                ? explicit
+                : io.elasticore.base.util.StringUtils.camelToSnake(getName());
+        return tablePrefix + name;
+    }
+
     public EntitySpec apiPath(String apiPath) {
         this.apiPath = apiPath;
         return this;
@@ -981,6 +1187,22 @@ public final class EntitySpec {
 
     public boolean pageable() {
         return pageable;
+    }
+
+    /**
+     * What a search DTO's sort may name - the properties the search's response shows, its key and
+     * its default order - or null where the run did not work it out (the 2.x-compatible output, a
+     * search DTO of no entity): then any.
+     */
+    private List<String> sortableProperties;
+
+    public EntitySpec sortableProperties(List<String> properties) {
+        this.sortableProperties = properties == null ? null : new ArrayList<String>(properties);
+        return this;
+    }
+
+    public List<String> sortableProperties() {
+        return sortableProperties == null ? null : java.util.Collections.unmodifiableList(sortableProperties);
     }
 
     /** Dedicated search-result DTO name, or null to fall back to the plain DTO. */
@@ -1198,6 +1420,143 @@ public final class EntitySpec {
         return entityKeys.get(entityName);
     }
 
+    /**
+     * {@code @abstract(entity)}: an abstract {@code @Entity}, the root of a hierarchy that is
+     * never stored as itself. Its rows are its subclasses', read together through its repository.
+     */
+    public boolean isAbstractEntity() {
+        return hasMeta("abstract")
+                && "entity"
+                        .equalsIgnoreCase(String.valueOf(metaValue("abstract")).trim());
+    }
+
+    /** Plain {@code @abstract}: a frame for inheritance, with no table and nothing to query. */
+    public boolean isMappedSuperclass() {
+        return hasMeta("abstract") && !isAbstractEntity();
+    }
+
+    /** The {@code @abstract(entity)} this entity extends, through any number of {@code @extend}, or null. */
+    private String abstractEntityAbove;
+
+    public EntitySpec abstractEntityAbove(String rootName) {
+        this.abstractEntityAbove = rootName;
+        return this;
+    }
+
+    public String abstractEntityAbove() {
+        return abstractEntityAbove;
+    }
+
+    private String hierarchyStrategy;
+    private String hierarchyRootTable;
+    private boolean hierarchyRootDeleted;
+
+    /**
+     * What a subclass needs of the {@code @abstract(entity)} above it: the root's
+     * {@code @jpa:Inheritance} text (JOINED or TABLE_PER_CLASS), its table, and whether
+     * it has the {@code @deleted} field (its own, or an {@code @abstract} frame's above it).
+     */
+    public EntitySpec abstractEntityRoot(String inheritance, String table, boolean deleted) {
+        this.hierarchyStrategy = inheritance;
+        this.hierarchyRootTable = table;
+        this.hierarchyRootDeleted = deleted;
+        return this;
+    }
+
+    /** The root's @jpa:Inheritance text as taught (abstractEntityRoot), or null. */
+    public String abstractEntityRootInheritance() {
+        return hierarchyStrategy;
+    }
+
+    /** The root's table as taught (abstractEntityRoot), or null. */
+    public String abstractEntityRootTable() {
+        return hierarchyRootTable;
+    }
+
+    /** Whether the root above has the @deleted field, as taught (abstractEntityRoot). */
+    public boolean abstractEntityRootDeleted() {
+        return hierarchyRootDeleted;
+    }
+
+    private final java.util.Set<String> abstractEntities = new java.util.HashSet<String>();
+
+    public EntitySpec knownAbstractEntity(String entityName) {
+        abstractEntities.add(entityName);
+        return this;
+    }
+
+    /** For a DTO's or a mapper's spec, which carries the DTO's meta and cannot read the entity's. */
+    public boolean isKnownAbstractEntity(String entityName) {
+        return abstractEntities.contains(entityName);
+    }
+
+    /**
+     * The entities this one's to-one relations point at, whole - for code
+     * that reads their rows in the same statement (a MyBatis mapper's join),
+     * which needs their table and columns rather than their name.
+     */
+    private final java.util.Map<String, EntitySpec> relatedSpecs = new java.util.HashMap<String, EntitySpec>();
+
+    public EntitySpec knownRelated(String entityName, EntitySpec spec) {
+        if (entityName != null && spec != null) relatedSpecs.put(entityName, spec);
+        return this;
+    }
+
+    /** The entity a relation of this one points at, or null when it was not registered. */
+    private final java.util.Map<String, String> softDeleteColumns = new java.util.HashMap<String, String>();
+
+    /** Registers an entity of the model whose rows a delete keeps (@deleted), with the column that says when. */
+    public EntitySpec knownSoftDeleted(String entityName, String column) {
+        if (entityName != null && column != null) softDeleteColumns.put(entityName, column);
+        return this;
+    }
+
+    /** The column of that entity's @deleted field, or null when its rows are deleted outright. */
+    public String softDeleteColumnOf(String entityName) {
+        return softDeleteColumns.get(entityName);
+    }
+
+    private final java.util.Map<String, String> keptBelowJoined = new java.util.HashMap<String, String>();
+
+    /**
+     * Registers a subclass of a JOINED @abstract(entity) root whose rows are kept: the
+     * column is in the root's table, so a collection of the subclass cannot test it.
+     */
+    public EntitySpec knownKeptBelowJoined(String entityName, String rootName) {
+        if (entityName != null && rootName != null) keptBelowJoined.put(entityName, rootName);
+        return this;
+    }
+
+    /** The JOINED root above that kept entity, or null when it is not such a subclass. */
+    public String joinedRootOfKept(String entityName) {
+        return keptBelowJoined.get(entityName);
+    }
+
+    /** The column a field of the model is stored in, as the generated code names it. */
+    public String columnOf(Field field) {
+        return io.elasticore.base.model.pub.rules.mybatis.MyBatisSql.column(new FieldSpec(field, this));
+    }
+
+    private String softDeleteField;
+
+    /**
+     * The field of the viewed entity that says when a row was deleted
+     * (@deleted) - for a DTO or search spec, whose own fields need not hold
+     * it. Null when its rows are deleted outright.
+     */
+    public EntitySpec softDeleteField(String fieldName) {
+        this.softDeleteField = fieldName;
+        return this;
+    }
+
+    public String softDeleteField() {
+        return softDeleteField;
+    }
+
+    public EntitySpec related(String entityName) {
+        return relatedSpecs.get(entityName);
+    }
+
     /** Roots of the model that declare an @invariant, so their members can honour it too. */
     private final java.util.Set<String> rootsWithInvariants = new java.util.HashSet<String>();
 
@@ -1244,6 +1603,28 @@ public final class EntitySpec {
 
     public boolean isSplitForBehavior(String entityName) {
         return splitForBehavior.contains(entityName);
+    }
+
+    /**
+     * The entities whose lifecycle (states:) the layered CoreService writes (ServiceStateRules, issue 320), each
+     * with its state fields: a DTO's fields are read from the DSL again and do not carry the mark the entity's do.
+     */
+    private final java.util.Map<String, java.util.Set<String>> lifecycleInService =
+            new java.util.HashMap<String, java.util.Set<String>>();
+
+    public EntitySpec entityLifecycleInService(String entityName, java.util.Collection<String> stateFields) {
+        lifecycleInService.put(entityName, new java.util.HashSet<String>(stateFields));
+        return this;
+    }
+
+    public boolean isLifecycleInService(String entityName) {
+        return lifecycleInService.containsKey(entityName);
+    }
+
+    /** The state fields of an entity whose lifecycle the layered CoreService writes; empty for any other. */
+    public java.util.Set<String> lifecycleStateFields(String entityName) {
+        java.util.Set<String> fields = lifecycleInService.get(entityName);
+        return fields == null ? java.util.Collections.<String>emptySet() : fields;
     }
 
     /** A member's field that holds its root, per member entity. */

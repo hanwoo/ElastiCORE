@@ -90,7 +90,10 @@ public final class RulesVerifyRunner {
         // The compatible check never carries value objects in DTOs, whatever
         // ran before it in this JVM.
         SpecFactory.valueObjectsInDto(false);
+        SpecFactory.valueListsInDto(false);
+        SpecFactory.sortsShownOnly(false);
         SpecFactory.rootsSplitByDefault(false);
+        SpecFactory.lifecyclesInService(false);
         SpecFactory.referenceRequiredByKey(false);
         String basePath = System.getProperty("elasticore.base.path");
         if (basePath == null) basePath = System.getProperty("user.dir");
@@ -206,6 +209,15 @@ public final class RulesVerifyRunner {
         // Enum references resolve across every loaded domain, as in 2.x.
         for (ECoreModel m : allModels) {
             SpecFactory.registerEnums(spec, m);
+        }
+
+        // The DTOs 2.x chose for the service pair, as the runner records them
+        // (RulesGenRunner, compatibility mode): without them this check judged
+        // a controller the generator does not write.
+        String[] dtoPair = RulesGenRunner.compatDtoPair(entity, model);
+        if (dtoPair != null) {
+            spec.config(RulesGenRunner.COMPAT_SERVICE_DTO, dtoPair[0]);
+            spec.config(RulesGenRunner.COMPAT_SERVICE_SRCH_DTO, dtoPair[1]);
         }
 
         boolean exposed = entity.getMetaInfo().hasMetaAnnotation("expose");

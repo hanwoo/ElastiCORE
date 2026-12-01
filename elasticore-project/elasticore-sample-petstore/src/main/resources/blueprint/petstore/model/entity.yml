@@ -8,6 +8,10 @@ entity:
       categoryId:  long @id @sequence
       name:        string(30)! @search(like)
       description: string(3000)!
+      story:       clob -- 긴 소개 글 (행 안의 긴 문자열 - PostgreSQL text, Oracle clob)
+      icon:        blob -- 아이콘 이미지 (행 안의 바이트 - PostgreSQL bytea, Oracle blob)
+      productCount: long @count(Product.category) -- 판매 중인 상품 수 (단종된 상품은 세지 않음)
+      featuredUntil: datetime @future -- 추천 노출이 끝나는 시각 (지난 시각은 받지 않음)
 
   Product:
     meta: entity @root @editable @expose(20) @access(read=public) @sort(name+) -- 상품 (Angelfish, Bulldog ...)
@@ -15,16 +19,18 @@ entity:
       productId:   long @id @sequence
       name:        string(30)! @search(like)
       description: string(3000)!
-      category:    Category @ManyToOne         # -> categoryId
+      category:    Category @ManyToOne @onDelete(restrict)   # -> categoryId; 상품이 남은 분류는 지울 수 없음
+      discontinuedAt: timestamp @deleted       # taken off the catalog: kept, since items and orders still name it
 
   Item:
-    meta: entity @root @editable @expose(50) @access(read=public) @terms(pet, 반려동물, 상품) -- 판매 단위 (Large, Male Puppy ...)
+    # export: POST /api/petstore/item/export - the search's rows as a CSV file (an .xlsx workbook needs Apache POI)
+    meta: entity @root @editable @expose(pageSize=50, methods="create,read,search,update,delete,export") @access(read=public) @terms(pet, 반려동물, 상품) @label(en=Item for sale, ja=販売単位) -- 판매 단위 (Large, Male Puppy ...)
     fields:
       itemId:      long @id @sequence
       name:        string(30)! @search(like)
       description: string(3000)!
       imagePath:   string(100)
-      unitCost:    money(10.2)! @min(0.01, 'price must be positive') @terms(price, 가격)
+      unitCost:    money(10.2)! @min(0.01, 'price must be positive') @terms(price, 가격) @label(en=Unit cost, ja=単価) -- 단가
       product:     Product @ManyToOne          # -> productId
 
   Country:
@@ -57,14 +63,16 @@ entity:
 
   Customer:
     # 가입은 누구나, 읽기·수정은 본인(과 관리자), 삭제는 관리자
-    meta: entity @root @editable @expose(20) @signin @owner(customerId) @access(read=owner, create=public, update=owner) @terms(member, 회원, 손님)
+    # refresh=password: 관리자가 바꾼 역할과 삭제가 다시 로그인하지 않아도 다음 요청부터 세션에 반영되고,
+    # 비밀번호가 바뀌면 그 전에 열린 세션은 끝난다 (바꾼 세션은 유지)
+    meta: entity @root @editable @expose(20) @signin(refresh=password) @owner(customerId) @access(read=owner, create=public, update=owner) @terms(member, 회원, 손님)
           @Index(name="uk_ps_customer_login", columnList="login", unique="true") -- 고객
     fields:
       customerId:  long @id @sequence
       login:       string(10)! @search(eq) @login
-      password:    string(255)! @password        # 저장은 해시로만, 응답·검색에 없음
+      password:    string(255)! @password @pattern('^(?=.*[A-Za-z]).+$', 'a password needs a letter')   # 저장은 해시로만, 응답·검색에 없음
       firstName:   string(50)! @search(like)
-      lastName:    string(50)! @search(like)
+      lastName:    string(50)! @search(like) @notblank     # 공백만으로는 받지 않음
       telephone:   string(30)
       email:       string(100) @email
       dateOfBirth: date @past
@@ -74,14 +82,16 @@ entity:
   # ---- orders -----------------------------------------------------------------
 
   PurchaseOrder:
-    # 주문은 로그인한 고객이 자기 것으로, 조회·취소는 본인, 배송·삭제는 관리자
-    meta: entity @root @expose(20) @event(Placed(total), Shipped, Cancelled) @owner(customerId)
-          @access(read=owner, create=user, cancel=owner) @terms(order, purchase, 구매) -- 주문
+    # 주문은 로그인한 고객이 자기 것으로, 조회는 본인과 매니저(MANAGER - 모든 주문), 취소는 본인, 배송은 관리자,
+    # 삭제는 자기 주문을 지우는 매니저(MANAGER&owner)와 관리자
+    # export: what the search gives - a customer's own orders, every order for a MANAGER (@owner, read=owner|MANAGER)
+    meta: entity @root @expose(pageSize=20, methods="create,read,search,update,delete,export") @event(Placed(total), Shipped, Cancelled) @owner(customerId)
+          @access(read=owner|MANAGER, create=user, cancel=owner, delete=MANAGER&owner) @terms(order, purchase, 구매) -- 주문
     fields:
       orderId:         string(36) @id @genid
       customer:        Customer @ManyToOne                 # -> customerId
       orderDate:       date @behavior
-      status:          OrderStatus
+      status:          OrderStatus @label(en=Order status) -- 주문 상태
       deliveryAddress: Address @Embedded
       creditCard:      CreditCard! @Embedded
       totalWithoutVat: money(12.2) @default(0) @compute(sum(lines.subTotal))

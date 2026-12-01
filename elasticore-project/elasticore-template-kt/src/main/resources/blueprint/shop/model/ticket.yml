@@ -1,5 +1,7 @@
 # The 3.0 domain-rule DSL in Kotlin: who may do what (@access, @owner),
-# sign-in (@login, @password, @signin - grade is the session's role, @role), a lifecycle (states) and values the model
+# sign-in (@login, @password, @signin - grade is the session's role, @role; refresh=password reads the agent again on
+# each request, so a changed grade or a removed agent reaches the open session, and a session opened before a password
+# change ends), a lifecycle (states) and values the model
 # derives (@snapshot, @compute). The Java side of the same is the pet store
 # sample (elasticore-sample-petstore).
 
@@ -25,21 +27,28 @@ enumeration:
 
 entity:
   Agent:
-    meta: entity @root @editable @expose(20) @signin @owner(agentId) @access(read=owner, create=public, update=owner) -- 상담원
+    meta: entity @root @editable @expose(20) @signin(refresh=password) @owner(agentId) @access(read=owner, create=public, update=owner) -- 상담원
     fields:
       agentId: long @id @sequence
       login:    string(20)! @login
       secret:   string(255)! @password
       grade:    string(10) @access(admin) @role
+      # Kept encrypted, found by an equal phone however it is written (@encrypt(digits) @s(eq)), shown masked
+      # (010-****-5678); sent back as shown, an update keeps it. The keys are the tests' (TestCryptoKeys).
+      phone:    string(20) @encrypt(digits) @s(eq) @env:maskphone
 
   Ticket:
-    meta: entity @root @expose(20) @owner(agentId) @access(read=owner, create=user, close=owner) @event(Closed) -- 작업
+    # export: POST .../ticket/export - an agent's own tickets only, as the search (@owner)
+    # cancel: the agent's own, or a LEAD's on any; bill: a LEAD's, on a ticket of their own (grade is the role)
+    meta: entity @root @expose(pageSize=20, methods="create,read,search,update,delete,export") @owner(agentId) @access(read=owner, create=user, close=owner, cancel=owner|LEAD, bill=LEAD&owner) @event(Closed) -- 작업
     fields:
       ticketId: string(36) @id @genid
-      agent:    Agent @ManyToOne
+      agent:    Agent @ManyToOne @onDelete(restrict)   # an agent with tickets is not deleted (a deleted ticket aside)
       subject:  string(100)!
       status:   TicketStatus
       billing:  BillingStatus
+      closedAt: timestamp @stamp(CLOSED)    # close or cancel: whichever moves it to CLOSED records when
+      deletedAt: timestamp @deleted         # a delete (CLOSED and not billed) keeps the row
       total:    bigdecimal(14.2) @compute(sum(entries.amount))
       entries:  List<TicketEntry> @OneToMany(mappedBy="ticket") @dtype(List<TicketEntryDTO>)
     states:
@@ -63,6 +72,7 @@ entity:
       hours:   quantity!
       rate:    bigdecimal(12.2) @snapshot(product.price)
       amount:  bigdecimal(14.2) @compute(rate * hours)
+      deletedAt: timestamp @deleted   # kept with its ticket
 
 dto:
   TicketEntryDTO:

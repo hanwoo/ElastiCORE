@@ -12,10 +12,8 @@ import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.core.env.Environment;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
-import org.springframework.web.server.ResponseStatusException;
 
 import java.io.FileNotFoundException;
 import java.lang.reflect.*;
@@ -110,6 +108,15 @@ public class HttpServiceProxyFactory {
             }
 
             return applicationContext;
+        }
+
+        /**
+         * Where this proxy looks up its beans (auth provider, transformer): the
+         * bean factory it was made for, else the static context. Not the static
+         * context first - another context may have set it, or closed it.
+         */
+        protected BeanFactory beans() {
+            return beanFactory != null ? beanFactory : getApplicationContext();
         }
 
         /**
@@ -381,10 +388,10 @@ public class HttpServiceProxyFactory {
             }
 
 
-            if (authProvider == null && getApplicationContext() != null) {
+            if (authProvider == null && beans() != null) {
                 String authProviderBeanId = this.externalService.id() + ".httpAuthProvider";
                 try {
-                    authProvider = (HttpAuthProvider) getApplicationContext().getBean(authProviderBeanId);
+                    authProvider = (HttpAuthProvider) beans().getBean(authProviderBeanId);
                 } catch (NoSuchBeanDefinitionException e) {
                 } catch (BeansException e) {
                     logger.warn(authProviderBeanId + " bean error.", e);
@@ -427,7 +434,7 @@ public class HttpServiceProxyFactory {
 
             String httpTransformFactoryBeanId = this.externalService.id() + ".httpTransformerFactory";
             try {
-                HttpTransformerFactory httpTransformerFactory = (HttpTransformerFactory) getApplicationContext().getBean(httpTransformFactoryBeanId);
+                HttpTransformerFactory httpTransformerFactory = beans() == null ? null : (HttpTransformerFactory) beans().getBean(httpTransformFactoryBeanId);
                 if(httpTransformerFactory!=null) {
                     httpTransformer = httpTransformerFactory.getHttpTransformer(proxy, method, args ,authProvider);
                     resolvedReturnType = httpTransformer.getReturnType();
@@ -527,11 +534,9 @@ public class HttpServiceProxyFactory {
                 }
 
                 return body;
-            }catch (HttpApiClient.WebClientException we) {
-                //we.printStackTrace();
-
-                //throw new FileNotFoundException("xx");
-                throw new ResponseStatusException(HttpStatusCode.valueOf(we.getStatus()), "API CALL FAIL: " + we.getMessage(), we);
+            } catch (HttpPortException e) {
+                // HttpApiClient does not know the port: say it here.
+                throw e.getPort() == null ? e.called(this.externalService.id(), method.getName()) : e;
             }
         }
 
@@ -602,10 +607,10 @@ public class HttpServiceProxyFactory {
                 } else
                     orgList.add(arg);
             }
-            if(authProvider==null && getApplicationContext() !=null) {
+            if(authProvider==null && beans() !=null) {
                 String authProviderBeanId = this.externalService.id()+".httpAuthProvider";
                 try {
-                    authProvider = (HttpAuthProvider) getApplicationContext().getBean(authProviderBeanId);
+                    authProvider = (HttpAuthProvider) beans().getBean(authProviderBeanId);
                 }catch (BeansException re) {
 
                 }catch (ClassCastException cce) {
@@ -635,11 +640,6 @@ public class HttpServiceProxyFactory {
 
             Object shortenUrl = HttpApiClient.exchange(httpMethod, svrUrl, callUrl,
                             mainReqObject, responseType, header, authProvider ,contentType)
-
-                    .onErrorMap(WebClientResponseException.class, ex ->
-                            new IllegalStateException("HTTP Error: " + ex.getStatusCode(), ex)
-                    )
-
                     .block();
 
             return shortenUrl;

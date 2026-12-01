@@ -1,5 +1,6 @@
 package io.elasticore.base.model.pub.rules.lang.java;
 
+import io.elasticore.base.model.pub.rules.base.JpaEntityAnnotationRules;
 import io.elasticore.base.model.pub.rules.base.RuleText;
 import io.elasticore.base.model.pub.rules.AnnoCode;
 import io.elasticore.base.model.pub.rules.CodeRules;
@@ -53,19 +54,15 @@ public class JpaEntityFileRules implements CodeRules {
 
         // A parent declared in another domain's entity package - a shared
         // base class - needs the same import a field's own type would.
-        if (e.parentName() != null) {
-            String parentPkg = RuleText.componentPackage(e.parentName());
-            if (parentPkg != null && !parentPkg.equals(e.pkg("entity"))) {
-                c.addImport("%s.%s", parentPkg, e.parentName());
-            }
-        }
+        RuleText.registerParentImport(c, e.parentName(), e.pkg("entity"));
 
         c.var("packageName", e.pkg("entity"))
          .var("className", e.getName())
          .var("classAnnotationList", c.renderClassAnnotations())
          .var("classDeclaration", "%s class %s%s implements java.io.Serializable {",
                  modifier, e.getName(), extendsClause)
-         .var("importList", RuleText.stripTrailing(c.renderImports()))
+         .var("importList", RuleText.stripTrailing(
+                 c.renderImports() + JpaEntityAnnotationRules.nativeLineImports(e, c.syntax())))
          // The field slot sits inside the class body, so each line takes the
          // slot's indentation rather than carrying its own.
          .varLines("fieldList", RuleText.linesOf(RuleText.stripTrailing(c.renderFieldBlock())));

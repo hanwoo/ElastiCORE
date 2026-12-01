@@ -61,9 +61,13 @@ class ShopFlowTest {
         mvc.perform(json(post("/api/petstore/product/search"), "{\"categoryId\":1000,\"sortCode\":\"name-\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.content[0].name").value("Tiger Shark"));
-        mvc.perform(json(post("/api/petstore/item/search"), "{\"name\":\"%Puppy%\"}"))
+        mvc.perform(json(post("/api/petstore/item/search"), "{\"name\":\"Puppy\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.content[0].productName").exists());
+        // A % in the value is a character, not a wildcard: no item is named with one (issue 159).
+        mvc.perform(json(post("/api/petstore/item/search"), "{\"name\":\"%Puppy%\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content").isEmpty());
         // @search(like) is part of the name, whatever its case: "gold" finds Golden Retriever and Goldfish
         // (name order), "  BULL " the Bulldog.
         mvc.perform(json(post("/api/petstore/product/search"), "{\"name\":\"gold\"}"))
@@ -75,6 +79,57 @@ class ShopFlowTest {
         mvc.perform(get("/api/petstore/item/1000"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.unitCost").value(10.00));
+    }
+
+    /**
+     * Category.productCount @count(Product.category): kept by the product service, discontinued products
+     * not counted; Product.category @onDelete(restrict): a category a product still names is not deleted.
+     */
+    @Test
+    void anAdministratorKeepsTheCategoriesTidy() throws Exception {
+        // The seeded Fish: four products, counted once by data.sql.
+        mvc.perform(get("/api/petstore/category/1000"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.productCount").value(4));
+        MockHttpSession admin = signIn("admin", "admin");
+        String created = mvc.perform(json(post("/api/petstore/category"), "{\"name\":\"Insects\",\"description\":\"six legs\"}")
+                        .session(admin))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.productCount").value(0))
+                .andReturn().getResponse().getContentAsString();
+        long category = ((Number) com.jayway.jsonpath.JsonPath.read(created, "$.categoryId")).longValue();
+        // A request cannot write the count.
+        mvc.perform(json(put("/api/petstore/category"), "{\"categoryId\":" + category
+                        + ",\"name\":\"Insects\",\"description\":\"six legs\",\"productCount\":99}").session(admin))
+                .andExpect(status().isOk());
+        mvc.perform(get("/api/petstore/category/" + category))
+                .andExpect(jsonPath("$.productCount").value(0));
+        String product = mvc.perform(json(post("/api/petstore/product"),
+                        "{\"name\":\"Stick Insect\",\"description\":\"looks like a twig\",\"categoryId\":" + category + "}")
+                        .session(admin))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        long productId = ((Number) com.jayway.jsonpath.JsonPath.read(product, "$.productId")).longValue();
+        mvc.perform(get("/api/petstore/category/" + category))
+                .andExpect(jsonPath("$.productCount").value(1));
+
+        // The product still names it: the category stays.
+        String refused = mvc.perform(delete("/api/petstore/category/" + category).session(admin))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("restricted"))
+                .andReturn().getResponse().getContentAsString();
+        System.out.println("RESTRICTED " + refused);
+        mvc.perform(get("/api/petstore/category/" + category)).andExpect(status().isOk());
+
+        // Discontinued: no longer counted.
+        mvc.perform(delete("/api/petstore/product/" + productId).session(admin)).andExpect(status().isOk());
+        mvc.perform(get("/api/petstore/category/" + category))
+                .andExpect(jsonPath("$.productCount").value(0));
+        // restrict looks at products on sale; the discontinued row is kept and still names the category, so
+        // the database's foreign key refuses the delete in its turn.
+        mvc.perform(delete("/api/petstore/category/" + category).session(admin))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("referenced"));
     }
 
     @Test
@@ -190,9 +245,12 @@ class ShopFlowTest {
         mvc.perform(post("/api/petstore/purchaseOrder/" + id + "/cancel").session(user))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("state.PurchaseOrder.status.cancel"))
-                .andExpect(jsonPath("$.detail").value("PurchaseOrder cannot cancel when status is SHIPPED; it must be [PLACED]"));
+                // The field by its English label (@label(en=Order status)); the entity and the states,
+                // which have none in English, by their names (issue 274).
+                .andExpect(jsonPath("$.detail").value("PurchaseOrder cannot cancel when Order status is SHIPPED; it must be [PLACED]"));
 
-        // And in the caller's language, from i18n/petstore-messages_ko.properties.
+        // And in the caller's language, from i18n/petstore-messages_ko.properties - a translation
+        // written before the labels: {0} and {1} are still the codes.
         mvc.perform(post("/api/petstore/purchaseOrder/" + id + "/cancel").session(user).header("Accept-Language", "ko"))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.title").value("지금 상태에서는 할 수 없는 요청"))
@@ -209,13 +267,72 @@ class ShopFlowTest {
         mvc.perform(delete("/api/petstore/purchaseOrder/" + shipped).session(admin))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("state.PurchaseOrder.status.delete"))
-                .andExpect(jsonPath("$.detail").value("PurchaseOrder cannot be deleted when status is SHIPPED; it must be [CANCELLED]"));
+                .andExpect(jsonPath("$.detail").value("PurchaseOrder cannot be deleted when Order status is SHIPPED; it must be [CANCELLED]"));
+        mvc.perform(delete("/api/petstore/purchaseOrder/" + shipped).session(admin).header("Accept-Language", "en"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.detail").value("PurchaseOrder cannot be deleted when Order status is SHIPPED; it must be [CANCELLED]"));
+        // In Korean every value by its Korean label: the "--" text (env.yml labelLanguage: ko) for the
+        // entity and the field, the label_ko column for the states - one language in one answer.
+        mvc.perform(delete("/api/petstore/purchaseOrder/" + shipped).session(admin).header("Accept-Language", "ko"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.title").value("지금 상태에서는 할 수 없는 요청"))
+                .andExpect(jsonPath("$.detail").value("주문 상태이(가) 배송됨인 주문은(는) 지울 수 없습니다 (지울 수 있는 상태: [취소됨])"));
+        // A language nobody translated: the default wording, and the labels in English with it.
+        mvc.perform(delete("/api/petstore/purchaseOrder/" + shipped).session(admin).header("Accept-Language", "fr"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.detail").value("PurchaseOrder cannot be deleted when Order status is SHIPPED; it must be [CANCELLED]"));
         mvc.perform(get("/api/petstore/purchaseOrder/" + shipped).session(admin)).andExpect(status().isOk());
 
         String cancelled = placeOrder(user, 1005);
         mvc.perform(post("/api/petstore/purchaseOrder/" + cancelled + "/cancel").session(user)).andExpect(status().isOk());
         mvc.perform(delete("/api/petstore/purchaseOrder/" + cancelled).session(admin)).andExpect(status().isOk());
         mvc.perform(get("/api/petstore/purchaseOrder/" + cancelled).session(admin)).andExpect(status().isNotFound());
+    }
+
+    /**
+     * {@code @access(read=owner|MANAGER, ..., delete=MANAGER&owner)} (issue 269): a MANAGER reads and
+     * searches every order, a plain customer only their own; a MANAGER deletes a cancelled order of their
+     * own, a plain customer none - not even their own - and a MANAGER not someone else's.
+     */
+    @Test
+    void aManagerReadsEveryOrderAndDeletesOnlyTheirOwn() throws Exception {
+        MockHttpSession user = signIn("user", "user");
+        String usersOrder = placeOrder(user, 1006);
+        mvc.perform(post("/api/petstore/purchaseOrder/" + usersOrder + "/cancel").session(user)).andExpect(status().isOk());
+
+        MockHttpSession manager = signUp("leia");
+        MockHttpSession other = signUp("chewie");
+        long managerId = ((Number) com.jayway.jsonpath.JsonPath.read(mvc.perform(get("/api/petstore/customer/me").session(manager))
+                .andReturn().getResponse().getContentAsString(), "$.customerId")).longValue();
+        MockHttpSession admin = signIn("admin", "admin");
+        mvc.perform(json(put("/api/petstore/customer"), "{\"customerId\":" + managerId + ",\"role\":\"M\"}").session(admin))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.role").value("M"));
+
+        // read=owner|MANAGER: the manager reads the user's order; another customer does not see it at all.
+        mvc.perform(get("/api/petstore/purchaseOrder/" + usersOrder).session(manager))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.customerId").value(2));
+        mvc.perform(get("/api/petstore/purchaseOrder/" + usersOrder).session(other)).andExpect(status().isNotFound());
+        // The search: the manager's is not narrowed, the other customer's is (they have none).
+        mvc.perform(json(post("/api/petstore/purchaseOrder/search"), "{\"customerId\":2}").session(manager))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content.length()").value(org.hamcrest.Matchers.greaterThan(0)))
+                .andExpect(jsonPath("$.content[*].customerId", everyItem(is(2))));
+        mvc.perform(json(post("/api/petstore/purchaseOrder/search"), "{}").session(other))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content").isEmpty());
+
+        // delete=MANAGER&owner: the owner who is no MANAGER is refused (403) ...
+        mvc.perform(delete("/api/petstore/purchaseOrder/" + usersOrder).session(user)).andExpect(status().isForbidden());
+        // ... a MANAGER does not delete someone else's (it is not theirs: 404) ...
+        mvc.perform(delete("/api/petstore/purchaseOrder/" + usersOrder).session(manager)).andExpect(status().isNotFound());
+        mvc.perform(get("/api/petstore/purchaseOrder/" + usersOrder).session(user)).andExpect(status().isOk());
+        // ... and deletes a cancelled order of their own.
+        String managersOrder = placeOrder(manager, 1007);
+        mvc.perform(post("/api/petstore/purchaseOrder/" + managersOrder + "/cancel").session(manager)).andExpect(status().isOk());
+        mvc.perform(delete("/api/petstore/purchaseOrder/" + managersOrder).session(manager)).andExpect(status().isOk());
+        mvc.perform(get("/api/petstore/purchaseOrder/" + managersOrder).session(admin)).andExpect(status().isNotFound());
     }
 
     private String placeOrder(MockHttpSession user, int itemId) throws Exception {
@@ -257,6 +374,49 @@ class ShopFlowTest {
         MockHttpSession other = signUp("vader");
         mvc.perform(get("/api/petstore/purchaseOrder/" + id).session(other)).andExpect(status().isNotFound());
         mvc.perform(post("/api/petstore/purchaseOrder/" + id + "/cancel").session(other)).andExpect(status().isNotFound());
+    }
+
+    /**
+     * {@code @signin(refresh=password)} does what refresh=request does (PasswordRefreshTest has the
+     * rest): each request reads the signed-in customer again. A role the
+     * administrator changes is the session's from the next request on, and a deleted customer's
+     * session ends - neither waits for the next sign-in.
+     */
+    @Test
+    void theSessionFollowsTheCustomersRow() throws Exception {
+        MockHttpSession han = signUp("han");
+        long id = ((Number) com.jayway.jsonpath.JsonPath.read(mvc.perform(get("/api/petstore/customer/me").session(han))
+                .andReturn().getResponse().getContentAsString(), "$.customerId")).longValue();
+        // A user's customer search finds themselves alone (read=owner).
+        mvc.perform(json(post("/api/petstore/customer/search"), "{}").session(han))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content", hasSize(1)));
+
+        MockHttpSession admin = signIn("admin", "admin");
+        mvc.perform(json(put("/api/petstore/customer"), "{\"customerId\":" + id + ",\"role\":\"A\"}").session(admin))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.role").value("A"));
+        // The same session, not signed in again: the administrator's search, every customer.
+        mvc.perform(json(post("/api/petstore/customer/search"), "{}").session(han))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content.length()").value(org.hamcrest.Matchers.greaterThan(1)));
+
+        mvc.perform(json(put("/api/petstore/customer"), "{\"customerId\":" + id + ",\"role\":\"U\"}").session(admin))
+                .andExpect(status().isOk());
+        mvc.perform(json(post("/api/petstore/customer/search"), "{}").session(han))
+                .andExpect(jsonPath("$.content", hasSize(1)));
+
+        // Deleted: the session ends, so the next request is a visitor's.
+        mvc.perform(delete("/api/petstore/customer/" + id).session(admin))
+                .andExpect(status().isOk());
+        mvc.perform(json(post("/api/petstore/customer/search"), "{}").session(han))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/petstore/customer/me").session(han))
+                .andExpect(status().isUnauthorized());
+        // The administrator's own session is untouched.
+        mvc.perform(get("/api/petstore/customer/me").session(admin))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.login").value("admin"));
     }
 
     @Test

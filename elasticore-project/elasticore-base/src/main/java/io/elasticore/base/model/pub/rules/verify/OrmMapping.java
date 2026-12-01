@@ -48,6 +48,28 @@ final class OrmMapping {
     private static final Set<String> DROPPED = new HashSet<String>(Arrays.asList(
             "org.hibernate.annotations.DynamicUpdate", "org.hibernate.annotations.DynamicInsert"));
 
+    /**
+     * Hibernate annotations its own orm.xml schema says too: a delete that
+     * keeps the row and a restriction (@deleted). Hibernate 7 applies them from
+     * XML (its Hibernate Models); 6.x reads the elements and applies nothing,
+     * so under Spring Boot 3 they stay on the class as before.
+     */
+    private static final Set<String> HIBERNATE_XML = new HashSet<String>(
+            Arrays.asList("org.hibernate.annotations.SQLDelete", "org.hibernate.annotations.SQLRestriction"));
+
+    /** Hibernate's orm.xml schema, which extends JPA's (mapping-7.0.xsd). */
+    static final String HIBERNATE_NS = "http://www.hibernate.org/xsd/orm/mapping";
+
+    /** Whether HIBERNATE_XML is written into the file: Hibernate 7, which Spring Boot 4 brings. */
+    private static boolean hibernateXml(Anno a) {
+        return a.fqcn != null
+                && HIBERNATE_XML.contains(a.fqcn)
+                && io.elasticore.base.model.pub.rules.RulesConfig.springBootMajor() >= 4;
+    }
+
+    /** Whether a class needs Hibernate's schema. */
+    private boolean hibernateSchema;
+
     private static final Set<String> FIELD_SUPPORTED = new HashSet<String>(Arrays.asList(
             "Id", "GeneratedValue", "SequenceGenerator", "Column", "Convert", "Version", "ManyToOne", "OneToOne",
             "OneToMany", "ManyToMany", "JoinColumn", "JoinTable", "Embedded", "EmbeddedId", "Transient", "Lob",
@@ -330,7 +352,10 @@ final class OrmMapping {
         }
         for (Object[] p : pending) {
             Anno a = (Anno) p[1];
-            if (a.fqcn != null && a.fqcn.startsWith("org.hibernate.") && !DROPPED.contains(a.fqcn)) {
+            if (a.fqcn != null
+                    && a.fqcn.startsWith("org.hibernate.")
+                    && !DROPPED.contains(a.fqcn)
+                    && (unsupported || !hibernateXml(a))) {
                 warnings.add(String.format("%s: @%s is Hibernate's and stays on the class", cm.fqcn, a.simple));
             }
         }
@@ -348,6 +373,14 @@ final class OrmMapping {
             else if (a.simple.equals("MappedSuperclass")) cm.kind = "mapped-superclass";
             else if (a.simple.equals("Embeddable")) cm.kind = "embeddable";
             cm.annos.add(a);
+        }
+        for (Object[] p : pending) {
+            Anno a = (Anno) p[1];
+            if (hibernateXml(a)) {
+                cm.annos.add(a);
+                hibernateSchema = true;
+                out.set((Integer) p[0], null);
+            }
         }
         removeJpaAndDropped(pending, out);
         // Kotlin's compiler plugins open a class by its annotation; with @Entity
@@ -370,6 +403,10 @@ final class OrmMapping {
         boolean unsupported = false;
         for (Object[] p : pending) {
             Anno a = (Anno) p[1];
+            if (hibernateXml(a)) {
+                m.annos.add(a);
+                continue;
+            }
             if (!isJpa(a)) {
                 if (a.fqcn != null && (a.fqcn.startsWith("org.hibernate.")) && !DROPPED.contains(a.fqcn)) {
                     warnings.add(String.format("%s.%s: @%s is Hibernate's and stays on the field", cm.fqcn, name, a.simple));
@@ -408,6 +445,10 @@ final class OrmMapping {
         for (Object[] p : pending) {
             Anno a = (Anno) p[1];
             if (isJpa(a) || (a.fqcn != null && DROPPED.contains(a.fqcn))) out.set((Integer) p[0], null);
+            if (hibernateXml(a)) {
+                out.set((Integer) p[0], null);
+                hibernateSchema = true;
+            }
         }
     }
 
@@ -640,21 +681,81 @@ final class OrmMapping {
     // ---- writing the XML ----------------------------------------------------
 
     String toXml() {
+        return toXml(null, null);
+    }
+
+    private static final Pattern CLASS_BLOCK = Pattern.compile(
+            "(?ms)^    <(mapped-superclass|entity|embeddable) class=\"([^\"]+)\"[^\\n]*>\\n.*?^    </\\1>\\n");
+
+    /**
+     * The XML, keeping in place the classes of the previous one that belong to
+     * the other domains. A run over one domain (-Pdomain) maps that domain's
+     * classes only, while the module's other domains share the file: written
+     * from this mapping alone, theirs would be gone. A previous class is theirs
+     * when its package is one of theirs (otherPackages) and this run did not
+     * map it - so a class the generated domain no longer has, or has moved,
+     * leaves the file. A class new to this run goes after the last class of
+     * its package, where a whole run puts it.
+     */
+    String toXml(String previous, Set<String> otherPackages) {
+        // fqcn -> {kind, block}; a block of ours (this run's) is null and written fresh.
+        Map<String, List<String[]>> byKind = new LinkedHashMap<String, List<String[]>>();
+        for (String kind : new String[]{"mapped-superclass", "entity", "embeddable"}) {
+            byKind.put(kind, new ArrayList<String[]>());
+        }
+        if (previous != null && otherPackages != null) {
+            Matcher m = CLASS_BLOCK.matcher(previous.replace("\r\n", "\n"));
+            while (m.find()) {
+                String fqcn = m.group(2);
+                ClassMap cm = classes.get(fqcn);
+                if (cm != null) {
+                    if (m.group(1).equals(cm.kind)) byKind.get(cm.kind).add(new String[]{fqcn, null});
+                } else if (otherPackages.contains(packageOf(fqcn))) {
+                    byKind.get(m.group(1)).add(new String[]{fqcn, m.group()});
+                }
+            }
+        }
+        for (ClassMap cm : classes.values()) {
+            List<String[]> list = byKind.get(cm.kind);
+            if (list == null || contains(list, cm.fqcn)) continue;
+            int at = list.size();
+            for (int i = 0; previous != null && i < list.size(); i++) {
+                if (packageOf(list.get(i)[0]).equals(cm.pkg)) at = i + 1;
+            }
+            list.add(at, new String[]{cm.fqcn, null});
+        }
         StringBuilder x = new StringBuilder();
         x.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
-         .append("<!-- Generated by ElastiCORE (mapping: xml). The domain classes carry no JPA annotations;\n")
-         .append("     their mapping is here. Regenerated on every run: change the DSL, not this file. -->\n")
-         .append("<entity-mappings xmlns=\"").append(NS).append("\"\n")
-         .append("                 xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"\n")
-         .append("                 xsi:schemaLocation=\"").append(NS).append(" ").append(NS).append("/orm_3_1.xsd\"\n")
-         .append("                 version=\"3.1\">\n");
-        for (String kind : new String[]{"mapped-superclass", "entity", "embeddable"}) {
-            for (ClassMap cm : classes.values()) {
-                if (kind.equals(cm.kind)) writeClass(x, cm);
+                .append("<!-- Generated by ElastiCORE (mapping: xml). The domain classes carry no JPA annotations;\n")
+                .append("     their mapping is here. Regenerated on every run: change the DSL, not this file. -->\n")
+                .append(
+                        hibernateSchema
+                                // Hibernate's own schema (mapping-7.0.xsd), which says a delete that keeps the row.
+                                ? "<entity-mappings xmlns=\"" + HIBERNATE_NS + "\"\n                 version=\"7.0\">\n"
+                                : "<entity-mappings xmlns=\"" + NS + "\"\n"
+                                        + "                 xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"\n"
+                                        + "                 xsi:schemaLocation=\"" + NS + " " + NS + "/orm_3_1.xsd\"\n"
+                                        + "                 version=\"3.1\">\n");
+        for (List<String[]> list : byKind.values()) {
+            for (String[] c : list) {
+                if (c[1] != null) x.append('\n').append(c[1]);
+                else writeClass(x, classes.get(c[0]));
             }
         }
         x.append("</entity-mappings>\n");
         return x.toString();
+    }
+
+    private static String packageOf(String fqcn) {
+        int dot = fqcn.lastIndexOf('.');
+        return dot < 0 ? "" : fqcn.substring(0, dot);
+    }
+
+    private static boolean contains(List<String[]> list, String fqcn) {
+        for (String[] c : list) {
+            if (c[0].equals(fqcn)) return true;
+        }
+        return false;
     }
 
     private void writeClass(StringBuilder x, ClassMap cm) {
@@ -666,6 +767,18 @@ final class OrmMapping {
         if ("entity".equals(cm.kind)) {
             Anno table = find(cm.annos, "Table");
             if (table != null) writeTable(x, table);
+            // Hibernate's schema: after the table, before the key class.
+            Anno restriction = find(cm.annos, "SQLRestriction");
+            if (restriction != null) {
+                x.append("        <sql-restriction>")
+                        .append(esc(String.valueOf(restriction.arg("value"))))
+                        .append("</sql-restriction>\n");
+            }
+            Anno delete = find(cm.annos, "SQLDelete");
+            if (delete != null)
+                x.append("        <sql-delete>")
+                        .append(esc(String.valueOf(delete.arg("sql"))))
+                        .append("</sql-delete>\n");
             Anno idClass = find(cm.annos, "IdClass");
             if (idClass != null) {
                 x.append("        <id-class class=\"").append(classOf(idClass.arg("value"), cm)).append("\"/>\n");
@@ -851,6 +964,14 @@ final class OrmMapping {
                 body.append(inner).append("<order-by>")
                     .append(order.arg("value") == null ? "" : esc(order.arg("value").toString())).append("</order-by>\n");
             }
+            // Hibernate's schema: the rows the collection holds, after its order.
+            Anno restriction = find(m.annos, "SQLRestriction");
+            if (restriction != null) {
+                body.append(inner)
+                        .append("<sql-restriction>")
+                        .append(esc(String.valueOf(restriction.arg("value"))))
+                        .append("</sql-restriction>\n");
+            }
         }
         if (kind.startsWith("many-to-") || kind.startsWith("one-to-")) {
             Anno table = find(m.annos, "JoinTable");
@@ -970,8 +1091,10 @@ final class OrmMapping {
             String t = l.trim();
             if (t.startsWith("import ")) {
                 String name = t.substring(7).replace(";", "").trim();
-                boolean ours = name.startsWith("jakarta.persistence.") || name.startsWith("javax.persistence.")
-                        || name.startsWith("org.hibernate.annotations.Dynamic");
+                boolean ours = name.startsWith("jakarta.persistence.")
+                        || name.startsWith("javax.persistence.")
+                        || name.startsWith("org.hibernate.annotations.Dynamic")
+                        || HIBERNATE_XML.contains(name);
                 if (ours && !name.endsWith(".*")) {
                     String simple = name.substring(name.lastIndexOf('.') + 1);
                     // Used by its simple name: kotlin.jvm.Transient is not the import's Transient.

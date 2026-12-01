@@ -30,13 +30,13 @@ public class JpaEntityAnnotationRules implements CodeRules {
      * superclass - moved to the concrete class when an entity is split
      * (ddd-behavior). @Audited is not here: envers wants it on both.
      */
-    public static final java.util.List<String> TABLE_LEVEL = java.util.Collections.unmodifiableList(
-            java.util.Arrays.asList(
+    public static final java.util.List<String> TABLE_LEVEL =
+            java.util.Collections.unmodifiableList(java.util.Arrays.asList(
                     "jakarta.persistence.Entity", "jakarta.persistence.Table",
                     "jakarta.persistence.Inheritance", "jakarta.persistence.DiscriminatorColumn",
                     "jakarta.persistence.DiscriminatorValue", "jakarta.persistence.IdClass",
                     "org.hibernate.annotations.Immutable", "org.hibernate.annotations.DynamicUpdate",
-                    "org.hibernate.annotations.DynamicInsert"));
+                    "org.hibernate.annotations.DynamicInsert", "org.hibernate.annotations.SQLDelete"));
 
     /** The class annotations of an entity, into the current artifact - for a rule writing that class elsewhere. */
     public static void persistenceAnnotations(EntitySpec e) {
@@ -50,9 +50,10 @@ public class JpaEntityAnnotationRules implements CodeRules {
 
         if (e.hasMeta("embeddable")) {
             c.ensureClassAnnotation(AnnoCode.of("jakarta.persistence.Embeddable"));
+            SoftDelete.check(e);
             return;
         }
-        if (e.hasMeta("abstract")) {
+        if (e.isMappedSuperclass()) {
             c.ensureClassAnnotation(AnnoCode.of("jakarta.persistence.MappedSuperclass"));
             return;
         }
@@ -106,6 +107,60 @@ public class JpaEntityAnnotationRules implements CodeRules {
             c.ensureClassAnnotation(AnnoCode.raw("jakarta.persistence.IdClass",
                     "@IdClass(%s)", c.syntax().classLiteral(e.getName() + "Identity")));
         }
+        softDelete(c, e);
+    }
+
+    /**
+     * With {@code @deleted}, JPA's remove writes the time instead of deleting the row -
+     * every listener that guards a delete still runs. The reads that leave
+     * the row out are the repository's and the mapper's (not Hibernate's
+     * {@code @SQLRestriction}, which would also hide it from every row that names
+     * it). Not for MyBatis, whose mapper says it in its own statements.
+     */
+    private static void softDelete(SourceCode c, EntitySpec e) {
+        SoftDelete.check(e);
+        if (!SoftDelete.applies(e) || io.elasticore.base.model.pub.rules.mybatis.MyBatisSql.applies(e)) return;
+        String sql = SoftDelete.jpaDelete(e);
+        if (sql != null) c.ensureClassAnnotation(AnnoCode.of(SQL_DELETE).val("sql", sql));
+    }
+
+    /** Hibernate's annotation for @deleted, on the class that has the table. */
+    public static final String SQL_DELETE = "org.hibernate.annotations.SQLDelete";
+
+    /**
+     * The packages 2.x's entity template imports on demand. A line the DSL
+     * hands to the class as written - "@jpa:Where(clause = ...)",
+     * "@jpa:Inheritance(strategy = InheritanceType.JOINED)" - is opaque text
+     * written against them, with no telling which of their names it uses.
+     */
+    public static final java.util.List<String> NATIVE_LINE_PACKAGES = java.util.Collections.unmodifiableList(
+            java.util.Arrays.asList("jakarta.persistence", "org.hibernate.annotations"));
+
+    /**
+     * Annotations the DSL hands to the class as written - "@jpa:..." and the
+     * env.yml "@entity:..." mappings - after the rule-made ones, as the
+     * compatibility shell writes them too (JpaEntityClassRules). Left out,
+     * a soft-delete filter went away without a word.
+     */
+    @Rule(value = "v3-class-native-annotations", order = 7)
+    void nativeAnnotations(EntitySpec e) {
+        for (String line : e.nativeEntityAnnotationLines()) {
+            ctx(e).ensureClassAnnotation(AnnoCode.raw(String.format("native:%s", line), "%s", line));
+        }
+    }
+
+    /**
+     * The import lines a class carrying native annotation lines needs: the
+     * packages they are written against, on demand. Empty for any other
+     * class, whose import block stays the types it uses.
+     */
+    public static String nativeLineImports(EntitySpec e, Syntax syntax) {
+        if (e.nativeEntityAnnotationLines().isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        for (String pkg : NATIVE_LINE_PACKAGES) {
+            sb.append(syntax.importLine(pkg + ".*")).append('\n');
+        }
+        return sb.toString();
     }
 
     private void classTable(SourceCode c, EntitySpec e) {
@@ -159,10 +214,8 @@ public class JpaEntityAnnotationRules implements CodeRules {
               .addImport("org.springframework.data.jpa.domain.support.AuditingEntityListener");
     }
 
-    /** The table an entity maps to: what @table names, or its snake-cased name. */
+    /** The table an entity maps to: the prefix, then what @table names or its snake-cased name. */
     private String tableName(EntitySpec e) {
-        String explicit = e.metaValue("table");
-        if (explicit != null && !explicit.isEmpty()) return explicit;
-        return String.format("%s%s", e.tablePrefix(), StringUtils.camelToSnake(e.getName()));
+        return e.tableName();
     }
 }

@@ -69,9 +69,13 @@ public class DtoCleanFileRules implements CodeRules {
                     .valueRaw("com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL"));
         }
 
+        // Only the fields the file declares: a key DTO imports what its key
+        // uses, not the enums and the List of the fields it left out.
         for (FieldSpec f : e.fields()) {
+            if (c.field(f) != null && c.field(f).isRemoved()) continue;
             RuleText.registerFieldTypeImport(c, e, f, e.pkg("dto"));
         }
+        RuleText.registerParentImport(c, parentOf(e), e.pkg("dto"));
 
         c.var("packageName", e.pkg("dto"))
          .var("className", className)
@@ -85,14 +89,19 @@ public class DtoCleanFileRules implements CodeRules {
          .varLines("fieldList", RuleText.linesOf(RuleText.stripTrailing(c.renderFieldBlock(1))));
     }
 
+    private String extendClause(EntitySpec e) {
+        String parent = parentOf(e);
+        return parent == null ? "" : String.format("extends %s", parent);
+    }
+
     /**
      * A DTO of its own declares no parent; one derived from a template
      * inherits whatever the DSL's @extend names.
      */
-    private String extendClause(EntitySpec e) {
-        if (e.hasMeta("dto")) return "";
-        String parent = e.metaValue("extend");
-        return parent == null ? "" : String.format("extends %s", parent);
+    private String parentOf(EntitySpec e) {
+        if (e.hasMeta("dto")) return null;
+        // A parent of another domain is named simply, as 2.x reads common:ContactDTO (issue 331).
+        return RuleText.simpleModelName(e.metaValue("extend"));
     }
 
     /** Serializable always, plus whatever @implements adds. */

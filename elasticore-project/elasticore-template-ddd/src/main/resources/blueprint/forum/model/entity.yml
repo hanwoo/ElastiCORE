@@ -1,0 +1,132 @@
+enumeration:
+  MemberRole:
+    meta: enum @db(code) @json(code)
+    fields:
+      code:  string(1) @code
+      label: string(20)
+    enum:
+      USER:      U, User
+      MODERATOR: M, Moderator
+      ADMIN:     A, Admin
+
+  VerificationStatus:
+    meta: enum @db(code) @json(code)
+    fields:
+      code:  string(3) @code
+      label: string(20)
+    enum:
+      PENDING:  PND, Pending
+      APPROVED: APR, Approved
+      REJECTED: REJ, Rejected
+
+  DiscussionStatus:
+    meta: enum @db(code) @json(code)
+    fields:
+      code:  string(3) @code
+      label: string(20)
+    enum:
+      OPEN:  OPN, Open
+      MOVED: MVD, Moved
+
+entity:
+  # Signs in (@signin), and reads and changes only their own row; the API makes none (create=none, and no
+  # create in @expose): a member signs up by the forum's own code. The contract tests make their members
+  # with ForumContractSupport.newSignInRow - through MemberService, as that code does.
+  Member:
+    meta: entity @root @editable @expose(20, methods="read,search,update") @signin(refresh=password) @owner(memberId)
+          @access(read=owner, create=none, update=owner)
+    fields:
+      memberId: long @id @sequence
+      email:    string(100)! @login @unique @search(eq)
+      password: string(255)! @password
+      nickname: string(30)!
+      role:     MemberRole @default(MemberRole.USER) @access(admin)
+
+  # A topic: anyone reads it, a member writes one - and owns it - and its author or a moderator edits it;
+  # only its author deletes it.
+  Topic:
+    meta: entity @root @editable @expose(20) @owner(memberId)
+          @access(read=public, create=user, update=owner|MODERATOR, delete=owner)
+    fields:
+      topicId:  long @id @sequence
+      member:   Member @ManyToOne
+      title:    string(100)!
+
+  # A member asks to be verified with the code they were mailed; a moderator approves or rejects it.
+  Verification:
+    meta: entity @root @expose(20) @owner(memberId)
+          @access(read=owner|MODERATOR, create=user, approve=MODERATOR, reject=MODERATOR)
+    fields:
+      verificationId: long @id @sequence
+      member:         Member @ManyToOne
+      code:           string(6)!
+      status:         VerificationStatus
+    states:
+      status:
+        initial: PENDING
+        approve: PENDING -> APPROVED
+        reject:  PENDING -> REJECTED
+
+  # A section the discussions are filed under.
+  Section:
+    meta: entity @root @editable @expose(20)
+    fields:
+      sectionId: long @id @sequence
+      name:      string(50)!
+
+  # A discussion in a section; a moderator moves it to another. move's sectionId is the key of
+  # Discussion.section, which the generated move keeps: the contract tests make the section they move it to.
+  Discussion:
+    meta: entity @root @expose(20) @owner(memberId)
+          @access(read=public, create=user, move=MODERATOR)
+    fields:
+      discussionId: long @id @sequence
+      member:       Member @ManyToOne
+      section:      Section! @ManyToOne
+      title:        string(100)!
+      status:       DiscussionStatus
+    states:
+      status:
+        initial: OPEN
+        move:    OPEN -> MOVED
+    commands:
+      move:
+        sectionId: long!
+
+  # A badge only a moderator reads; an award names one, and only a moderator reads awards either - so
+  # whoever reads an award may read its badge, and the award carries it (issue 321). A member gives an
+  # award but may not read badges: what the create answers leaves the badge out, its code stays.
+  Badge:
+    meta: entity @root @editable @expose(20) @access(read=MODERATOR, create=MODERATOR, update=MODERATOR, delete=MODERATOR)
+    fields:
+      badgeCode: string(10) @id
+      name:      string(30)!
+
+  Award:
+    meta: entity @root @editable @expose(20) @access(read=MODERATOR, create=user, update=MODERATOR, delete=MODERATOR)
+    fields:
+      awardId: long @id @sequence
+      badge:   Badge @ManyToOne @dtype(BadgeDTO)
+      note:    string(50)
+
+  # The forum's own records (issue 358): the API serves them, and nobody creates one through it (create=none).
+  # A sign-in's trace: a moderator reads it, nobody changes or deletes it - not the administrator either.
+  # ForumContractSupport.newAccessLogRow() makes the rows the contract tests read and are refused to
+  # update and delete; no field is checked - neither create nor update is open.
+  AccessLog:
+    meta: entity @root @editable @expose(20) @access(read=MODERATOR, create=none, update=none, delete=none)
+    fields:
+      logId:   long @id @sequence
+      event:   string(20)!
+      success: boolean!
+      reason:  string(300)
+
+  # A notice the forum posts itself; a moderator edits and removes it. ForumContractSupport.newNoticeRow()
+  # makes the rows the contract tests read, update and delete - and check the fields of through PUT.
+  Notice:
+    meta: entity @root @editable @expose(20) @access(read=public, create=none, update=MODERATOR, delete=MODERATOR)
+    fields:
+      noticeId: long @id @sequence
+      title:    string(50)!
+      body:     string(200)
+      priority: int @min(1) @max(5)

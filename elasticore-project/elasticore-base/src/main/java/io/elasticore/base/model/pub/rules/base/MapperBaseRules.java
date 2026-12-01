@@ -90,8 +90,8 @@ public class MapperBaseRules implements CodeRules {
             String ref = f.dslValue("ref");
             // The DTO dropped it for the identity field beside it.
             if (SearchDtoBaseRules.flattensAReferenceById(e, f)) continue;
-            // Or because not everyone who reads this DTO may read that row.
-            if (ServiceAccessRules.nestsGuarded(e, f)) continue;
+            // Or because not everyone who may read the holder may read that row (access-dto-nested).
+            if (!ServiceAccessRules.nestedIsVisible(e, f)) continue;
             // Or because a rule left it out of the DTO (a related row's password).
             if (code.isRefHidden(f.name())) continue;
             if (ref != null && ref.contains(".")) {
@@ -146,7 +146,8 @@ public class MapperBaseRules implements CodeRules {
 
             // A field the DTO dropped with "--" has nothing to write from.
             if (!dtoNames.contains(f.name())) continue;
-            if (ServiceAccessRules.nestsGuarded(e, f)) continue;
+            // A row of an entity not anyone's to read is shown at most, never written from the DTO.
+            if (ServiceAccessRules.nestedNotWritten(e, f)) continue;
             // A field the persistence layer owns is read out, never written in;
             // in the clean output so is one the server sets (@readonly), and
             // one only a root's own methods change (WriteGuardRules, ddd-*).
@@ -221,7 +222,10 @@ public class MapperBaseRules implements CodeRules {
         for (FieldSpec f : e.dtoFields()) {
             String ref = f.dslValue("ref");
             if (ref == null || !ref.contains(".")) continue;
-            if (SearchDtoBaseRules.flattensAReferenceById(e, f)) continue;
+            if (SearchDtoBaseRules.flattensAReferenceById(e, f)) {
+                doesNothing(e, f, "the relation is another aggregate's, held by its id field - send that id instead");
+                continue;
+            }
             if (code.isRefHidden(f.name())) continue;
 
             String[] path = ref.split("\\.");
@@ -230,7 +234,8 @@ public class MapperBaseRules implements CodeRules {
             Syntax syntax = code.syntax();
             String relRead = syntax.getter("to", relField);
 
-            // A cascading relation is written whole, so its parts are left alone.
+            // A cascading relation is written whole, so its parts are left alone. (Said once, when the model
+            // was read: ForcedRefCheck.)
             if (hasCascade(e, relField)) continue;
 
             // The relation's ENTITY type: the entity's field list names it,
@@ -249,7 +254,8 @@ public class MapperBaseRules implements CodeRules {
             // A relation joined read-only on another field's column is not
             // written through: its key belongs to that field. The plain pass
             // writes it when the DTO names it the same; otherwise it is
-            // written here, to that field.
+            // written here, to that field. (A @forceupdate here clears nothing in
+            // any output, which ForcedRefCheck says once, for both generators.)
             String owningField = compatibleOrNull(code, readOnlyJoinOwner(e, relField));
             if (pk != null && pk.equals(childField) && owningField != null) {
                 if (!owningField.equals(f.name())) {
@@ -260,8 +266,10 @@ public class MapperBaseRules implements CodeRules {
                     }
                 }
             } else if (pk != null && pk.equals(childField)) {
-                pkRefWriteBack(code, REV_TAIL, f, relField, childField, relType, false);
-                pkRefWriteBack(code, REV_TAIL_EM, f, relField, childField, relType, true);
+                // An abstract entity cannot be made to hold the key: only a real proxy points at one.
+                boolean noStub = !code.compatible() && abstractEntityNamed(e, relType);
+                pkRefWriteBack(code, REV_TAIL, f, relField, childField, relType, false, noStub);
+                pkRefWriteBack(code, REV_TAIL_EM, f, relField, childField, relType, true, noStub);
             } else {
                 // Not the relation's key, so this would edit the related row
                 // rather than point at it. A rule may decline that; nothing
@@ -283,36 +291,73 @@ public class MapperBaseRules implements CodeRules {
      * editing one, so the reverse direction attaches a reference instead of
      * writing through. With an EntityManager at hand that is a real proxy.
      */
-    private void pkRefWriteBack(SourceCode code, String block, FieldSpec f,
-                                String relField, String childField, String relType,
-                                boolean withEntityManager) {
+    private void pkRefWriteBack(
+            SourceCode code,
+            String block,
+            FieldSpec f,
+            String relField,
+            String childField,
+            String relType,
+            boolean withEntityManager,
+            boolean noStub) {
         Syntax syntax = code.syntax();
         String read = syntax.getter("from", f.name());
         String make = syntax.localVar(relType, "t", syntax.newInstance(relType, ""));
         String assign = syntax.statement(syntax.setter("t", childField, read));
         String target = code.mapperTarget(relField);
         String attach = syntax.statement(syntax.setter(target, relField, "t"));
+        // Nothing to make a stub of, and leaving it unset would lose the relation without a word.
+        String refuse = syntax.statement("throw "
+                + syntax.newInstance(
+                        "IllegalStateException",
+                        "\"" + relField + " is the abstract entity " + relType
+                                + ": writing it needs an EntityManager\""));
 
         code.line(block, "        ").line(block, "        ")
             .line(block, "        if(hasValue(%s)){", read);
 
         if (withEntityManager) {
             code.line(block, "            if(em != null){")
-                .line(block, "                %s", syntax.statement(syntax.setter(target, relField,
-                        String.format("em.getReference(%s, %s)",
-                                syntax.javaClassLiteral(relType), read))))
-                .line(block, "            }")
-                .line(block, "            else{")
-                .line(block, "                %s", make)
-                .line(block, "                %s", assign)
-                .line(block, "                %s", attach)
-                .line(block, "            }");
+                    .line(
+                            block,
+                            "                %s",
+                            syntax.statement(syntax.setter(
+                                    target,
+                                    relField,
+                                    String.format("em.getReference(%s, %s)", syntax.javaClassLiteral(relType), read))))
+                    .line(block, "            }")
+                    .line(block, "            else{");
+            if (noStub) {
+                code.line(block, "                %s", refuse);
+            } else {
+                code.line(block, "                %s", make)
+                        .line(block, "                %s", assign)
+                        .line(block, "                %s", attach);
+            }
+            code.line(block, "            }");
+        } else if (noStub) {
+            code.line(block, "            %s", refuse);
         } else {
             code.line(block, "            %s", make)
                 .line(block, "            %s", assign)
                 .line(block, "            %s", attach);
         }
         code.line(block, "        }");
+        // @forceupdate: no id takes the relation away - on a full update only, since a PATCH skips what it
+        // does not send. As MapperSrcPublisher writes it.
+        if (f.hasDsl("forceupdate")) {
+            code.line(block, "        else if(!isSkipNull){")
+                    .line(block, "            %s", syntax.statement(syntax.setter(target, relField, "null")))
+                    .line(block, "        }");
+        }
+    }
+
+    /** A @ref with @forceupdate whose relation this mapper does not write: said, as it clears nothing. */
+    private static void doesNothing(EntitySpec e, FieldSpec f, String why) {
+        if (!f.hasDsl("forceupdate")) return;
+        io.elasticore.base.model.pub.rules.ModelCheck.warn(String.format(
+                "[%s] %s.%s @ref(%s) @forceupdate does nothing: %s",
+                e.domainClassName(), e.dtoClassName(), f.name(), f.dslValue("ref"), why));
     }
 
     /**
@@ -394,6 +439,10 @@ public class MapperBaseRules implements CodeRules {
             checkType = isList ? f.coreItemType() : f.typeName();
         }
 
+        // A nested DTO of an abstract entity cannot be made back into one.
+        if (!toDto && !ctx(e).compatible() && e.isKnownAbstractEntity(e.dtoTemplateEntity(checkType))) {
+            return Conversion.SKIP;
+        }
         String mapper = e.isKnownDto(checkType) ? "" : foreignMapperOf(checkType, e);
         if (e.isKnownDto(checkType) || mapper != null) {
             if (mapper == null) mapper = "";
@@ -460,6 +509,25 @@ public class MapperBaseRules implements CodeRules {
     }
 
     /** The primary key field of an entity, resolved globally as 2.x does. */
+    /** Whether a relation's type is an abstract entity, of this domain or, through the context, of another. */
+    private static boolean abstractEntityNamed(EntitySpec e, String entityName) {
+        if (entityName == null) return false;
+        if (e.isKnownAbstractEntity(entityName)) return true;
+        try {
+            io.elasticore.base.ECoreModelContext ctx = io.elasticore.base.model.core.BaseECoreModelContext.getContext();
+            io.elasticore.base.model.entity.Entity entity = ctx == null
+                    ? null
+                    : ctx.findModelComponent(entityName, io.elasticore.base.model.entity.Entity.class);
+            return entity != null
+                    && "entity"
+                            .equalsIgnoreCase(
+                                    String.valueOf(entity.getMetaInfo().getMetaAnnotationValue("abstract"))
+                                            .trim());
+        } catch (RuntimeException notFound) {
+            return false;
+        }
+    }
+
     private static String globalPkOf(String entityName) {
         if (entityName == null) return null;
         try {

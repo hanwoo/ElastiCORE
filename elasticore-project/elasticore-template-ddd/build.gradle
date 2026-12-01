@@ -28,6 +28,11 @@ plugins {
 elasticore {
 	architecture = 'hexagonal'
 	language = 'java'
+	// The tables Hibernate maps - Envers' audit tables among them - for each
+	// database (db/schema-{db}.sql), checked by SchemaValidateTest.
+	ddl {
+		databases = ['h2', 'postgresql', 'oracle', 'sqlserver']
+	}
 }
 
 // The plugin resolves io.elasticore:elasticore-base at its own version by
@@ -76,8 +81,14 @@ dependencies {
 
 	implementation project(':elasticore-project:elasticore-base')
 	implementation project(':elasticore-project:elasticore-springboot3')
+	// board: Post.content is an html field, cleaned with jsoup's Safelist before it is saved
+	implementation 'org.jsoup:jsoup:1.23.2'
+
+	// shop and billing: graphql.enable - the generated GraphQL controllers
+	implementation 'org.springframework.boot:spring-boot-starter-graphql'
 
 	testImplementation 'org.springframework.boot:spring-boot-starter-test'
+	testImplementation 'org.springframework.graphql:spring-graphql-test'
 	testImplementation 'org.assertj:assertj-core:3.25.3'
 	// shop: archTest - the generated ShopArchitectureTest
 	testImplementation 'com.tngtech.archunit:archunit-junit5:1.3.0'
@@ -125,7 +136,18 @@ test {
 task elcore3clean(type: Delete) {
 	group = 'elasticore'
 	description = 'Removes previously generated sources'
-	delete fileTree(generated), fileTree('src/test/java/io')
+	// The forum's contract support class is the sample's own (newSignInRow): merged, never removed.
+	// So is the board's PostService, which overrides the html field's cleaning (BoardHtmlTest), and the
+	// hand-written domain service, listeners and order rules (issue 370).
+	delete fileTree(generated) {
+		exclude '**/board/application/PostService.java', '**/shop/domain/service/PricingService.java',
+				'**/shop/domain/model/OrderRules.java', '**/shop/application/LoyaltyListener.java',
+				'**/billing/application/ReceiptingListener.java'
+	},
+		// ... and the class in domain.service the architecture test must refuse (DomainServiceArchitectureTest).
+		fileTree('src/test/java/io') {
+			exclude '**/forum/ForumContractSupport.java', '**/shop/domain/service/WebAwarePricing.java'
+		}
 }
 
 // The plugin registers elcore3 and gives it the classpath, the project path,

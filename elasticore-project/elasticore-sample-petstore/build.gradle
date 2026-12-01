@@ -25,6 +25,16 @@ elasticore {
 	springBoot = '4'
 	// The model as an Apache Ossie semantic model too: blueprint/semantic_model.yml
 	rules = ['ossie-export']
+	// The name of that model: without it, every domain's joined.
+	ossieName = 'petstore'
+	// The tables Hibernate maps, for each database (db/schema-{db}.sql) - checked
+	// by SchemaValidateTest with ddl-auto=validate.
+	ddl {
+		databases = ['h2', 'postgresql', 'oracle', 'sqlserver']
+		// The Oracle the CI job runs: a boolean is a BOOLEAN column there, as
+		// Hibernate maps it from 23 (StatusCode.terminal).
+		oracleVersion = 23
+	}
 }
 
 dependencies {
@@ -69,7 +79,16 @@ dependencies {
 
 	testImplementation 'org.springframework.boot:spring-boot-starter-test'
 	testImplementation 'org.springframework.boot:spring-boot-starter-webmvc-test'
+	// The annotation guide's Spring Security sign-in (src/test/java/io/elasticore/sample/guide/security):
+	// Spring Security itself, not the starter, so nothing secures the other tests' application -
+	// only the test that imports the guide's configuration has a filter chain.
+	testImplementation 'org.springframework.security:spring-security-config'
+	testImplementation 'org.springframework.security:spring-security-web'
 	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+	// The databases dbTest validates the generated schema on.
+	testRuntimeOnly 'org.postgresql:postgresql'
+	testRuntimeOnly 'com.oracle.database.jdbc:ojdbc11'
+	testRuntimeOnly 'com.microsoft.sqlserver:mssql-jdbc'
 }
 
 application {
@@ -83,8 +102,22 @@ tasks.named('elcore3') {
 	systemProperty 'elasticore.rules.force', 'true'
 }
 
+// Hibernate validates the generated schema of each database ELASTICORE_IT_* names (CI starts them).
+tasks.register('dbTest', Test) {
+	group = 'verification'
+	description = 'Validates the generated schema on the databases ELASTICORE_IT_* name'
+	testClassesDirs = sourceSets.test.output.classesDirs
+	classpath = sourceSets.test.runtimeClasspath
+	useJUnitPlatform {
+		includeTags 'database'
+	}
+	testLogging { events 'passed', 'skipped', 'failed' }
+}
+
 test {
-	useJUnitPlatform()
+	useJUnitPlatform {
+		excludeTags 'database'
+	}
 	testLogging { events 'failed' }
 	// The tests run as on a server whose machine language is Korean: an error
 	// that leaked the machine's language into an English answer shows here.
@@ -93,8 +126,9 @@ test {
 
 // The browser side: the client generated into src/main/ts and the pages in
 // web/ that use it, bundled into static/app.js. Not part of check - it needs
-// Node.js - but the CI job that has Node runs it, and the type check in it is
-// what proves the generated client matches the pages.
+// Node.js - but CI runs it after the build (ci.yml, "TypeScript - the
+// generated clients compile"), and the type check in it is what proves the
+// generated client matches the pages.
 def npm = System.getProperty('os.name').toLowerCase().contains('windows') ? 'npm.cmd' : 'npm'
 def webInstall = tasks.register('webInstall', Exec) {
 	group = 'build'

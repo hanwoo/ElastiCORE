@@ -110,12 +110,7 @@ public class YamlFileMainModelLoader implements MainModelLoader {
         io.elasticore.base.model.loader.ModelLoader<DataTransfer> dataTransferModelLoader = new DataTransferModelLoader();
         io.elasticore.base.model.loader.ModelLoader<Repository> repositoryModelLoader = new RepositoryModelLoader();
         io.elasticore.base.model.loader.ModelLoader<Port> portModelLoader = new PortModelLoader();
-        io.elasticore.base.model.loader.ModelLoader<io.elasticore.base.model.domainservice.DomainService>
-                domainServiceModelLoader = new DomainServiceModelLoader();
-
-
-
-
+        DomainLevelModelLoader domainLevelModelLoader = new DomainLevelModelLoader();
 
         for (FileSource fileSource : fileSources) {
 
@@ -130,7 +125,7 @@ public class YamlFileMainModelLoader implements MainModelLoader {
             dataTransferModelLoader.loadModel(context, fileSource);
             repositoryModelLoader.loadModel(context, fileSource);
             portModelLoader.loadModel(context, fileSource);
-            domainServiceModelLoader.loadModel(context, fileSource);
+            domainLevelModelLoader.loadModel(context, fileSource);
         }
 
         entityModelLoader.completeLoad();
@@ -159,8 +154,8 @@ public class YamlFileMainModelLoader implements MainModelLoader {
         repositoryModelLoader.completeLoad();
         RepositoryModels repositoryModels = RepositoryModels.create(context.getDomainId(), "repoGroup", null, context.getRepositoryItems());
 
-        //EnumModels enumModels = getEnumModels();
-        //EntityModels entityModels = getEntityModels();
+        // EnumModels enumModels = getEnumModels();
+        // EntityModels entityModels = getEntityModels();
 
         return ECoreModel.builder()
                 .entityModels(entityModels)
@@ -168,25 +163,13 @@ public class YamlFileMainModelLoader implements MainModelLoader {
                 .dataTransferModels(dataTransferModels)
                 .repositoryModels(repositoryModels)
                 .portModels(portModels)
-                .domainServiceModels(domainServiceModels(context))
+                .removedDeclarations(context.getRemovedDeclarations())
                 .metrics(context.getMetrics())
                 .configMap(context.getConfigMap())
                 .namespaceMap(context.getNsMap())
                 .namespaceModuleRedirectMap(context.getModuleRedirectMap())
                 .internalDomainName(context.getDomainId())
                 .build();
-    }
-
-    /** The domain services this context loaded, or null when it loaded none. */
-    private io.elasticore.base.model.domainservice.DomainServiceModels domainServiceModels(
-            io.elasticore.base.model.loader.ModelLoaderContext context) {
-        if (context.getDomainServiceItems() == null
-                || context.getDomainServiceItems().size() == 0) {
-            return null;
-        }
-        return io.elasticore.base.model.domainservice.DomainServiceModels.create(
-                context.getDomainId(), "domainServiceGroup", null,
-                context.getDomainServiceItems());
     }
 
     private File getOrDownload(String path, int index, String baseDir) throws IOException {
@@ -332,11 +315,59 @@ public class YamlFileMainModelLoader implements MainModelLoader {
             // and the compile errors that follow point anywhere but here.
             String why = String.valueOf(e.getMessage()).replaceAll("\\s+", " ").trim();
             if (why.length() > 240) why = why.substring(0, 240) + " ...";
+            String hint = labelHint(f, e);
+            if (hint != null) {
+                ConsoleLog.printWarn(" * " + hint);
+                why = why + " - " + hint;
+            }
             io.elasticore.base.model.pub.rules.ModelCheck.failSaid(
                     "LOAD ERROR " + f.getAbsolutePath() + " - not read, nothing it declares was generated: " + why);
             return FileSource.builder().filepath(f.getAbsolutePath()).error(e).build();
         }
 
+    }
+
+    /** A field line: its name, then ": " and the value. */
+    private static final java.util.regex.Pattern FIELD_LINE =
+            java.util.regex.Pattern.compile("^\\s*([A-Za-z_$][A-Za-z0-9_$]*)\\s*:\\s");
+
+    /**
+     * What to say when YAML could not parse a field's "--" label: a ": " in it starts
+     * a mapping, and the parser's message points into the middle of the label without
+     * naming it. Null when the error is not inside a label - the message is then left
+     * as it was.
+     */
+    static String labelHint(File f, Throwable e) {
+        org.yaml.snakeyaml.error.Mark mark = null;
+        // A cause chain is short; the bound only keeps a cycle from running forever.
+        Throwable t = e;
+        for (int depth = 0; t != null && mark == null && depth < 16; depth++, t = t.getCause()) {
+            if (t instanceof org.yaml.snakeyaml.error.MarkedYAMLException)
+                mark = ((org.yaml.snakeyaml.error.MarkedYAMLException) t).getProblemMark();
+        }
+        if (mark == null) return null;
+        List<String> lines;
+        try {
+            lines = java.nio.file.Files.readAllLines(f.toPath(), java.nio.charset.StandardCharsets.UTF_8);
+        } catch (IOException | RuntimeException notRead) {
+            return null;
+        }
+        return labelHint(lines, mark.getLine(), mark.getColumn());
+    }
+
+    /** The same, for the lines of the file and the error's line and column (both from 0, as SnakeYAML counts). */
+    static String labelHint(List<String> lines, int line, int column) {
+        if (line < 0 || line >= lines.size()) return null;
+        String text = lines.get(line);
+        java.util.regex.Matcher field = FIELD_LINE.matcher(text);
+        if (!field.find()) return null;
+        int dashes = text.indexOf(" -- ", field.end() - 1);
+        if (dashes < 0) return null;
+        int labelStart = dashes + " -- ".length();
+        // SnakeYAML counts the column in code points.
+        if (column < text.codePointCount(0, labelStart)) return null;
+        if (text.indexOf(':', labelStart) < 0) return null;
+        return "the label of " + field.group(1) + " contains ': ' - quote the whole value or reword it";
     }
 
     /** Whether the YAML file holds no document content at all - no token, only comments and blank lines. */
@@ -410,9 +441,16 @@ public class YamlFileMainModelLoader implements MainModelLoader {
                     || dtos.findByName(typeToCheck) != null;
 
             if (!resolved) {
-                ConsoleLog.storeLog("DSL_WARN",
-                        String.format("[%s] %s.%s: unresolved type '%s' - no matching Entity, DTO, or Enum found in domain '%s'",
-                                domainId, componentName, field.getName(), typeToCheck, domainId));
+                ConsoleLog.storeLog(
+                        "DSL_WARN",
+                        String.format(
+                                "[%s] %s.%s: unresolved type '%s' - no matching Entity, DTO, or Enum found in domain '%s'%s",
+                                domainId,
+                                componentName,
+                                field.getName(),
+                                typeToCheck,
+                                domainId,
+                                BaseFieldType.insteadOfSuffix(typeToCheck)));
             }
         }
 

@@ -200,7 +200,8 @@ public class DddInvariantRules implements CodeRules,
              .varLine("fieldList", "@jakarta.persistence.PreRemove")
              .varLine("fieldList", "fun markBeingRemoved() {");
             // The lifecycle's delete check shares the one @PreRemove a class may have.
-            if (DddStateRules.guardsDelete(e) && c.hasRule(DddStateRules.DELETE_RULE)) c.varLine("fieldList", "    checkDeletable()");
+            if (DddStateRules.entityGuardsDelete(e) && c.hasRule(DddStateRules.DELETE_RULE))
+                c.varLine("fieldList", "    checkDeletable()");
             c.varLine("fieldList", "    beingRemoved = true")
              .varLine("fieldList", "}")
              .varLine("fieldList", "")
@@ -223,7 +224,8 @@ public class DddInvariantRules implements CodeRules,
              .varLine("fieldList", "@jakarta.persistence.PreRemove")
              .varLine("fieldList", "void markBeingRemoved() {");
             // The lifecycle's delete check shares the one @PreRemove a class may have.
-            if (DddStateRules.guardsDelete(e) && c.hasRule(DddStateRules.DELETE_RULE)) c.varLine("fieldList", "    checkDeletable();");
+            if (DddStateRules.entityGuardsDelete(e) && c.hasRule(DddStateRules.DELETE_RULE))
+                c.varLine("fieldList", "    checkDeletable();");
             c.varLine("fieldList", "    this.beingRemoved = true;")
              .varLine("fieldList", "}")
              .varLine("fieldList", "")
@@ -363,11 +365,18 @@ public class DddInvariantRules implements CodeRules,
             c.varLine("bodyList", "    if (%s) {", invariant.violation);
             // Still an IllegalStateException, but one the API can recognize:
             // a broken promise is the request's fault (422), not the program's.
-            c.varLine("bodyList", kotlin
-                            ? "        throw io.elasticore.springboot3.validation.InvariantViolationException(\"%s\", \"%s\")"
-                            : "        throw new io.elasticore.springboot3.validation.InvariantViolationException(\"%s\", \"%s\");",
-                    literal(invariant.code, kotlin), literal(invariant.message, kotlin));
-            ErrorCatalog.record(invariant.code, invariant.message);
+            // Its values, {0} the field and {1} the entity, are said by their
+            // labels in the response's language.
+            c.varLine(
+                    "bodyList",
+                    kotlin
+                            ? "        throw io.elasticore.springboot3.validation.InvariantViolationException(\"%s\", \"%s\", %s, %s)"
+                            : "        throw new io.elasticore.springboot3.validation.InvariantViolationException(\"%s\", \"%s\", %s, %s);",
+                    literal(invariant.code, kotlin),
+                    literal(invariant.message, kotlin),
+                    label(invariant.field, kotlin),
+                    label(e.getName(), kotlin));
+            ErrorCatalog.record(invariant.code, invariant.sentence);
             c.varLine("bodyList", "    }");
         }
 
@@ -398,8 +407,8 @@ public class DddInvariantRules implements CodeRules,
         String var = e.varName();
         List<Invariant> invariants = invariantsOf(e, var, Syntax.TYPESCRIPT);
 
-        c.var("className", dto + " invariants")
-         .var("importList", c.syntax().importLine(dto) + "\n");
+        // The DTO is an interface, a type only: import type (verbatimModuleSyntax).
+        c.var("className", dto + " invariants").var("importList", c.syntax().typeImportLine(dto) + "\n");
 
         c.varLine("bodyList", "/**")
          .varLine("bodyList", " * What %s promises about itself, checked here as a courtesy.", dto)
@@ -438,15 +447,82 @@ public class DddInvariantRules implements CodeRules,
     /** One promise: the condition that breaks it, and what to say when it does. */
     private static final class Invariant {
         private final String violation;
+        /** What is said where no bundle has the code: the DSL's sentence, or one naming the field. */
         private final String message;
         /** The message code a translation is found by: invariant.<Entity>.<what>. */
         private final String code;
+        /** The label bundle's key of the field the promise is about ({0}): Order.total, or the entity's. */
+        private final String field;
+        /** The bundle's default sentence: the DSL's as written, or a pattern naming {0} the field, {1} the entity. */
+        private final String sentence;
+        /** The condition as @invariant declares it; null for a field's bound (@min, @max, @minsize, @maxsize). */
+        private String declared;
 
-        private Invariant(String violation, String message, String code) {
+        private Invariant(String violation, String message, String code, String field, String sentence) {
             this.violation = violation;
             this.message = message;
             this.code = code;
+            this.field = field;
+            this.sentence = sentence;
         }
+
+        Invariant coded(String other) {
+            Invariant copy = new Invariant(violation, message, other, field, sentence);
+            copy.declared = declared;
+            return copy;
+        }
+    }
+
+    /**
+     * The conditions the root's @invariant declares that the listener checks, in order, each with the code a
+     * refusal carries: {condition, code}. The bounds of its fields are left out - a request is refused for those
+     * by the DTO (400) before the root is written. For the contract tests (testCode: contract).
+     */
+    public static List<String[]> declaredPromises(EntitySpec e) {
+        List<String[]> out = new ArrayList<String[]>();
+        for (Invariant i : invariantsOf(e, e.varName(), Syntax.JAVA)) {
+            if (i.declared != null) out.add(new String[] {i.declared, i.code});
+        }
+        return out;
+    }
+
+    /** The runtime's Label of a key of the label bundle: Order, Order.total. */
+    static String label(String key, boolean kotlin) {
+        return "io.elasticore.springboot3.validation.Label.of(\"" + literal(key, kotlin) + "\")";
+    }
+
+    /**
+     * The label bundle's key of a field: Type.field, by the type that
+     * declares it - an inherited field is its parent's.
+     */
+    static String fieldKey(EntitySpec e, FieldSpec f) {
+        String type = f.isParentField() && e.parentName() != null ? e.parentName() : e.getName();
+        return type + "." + f.name();
+    }
+
+    /** A word of a condition that may name a field. */
+    private static final java.util.regex.Pattern WORD = java.util.regex.Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
+
+    /** The key of the first field a condition reads (items.size > 0: items); the entity's when it reads none. */
+    private static String fieldKeyOf(EntitySpec e, String condition) {
+        String code = condition.replaceAll("'[^']*'|\"[^\"]*\"", " ");
+        java.util.regex.Matcher m = WORD.matcher(code);
+        while (m.find()) {
+            for (FieldSpec f : e.fields()) {
+                if (f.name().equals(m.group())) return fieldKey(e, f);
+            }
+        }
+        return e.getName();
+    }
+
+    /**
+     * Text as a MessageFormat pattern says it literally: an apostrophe
+     * doubled; text with a brace quoted whole (quoting each brace apart would
+     * join two neighbours into an apostrophe: '}''{').
+     */
+    static String literalPattern(String text) {
+        String doubled = text.replace("'", "''");
+        return text.indexOf('{') < 0 && text.indexOf('}') < 0 ? doubled : "'" + doubled + "'";
     }
 
     /**
@@ -459,14 +535,10 @@ public class DddInvariantRules implements CodeRules,
      * silent either - the run says so in the generated source, where the
      * developer who wrote the annotation will see it.
      */
-    private List<Invariant> invariantsOf(EntitySpec e) {
-        return invariantsOf(e, e.varName(), Syntax.JAVA);
-    }
-
-    private List<Invariant> invariantsOf(EntitySpec e, String var, Syntax syntax) {
-        if (!e.aggregateRoot()) return Collections.emptyList();
-
+    private static List<Invariant> invariantsOf(EntitySpec e, String var, Syntax syntax) {
         List<Invariant> out = new ArrayList<Invariant>();
+        if (!e.aggregateRoot()) return out;
+
         // The field bounds first: they read one value each, and a violated one
         // is the plainer thing to report.
         for (FieldSpec f : e.fields()) {
@@ -490,7 +562,7 @@ public class DddInvariantRules implements CodeRules,
             Invariant inv = out.get(i);
             String code = inv.code;
             for (int n = 2; !codes.add(code); n++) code = inv.code + "-" + n;
-            if (!code.equals(inv.code)) out.set(i, new Invariant(inv.violation, inv.message, code));
+            if (!code.equals(inv.code)) out.set(i, inv.coded(code));
         }
         return out;
     }
@@ -502,12 +574,10 @@ public class DddInvariantRules implements CodeRules,
      * none - so it is checked the way an @invariant is, as a promise; a
      * maximum is not, since nothing is fewer than any number.
      */
-    private void addSizeBounds(List<Invariant> out, EntitySpec e, FieldSpec f, String var, Syntax syntax) {
+    private static void addSizeBounds(List<Invariant> out, EntitySpec e, FieldSpec f, String var, Syntax syntax) {
         String min = f.dslValueAny("minsize");
         if (min != null) {
             String[] bound = io.elasticore.base.model.pub.rules.base.DtoBaseRules.Bound.split(min);
-            String message = bound[1] != null ? bound[1]
-                    : String.format("%s must hold at least %s", f.name(), bound[0]);
             int least;
             try {
                 least = Integer.parseInt(bound[0].trim());
@@ -516,22 +586,47 @@ public class DddInvariantRules implements CodeRules,
             }
             // The condition grammar compares with > and <: at least n is more than n - 1.
             Invariant i = parse(e, String.format("%s.size > %d, 'x'", f.name(), least - 1), var, syntax);
-            if (i != null) out.add(new Invariant(i.violation, message.replace("\"", "'"),
-                    codeOf(e, f.name() + ".minsize")));
+            if (i != null) out.add(bounded(e, f, i.violation, bound, "must hold at least", "minsize"));
         }
         String max = f.dslValueAny("maxsize");
         if (max != null) {
             String[] bound = io.elasticore.base.model.pub.rules.base.DtoBaseRules.Bound.split(max);
             String violation = DddCondition.expression(e, f.name() + ".size > " + bound[0], var, false, syntax);
             if (violation == null) return;
-            String message = bound[1] != null ? bound[1]
-                    : String.format("%s must hold at most %s", f.name(), bound[0]);
-            out.add(new Invariant(violation, message.replace("\"", "'"), codeOf(e, f.name() + ".maxsize")));
+            out.add(bounded(e, f, violation, bound, "must hold at most", "maxsize"));
         }
     }
 
-    private void addBound(List<Invariant> out, EntitySpec e, FieldSpec f, String declared,
-                          String violatingOperator, String words, String kind, String var, Syntax syntax) {
+    /**
+     * A bound of one field: the DSL's sentence as written, else "<field>
+     * <words> <bound>" - in the bundle with {0} for the field, which the
+     * response says by its label.
+     */
+    private static Invariant bounded(
+            EntitySpec e, FieldSpec f, String violation, String[] bound, String words, String kind) {
+        String code = codeOf(e, f.name() + "." + kind);
+        if (bound[1] != null) {
+            String said = bound[1].replace("\"", "'");
+            return new Invariant(violation, said, code, fieldKey(e, f), said);
+        }
+        return new Invariant(
+                violation,
+                String.format("%s %s %s", f.name(), words, bound[0]),
+                code,
+                fieldKey(e, f),
+                "{0} " + literalPattern(words + " " + bound[0]));
+    }
+
+    private static void addBound(
+            List<Invariant> out,
+            EntitySpec e,
+            FieldSpec f,
+            String declared,
+            String violatingOperator,
+            String words,
+            String kind,
+            String var,
+            Syntax syntax) {
         if (declared == null) return;
         String[] bound = io.elasticore.base.model.pub.rules.base.DtoBaseRules.Bound.split(declared);
         // Null is not a breach here: whether the value is required is said by
@@ -539,9 +634,7 @@ public class DddInvariantRules implements CodeRules,
         String violation = DddCondition.expression(e, f.name() + " " + violatingOperator + " " + bound[0],
                 var, false, syntax);
         if (violation == null) return;
-        String message = bound[1] != null ? bound[1]
-                : String.format("%s must be %s %s", f.name(), words, bound[0]);
-        out.add(new Invariant(violation, message.replace("\"", "'"), codeOf(e, f.name() + "." + kind)));
+        out.add(bounded(e, f, violation, bound, "must be " + words, kind));
     }
 
     /**
@@ -551,7 +644,7 @@ public class DddInvariantRules implements CodeRules,
      * The message is separated by the last comma rather than the first, so a
      * condition may contain one and a message certainly may.
      */
-    private Invariant parse(EntitySpec e, String declared, String var, Syntax syntax) {
+    private static Invariant parse(EntitySpec e, String declared, String var, Syntax syntax) {
         if (declared == null) return null;
 
         String text = declared.trim();
@@ -572,11 +665,23 @@ public class DddInvariantRules implements CodeRules,
         String violation = violationOf(e, condition, var, syntax);
         if (violation == null) return null;
 
-        return new Invariant(violation,
-                message == null || message.isEmpty()
-                        ? String.format("%s violates %s", e.getName(), condition.replace("\"", "'"))
-                        : message.replace("\"", "'"),
-                codeOf(e, ErrorCatalog.slug(condition)));
+        String code = codeOf(e, ErrorCatalog.slug(condition));
+        String field = fieldKeyOf(e, condition);
+        Invariant read;
+        if (message == null || message.isEmpty()) {
+            String written = condition.replace("\"", "'");
+            read = new Invariant(
+                    violation,
+                    String.format("%s violates %s", e.getName(), written),
+                    code,
+                    field,
+                    "{1} violates " + literalPattern(written));
+        } else {
+            String said = message.replace("\"", "'");
+            read = new Invariant(violation, said, code, field, said);
+        }
+        read.declared = condition;
+        return read;
     }
 
     /**
@@ -594,11 +699,11 @@ public class DddInvariantRules implements CodeRules,
     }
 
     /** The condition turned round: true exactly when the promise is broken. */
-    private String violationOf(EntitySpec e, String condition, String var, Syntax syntax) {
+    private static String violationOf(EntitySpec e, String condition, String var, Syntax syntax) {
         return DddCondition.expression(e, condition, var, true, syntax);
     }
 
-    private int firstQuote(String text) {
+    private static int firstQuote(String text) {
         int single = text.indexOf('\'');
         int doubleQuote = text.indexOf('"');
         if (single < 0) return doubleQuote;
@@ -606,7 +711,7 @@ public class DddInvariantRules implements CodeRules,
         return Math.min(single, doubleQuote);
     }
 
-    private String unquote(String text) {
+    private static String unquote(String text) {
         if (text.length() < 2) return text;
 
         char first = text.charAt(0);

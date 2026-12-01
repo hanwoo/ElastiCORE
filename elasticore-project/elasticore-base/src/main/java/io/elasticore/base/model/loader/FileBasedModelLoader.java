@@ -133,39 +133,22 @@ public class FileBasedModelLoader implements ModelLoader, ConstantParam {
         EnumModels enumModels = EnumModels.create(context.getDomainId(), "enumGroup", null, context.getEnumModelItems());
         RepositoryModels repositoryModels = RepositoryModels.create(context.getDomainId(), "repoGroup", null, context.getRepositoryItems());
 
-        //EnumModels enumModels = getEnumModels();
-        //EntityModels entityModels = getEntityModels();
+        // EnumModels enumModels = getEnumModels();
+        // EntityModels entityModels = getEntityModels();
 
         return ECoreModel.builder()
                 .entityModels(entityModels)
                 .enumModels(enumModels)
                 .repositoryModels(repositoryModels)
-                .domainServiceModels(domainServiceModels(context))
+                // Every builder site passes it, not only the one whose loader reads the
+                // sections: a field filled for some modes and not others reads as a defect.
+                .removedDeclarations(context.getRemovedDeclarations())
                 .metrics(context.getMetrics())
                 .configMap(context.getConfigMap())
                 .namespaceMap(context.getNsMap())
                 .namespaceModuleRedirectMap(context.getModuleRedirectMap())
                 .internalDomainName(domainNmList.get(0))
                 .build();
-    }
-
-    /**
-     * The domain services this context loaded, or null when it loaded none.
-     *
-     * Every builder site calls this rather than only the one whose loader
-     * reads the section: a field populated for some modes and not others is
-     * the failure this project has already had once, and it reads as the
-     * feature being broken rather than as the field being absent.
-     */
-    private io.elasticore.base.model.domainservice.DomainServiceModels domainServiceModels(
-            io.elasticore.base.model.loader.ModelLoaderContext context) {
-        if (context.getDomainServiceItems() == null
-                || context.getDomainServiceItems().size() == 0) {
-            return null;
-        }
-        return io.elasticore.base.model.domainservice.DomainServiceModels.create(
-                context.getDomainId(), "domainServiceGroup", null,
-                context.getDomainServiceItems());
     }
 
 
@@ -193,6 +176,7 @@ public class FileBasedModelLoader implements ModelLoader, ConstantParam {
             return null;
         }
 
+        envMap = withRootEnv(envMap, domainName);
 
         Map<String, Object> configMap = (Map) envMap.get("config");
         Map<String, String> nsMap = (Map) envMap.get("namespace");
@@ -231,6 +215,25 @@ public class FileBasedModelLoader implements ModelLoader, ConstantParam {
 
         return context;
     }
+    /**
+     * The domain's section with blueprint/env.yml under it, when the blueprint
+     * folder has one (RootEnv); the section as written otherwise. Every reader
+     * of a domain's settings comes through here, so all take the root the same way.
+     */
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    private Map withRootEnv(Map envMap, String folderName) {
+        File rootFile = RootEnv.fileFor(new File(templateFileDirPath));
+        if (rootFile == null) return envMap;
+        Object config = envMap.get("config");
+        Object named = config instanceof Map ? ((Map) config).get("domainName") : null;
+        String domainName = named == null ? folderName : String.valueOf(named);
+        RootEnv.Merged merged = RootEnv.apply(RootEnv.read(rootFile).settings(), envMap, domainName);
+        for (String warning : merged.warnings()) {
+            ConsoleLog.printWarn("[" + domainName + "] " + warning);
+        }
+        return merged.env();
+    }
+
     /**
      * "namespace: { base: com.acme.erp }" - the hexagonal package layout under
      * one base package, so a project does not list thirteen keys to say the

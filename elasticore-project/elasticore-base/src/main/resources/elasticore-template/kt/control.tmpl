@@ -4,6 +4,7 @@ package ${packageName}
 import ${dtoPackageName}.${dtoClassName}
 import ${dtoPackageName}.${keyDtoClassName}
 import ${dtoPackageName}.${searchDTOClassName}
+${searchResultImport}
 import ${servicePackageName}.${serviceClassName}
 
 import ${j2eePkgName}.validation.Valid
@@ -80,6 +81,6 @@ ${updateMethodJsonView}    @PutMapping
     @Operation(summary = "Retrieve metadata information for ${dtoClassName}")
     @GetMapping("/schema/info")
     fun getMetaInfo(): ResponseEntity<Map<String, Any>> {
-        return ResponseEntity.ok(DTOUtils.getMetaInfo(${dtoClassName}::class.java))
+        return ${schemaInfoAnswer}
     }
 }

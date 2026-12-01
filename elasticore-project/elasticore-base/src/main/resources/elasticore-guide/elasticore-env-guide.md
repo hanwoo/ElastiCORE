@@ -1,20 +1,21 @@
-# ElastiCORE 환경 설정 가이드 (env.yml)
+# ElastiCORE Environment Setup Guide (env.yml)
 
-`env.yml`은 ElastiCORE 도메인별 환경 설정 파일로, 코드 생성 모드, 프레임워크, 네임스페이스, 어노테이션 등을 정의한다.
-각 도메인 디렉토리(`src/main/resources/blueprint/{domain}/`)에 위치하며, DSL 기반 모델링 전에 환경 정보를 기술한다.
+`env.yml` is the per-domain environment file of ElastiCORE. It defines the code generation mode, the framework, namespaces, annotations and more.
+It lives in each domain directory (`src/main/resources/blueprint/{domain}/`). You describe the environment in it before you model with the DSL. What every domain shares can be written once in `blueprint/env.yml` (section 1-1, 3.1).
+A section marked **Works in:** works only there; **Not in:** says what happens elsewhere - the build stops, a warning, or nothing is generated.
 
 ---
 
-## 1. 기본 구조
+## 1. Basic structure
 
 ```yaml
 elasticore:
   enable: true
   config:
-    domainName: myDomain        # 도메인명 (생성될 패키지와 파일명에 사용)
-    framework: springboot3      # 프레임워크 (springboot3)
-    mode: jpa                   # 생성 모드: jpa, mongo, uml, dsl (쉼표로 복수 지정 가능)
-    j2ee: 17                    # Jakarta EE 버전 (17 이상)
+    domainName: myDomain        # domain name (used for the generated package and file names)
+    framework: springboot3      # framework (springboot3)
+    mode: jpa                   # generation mode: jpa, mybatis, mongo, uml, dsl (several allowed, comma separated)
+    j2ee: 17                    # Jakarta EE version (17 or higher)
   namespace:
     entity: com.example.domain.entity
     dto: com.example.domain.dto
@@ -23,112 +24,479 @@ elasticore:
     control: com.example.domain.controller
 ```
 
-**필수 설정 항목:**
-- `domainName`: 도메인 식별자. 생성 코드의 패키지명과 API 경로에 사용
-- `framework`: 대상 프레임워크 (`springboot3`)
-- `mode`: 코드 생성 모드
-- `j2ee`: Jakarta EE 버전 (`17` 이상, javax는 deprecated)
+**Required settings:**
+- `domainName`: the domain identifier. It is used for the package name of the generated code and for the API path
+- `framework`: the target framework (`springboot3`)
+- `mode`: the code generation mode
+- `j2ee`: the Jakarta EE version (`17` or higher; javax is deprecated)
 
 ---
 
-## 2. 생성 모드 상세
+## 1-1. Settings every domain shares: `blueprint/env.yml` (3.1)
 
-### 2.1 JPA 모드 (기본)
+An `env.yml` directly in `blueprint/` holds what the domains share, and each domain's `env.yml` writes only what differs.
+Only a project that has this file is affected: without it, every domain is read as before.
+
+```
+src/main/resources/blueprint/
+  env.yml              <- every domain inherits it
+  shop/env.yml         <- domainName and what differs
+  catalog/env.yml
+```
+
+```yaml
+# blueprint/env.yml
+elasticore:
+  config:
+    framework: springboot
+    mode: jpa
+    j2ee: jakarta
+    apiPath: "/api/v1"
+    annotations:
+      genid: "genid(io.elasticore.springboot3.util.IdUtils.newId)"
+  namespace:                       # patterns: on their own they generate nothing
+    base: com.acme
+    entity:      "{base}.domain.{domain}.entity"
+    dto:         "{base}.domain.{domain}.dto"
+    enumeration: "{base}.domain.{domain}.enums"
+    repository:  "{base}.domain.{domain}.repository"
+    service:     "{base}.domain.{domain}.service"
+    control:     "{base}.domain.{domain}.control"
+    port:        "{base}.domain.{domain}.port"
+```
+
+```yaml
+# blueprint/catalog/env.yml: a domain of DTOs, enumerations and ports only
+elasticore:
+  enable: true
+  config:
+    domainName: catalog
+    table:
+      prefix: cat_
+  namespace:
+    dto:
+    enumeration:
+    port:
+```
+
+**Namespaces: the domain decides what is generated, the root decides the packages.**
+
+| In the domain's `env.yml` | Result |
+|---|---|
+| no key (`port` not written) | not generated, as without the root file |
+| the key with no value (`port:`) | generated, in the root's pattern: `{base}` is the root's `namespace.base`, `{domain}` the domain's `domainName` (its folder name when it has none) |
+| the key with a value (`port: com.x.port`) | that value |
+| the key with no value and no pattern for it in the root | a warning (`namespace.port has no value, and blueprint/env.yml has no pattern for it ...`); not generated |
+| no `namespace:` section | nothing generated |
+
+- A root value without `{domain}` is allowed: a package every domain shares. A pattern may start with a `module://` prefix (section 8.2).
+- `namespace: base: ...` written in a domain keeps its meaning (section 8.0): its thirteen keys under that base. Written with no value (`base:`), it takes the root's `base`.
+- **A domain whose package differs from the pattern** (`...enumeration` where the pattern says `...enums`) moves its classes to the pattern's package once it writes the key with no value; the compiler finds the hand-written imports. To keep the package, keep the value written in that domain's file.
+
+**Every other key**
+- A map merges key by key, and the domain wins: `config:`, `annotations:`, `interface:`, `table:`, ... A domain adds an annotation entry, or replaces one by its name.
+- A list (`publisher.rules`, `publisher.suppress`, `context.uses`, ...) is replaced as a whole by the domain's list, never appended to: a domain that writes its own list states all of it.
+- A key a domain writes with no value takes the root's. There is no syntax for removing an inherited key: a domain writes its own value instead. An inherited `annotations:` entry generates nothing unless the model uses it.
+- `domainName` and `enable` are one per domain. In the root file they get a warning and are ignored; the build goes on.
+
+**Order** - the root file is a lower layer of `env.yml`:
+
+```
+1. the domain's env.yml
+2. blueprint/env.yml
+3. the build (elasticore { }, -Delasticore.*)
+4. the defaults
+```
+
+A key whose build setting wins over a domain's `env.yml` (`springBoot`, section 3-1) wins over the root file too.
+
+**Seeing the result.** The build says when it reads the file, and how much it gives - for the two files above and a `shop` domain:
+
+```text
+[ElastiCORE] blueprint/env.yml: 13 settings inherited by 2 domains
+```
+
+`./gradlew elcore3 -PlistRules` lists each domain's settings as they are read, `*` marking those from the root file (`catalog` above, a layered Java build):
+
+```text
+[rules] catalog: jpa-springboot-v3
+  settings (* from blueprint/env.yml):
+    * config.framework = springboot
+    * config.mode = jpa
+    * config.j2ee = jakarta
+    * config.apiPath = /api/v1
+    * config.annotations.genid = genid(io.elasticore.springboot3.util.IdUtils.newId)
+      config.domainName = catalog
+      config.table.prefix = cat_
+    * namespace.dto = com.acme.domain.catalog.dto
+    * namespace.enumeration = com.acme.domain.catalog.enums
+    * namespace.port = com.acme.domain.catalog.port
+```
+
+Every reader takes the file the same way: `elcore3` (the rule engine), `elcore` and `output = 'v2'` (the 2.x generator), the `@ElastiCore`
+annotation processor, the build's GraphQL wiring (`graphql:` in the root file turns it on), and the TypeScript client's check (a changed root
+file makes a generated client older). A multi-module build (`-Delasticore.modules`) reads one root file per module, in that module's `blueprint/`.
+
+**Before 3.1** a `blueprint/env.yml` was not read. A project that has one left over sees it applied from 3.1: the line above shows it on the first build.
+
+---
+
+## 2. Generation modes in detail
+
+### 2.1 JPA mode (default)
 
 ```yaml
 config:
   mode: jpa
 ```
 
-**생성 항목:** Entity, DTO, SearchDTO, Repository, Service, Controller, Mapper
+**Generated:** Entity, DTO, SearchDTO, Repository, Service, Controller, Mapper
 
-**table 설정:**
+**table setting:**
 ```yaml
 config:
   table:
-    prefix: "tbl_"        # 테이블명 접두사 (@Table(name="tbl_xxx"))
-    autoJoin: true         # 자동 JOIN FETCH (기본값: false)
-  tableSchema: "schema_a"   # DB 스키마 지정 (@Table(schema="schema_a")) - Since: 2.1.260409
+    prefix: "tbl_"        # table name prefix (@Table(name="tbl_xxx"))
+    autoJoin: true         # automatic JOIN FETCH (default: false)
+  tableSchema: "schema_a"   # DB schema (@Table(schema="schema_a")) - Since: 2.1.260409
 ```
 
-- `prefix`: 엔티티의 `@Table` 어노테이션에 적용되는 테이블명 접두사
-- `tableSchema`: 도메인 내 모든 엔티티에 `@Table(schema="...")` 적용. 엔티티별 `@schema` 어노테이션이 우선
+- `prefix`: the table name prefix applied to the `@Table` annotation of the entity
+- `tableSchema`: applies `@Table(schema="...")` to every entity in the domain. The `@schema` annotation on an entity takes precedence
 - `autoJoin`:
-  - `true`: 모든 엔티티 참조 필드에 대해 `findById` 시 JOIN FETCH 자동 적용 (N+1 방지)
-  - `false` (기본값): `@fetchjoin` 어노테이션이 명시된 필드에만 JOIN FETCH 적용
+  - `true`: applies JOIN FETCH to every entity reference field in a paged search (`findBySearch`) (prevents N+1)
+  - `false` (default): applies JOIN FETCH only to fields with an explicit `@fetchjoin` annotation
 
-**`@fetchjoin` vs `autoJoin` 관계:**
-- `@fetchjoin`은 필드 단위로 개별 지정하는 방식
-- `autoJoin: true`는 도메인 전체에 일괄 적용하는 방식
-- 두 방식은 동시에 사용 가능하며, `autoJoin: true`일 때 `@fetchjoin` 없는 필드도 모두 JOIN FETCH 대상이 됨
+**`@fetchjoin` vs `autoJoin`:**
+- `@fetchjoin` is set on individual fields
+- `autoJoin: true` applies to the whole domain at once
+- You can use both together. With `autoJoin: true`, fields without `@fetchjoin` are JOIN FETCH targets too
 
-**JPA 추가 설정:**
+**Additional JPA settings:**
 ```yaml
 config:
   jpa:
-    useQueryMethod: true   # Repository에 커스텀 쿼리 메서드 생성
+    useQueryMethod: true   # generate custom query methods in the Repository
 ```
 
 ### 2.2 Multi-Mode
 
 ```yaml
 config:
-  mode: jpa,uml    # JPA 코드 + Mermaid UML 다이어그램 동시 생성
+  mode: jpa,uml    # generate JPA code and a Mermaid UML diagram together
 ```
 
-쉼표로 구분하여 여러 모드를 동시 실행한다. 각 모드의 산출물이 모두 생성된다.
+Separate modes with commas to run several at once. The output of every mode is generated.
 
-### 2.3 MongoDB 모드
+> **The 3.0 rule engine (`elcore3` - the plugin default) writes `jpa`, `mybatis` and `mongo` code** (`mongo`: layered
+> Java only - section 2.4). For a domain with none of them (`mode: uml` alone and so on), `elcore3` refuses and writes no
+> source; such a project uses the 2.x generator with `elasticore { output = 'v2' }` (the build calls `elcore`). `uml` and
+> `dsl` listed with them are not written by `elcore3`; it only prints a warning - build that output with `./gradlew elcore`.
+> If you list several storages (`jpa,mongo`), it writes the first of jpa, mybatis, mongo (one domain has one storage).
+
+### 2.3 MyBatis mode (3.0)
+> **Works in:** v3, Java (layered, ddd, hexagonal) · **Not in:** Kotlin, 2.x-compatible output (output = 'v2') (stops the build)
+
+A domain that stores with MyBatis instead of JPA. **The model (DSL) stays the same; you change only the one word `mode`.** Since: 3.0.261030-rc5
+
+```yaml
+config:
+  mode: mybatis
+```
+
+**What is generated** - DTOs, search DTOs, controllers, access checks and the mapper (`<Domain>Mapper`) are the same as in JPA. Only the storage side differs.
+
+| File | Content |
+|---|---|
+| `<Entity>.java` | The entity - a plain class without JPA annotations. A to-one relation is the target class itself (`Customer customer`) |
+| `<Entity>Repository.java` | The MyBatis mapper interface (`@Mapper`). The service calls it as `helper.getOrder()` |
+| `<Entity>Repository.xml` | Its SQL - under `src/main/resources` at the same package path (where MyBatis finds it by itself) |
+| `<Entity>CoreService.java` | A service with the **same method names and signatures** as the JPA version. The controller and the extension service are the same as the JPA version |
+| `db/<domain>-schema.sql` | Tables, foreign keys and `@Index` - for H2. If the project DDL (section 9-1) is on, `db/schema-{db}.sql` from it replaces this file |
+
+**Schema per DB** - the schema and migrations for PostgreSQL, Oracle and SQL Server are written by the project DDL (section 9-1, `elasticore { ddl {} }`).
+The types are the same as the ones Hibernate picks for that DB. So the tables can be read together with tables made by JPA.
+The generated SQL does not quote names, so a table or column name that is a reserved word in any DB (`level`, `date`, `user`, `order` ...)
+produces a warning at generation - give another name with `@table` or `@column`.
+
+| Model | H2 | PostgreSQL | Oracle (12c+) | SQL Server (2016+) |
+|---|---|---|---|---|
+| generated key (`@sequence`) | `GENERATED BY DEFAULT AS IDENTITY` | same | `GENERATED BY DEFAULT ON NULL AS IDENTITY` | `IDENTITY(1,1)` |
+| `string(n)` | `VARCHAR(n)` | `VARCHAR(n)` | `VARCHAR2(n CHAR)` (`CLOB` above 4000) | `NVARCHAR(n)` (`NVARCHAR(MAX)` above 4000) |
+| `text`, `clob` / `blob` | `CLOB` / `BLOB` | `TEXT` / `BYTEA` | `CLOB` / `BLOB` | `NVARCHAR(MAX)` / `VARBINARY(MAX)`; a JPA `clob` is `VARCHAR(MAX)`, as Hibernate maps it - use a UTF-8 collation (2019+) for any language |
+| `long` / `int` | `BIGINT` / `INTEGER` | same | `NUMBER(19)` / `NUMBER(10)` | `BIGINT` / `INT` |
+| `boolean` | `BOOLEAN` | `BOOLEAN` | `NUMBER(1)` | `BIT` |
+| `decimal(p.s)`, `money(p.s)` | `DECIMAL(p,s)` | `NUMERIC(p,s)` | `NUMBER(p,s)` | `DECIMAL(p,s)` |
+| `double` / `float` | `DOUBLE PRECISION` / `REAL` | same | `BINARY_DOUBLE` / `BINARY_FLOAT` | `FLOAT(53)` / `REAL` |
+| `datetime`, `timestamp` / `time` | `TIMESTAMP` / `TIME` | `TIMESTAMP(6)` / `TIME` | `TIMESTAMP(6)` / `DATE` | `DATETIME2(6)` / `TIME` |
+| enum (`@db(code)`) | `VARCHAR(code length)` | same | `VARCHAR2(code length CHAR)` | `VARCHAR(code length)` |
+
+A SQL Server `UNIQUE` accepts only one NULL, so a `@unique` column that may be empty uses a unique index with `WHERE ... IS NOT NULL`
+(other DBs keep plain `UNIQUE`).
+
+**What the XML does**
+
+- **One row + to-one relations**: every relation that has a key (`@ManyToOne` and so on) is read in one statement with a LEFT JOIN (one level). There is no
+  lazy loading, so N+1 does not occur - a paged search is two statements, a count and the body. A joined row's relations come as keys only.
+- **Search**: one `<if>` line per condition (`@search`) of the search DTO. It applies only when there is a value, and an empty string is not a condition (same as JPA).
+  It uses `eq`, `like` (case-insensitive, partial match), `between` (From/To), `>`, `>=`, `<`, `<=`, `!=`, `isnull`, `_%` (prefix match) and `%_` (suffix match).
+  `in` on a single-valued field is an equality comparison, as in JPA.
+- **Sort**: only entity properties work (`amount`, `customer.name`). Any other value gives 400 - the characters of the request never enter the SQL.
+  Without a sort, the order is the key order.
+- **Paging**: H2, MySQL, MariaDB and PostgreSQL use `LIMIT/OFFSET`; Oracle (12c+), Tibero, SQL Server and DB2 use `OFFSET ... FETCH`.
+  The runtime library tells MyBatis the DB type (`DatabaseIdProvider`) - there is nothing to set.
+  (The `OFFSET ... FETCH` side was checked in H2's Oracle mode - the tests of `elasticore-template-mybatis`.)
+  This DB type also applies to mappers the app writes itself: a statement with a `databaseId` is used on that DB. If you do not want that, set
+  `elasticore.mybatis.database-id=false` - the generated mappers then page with `LIMIT/OFFSET`.
+- **Write**: insert (the DB-generated key is returned), update of all columns (except `@updatable(false)` columns - they keep the first value), and
+  delete by key. With `@jpa:Version`, the same UPDATE compares the version and adds 1 - a stale version gives 409.
+- **enum**: stored with the same value as JPA (the code `N` with `@db(code)`, otherwise the name). Both ways can read the same table.
+- **Money, Quantity**: `money(10.2)` is an amount (DECIMAL) and `quantity` is a count (INTEGER), one column each - the same values as the JPA converter.
+  The XML uses `MoneyTypeHandler` and `QuantityTypeHandler` of the runtime library by name.
+- **Value object (`@embeddable` + `@Embedded`)**: its fields are columns of the row (each with its own column name as in JPA; with `@embedded(work)` the name is prefixed,
+  as in `work_street`). It is read from the row and from joined rows, and when all columns are empty the value is null. Sort and search
+  are written like `homeAddress.city`. If the value is optional (no `!`), all its columns allow NULL.
+  **The DTO carries the value object as it is** (`CustomerDTO.homeAddress`) - so that an address can be sent and received. (The JPA layered DTO does not
+  carry it.)
+- **Collection relation** (`lines: List<OrderLine> @OneToMany(mappedBy="order")`): it is read through the relation field of the target (`order`).
+  - **Read**: for one row or one page, each collection is read with **one statement**, `IN (...)` over the keys of those rows, and distributed (500 keys at a time -
+    the IN limit of Oracle). One page of orders plus their lines is three statements. The order is the key order of the target.
+  - **Members of an aggregate** (an entity that is not `@root`, such as `OrderLine` with no service or API) are written together with the root: the root DTO
+    carries the lines as `@dtype(List<OrderLineDTO>)` (`@Valid` - the `@min(1)` of a line is checked too), they are inserted together on save, an update request that
+    holds lines deletes the old lines and writes the new ones, and deleting the root deletes the lines first (the cascade and orphanRemoval of JPA). A member gets
+    only a mapper (`OrderLineRepository`), no service. An update that changes lines writes them anew, so a DB-generated line key is a new value each time
+    (if another table points to the line key, that update gives 409). `lines: []` deletes all the lines (when validation allows).
+    A collection inside a member (a sub-list of a line) is refused - a root works down to one level.
+  - A collection of another root (`Category.products`) is read only - those rows are written by their own service. Even inside an aggregate,
+    an entity that has its own service (`@expose`, `@service`) is written only through that service.
+  - A large value (`text`, `clob`, `blob`, a string over 4000 characters) is not in the sort list, and a search on it allows only `like`, prefix and suffix match
+    (Oracle cannot compare or sort a CLOB).
+  - A collection without `mappedBy` (the join table of JPA), `@ManyToMany` and a value collection are refused.
+- **Relation by id** (`@joinBy`): as in `customerId: long` and `customer: Customer @ManyToOne @joinBy(customerId)`,
+  the row holds the id as a value and the relation only joins through that column. What you write is the id. This is the shape when you use `@owner(customerId)` in layered
+  (hexagonal creates the two by itself).
+
+- **The other side of a 1:1 relation** (`customer: Customer @OneToOne(mappedBy="vipProfile")`): the key is only on the other row (`Customer.vipProfile`),
+  and this side joins through that column and only reads (one column, as in JPA).
+- **`@abstract` parent (`@extend(AuditEntity)`)**: the parent's fields are columns of the row (the `@MappedSuperclass` of JPA). A parent that
+  collects audit fields has this shape. A parent that is not `@abstract` (table inheritance) is refused. Since: 3.0.261030-rc6
+
+**The service does what JPA did for you**: making the `@genid` key, stamping the time for `@jpa:CreatedDate` and `@jpa:LastModifiedDate`,
+and putting the writer into `@jpa:CreatedBy` and `@jpa:LastModifiedBy` - the person the app's `AuditorAware` bean returns (the bean JPA auditing asks.
+Null if there is none). Since: 3.0.261030-rc6
+
+**Queries in repository.yml** - the mapper interface gets the names and signatures exactly as the DSL writes them, and the XML gets their statements.
+Since: 3.0.261030-rc6
+- **Queries read by name** (no `query`): the name is read like Spring Data - `find`, `count`, `exists`, `delete` + `By`, `First/TopN`,
+  `Distinct`, `And`, `Or`, `Is`, `Not`, `LessThan(Equal)`, `GreaterThan(Equal)`, `Before`, `After`, `Between`, `IsNull`, `IsNotNull`, `Like`, `NotLike`,
+  `StartingWith`, `EndingWith`, `Containing`, `NotContaining`, `In`, `NotIn`, `True`, `False`, `IgnoreCase`, `AllIgnoreCase`, `OrderBy...Asc/Desc`.
+  A property is one of the row, the value object or a joined row (`findByCustomerName` is `customer.name`). With `pageable: true`, a `Page` is a count and one page.
+  You may write only an order with no condition, as in `findAllByOrderBySkuDesc`. `Containing`, `StartingWith` and `EndingWith` search for `%` and `_` in the value
+  as literal characters (as in JPA); `In` with an empty list returns no rows and `NotIn` returns all rows. `Stream` is refused (use `List`).
+  In the root of a domain rule (DDD, hexagonal), `deleteBy...` reads the rows and deletes them one by one (table below).
+- **SQL with `nativeQuery: true`**: it runs as written, and binds `:name` (or `?1`) to that parameter. If it returns an entity, the entity is
+  read again by key and filled up to the joined rows (in the order the query gave), and if it returns a DTO, it is filled by column alias (`AS customerId`).
+  `UPDATE`, `DELETE` and `INSERT` return the number of changed rows.
+- **JPQL** (a `query` without `nativeQuery`) is refused - MyBatis runs SQL. Use `nativeQuery: true` and the SQL of the DB.
+
+**dbms port** (`port: ... meta: dbms`) - in a MyBatis domain, ports are generated with MyBatis too: a mapper that holds the port's SQL
+(`<Port>Mapper` + XML) and an adapter that implements the port (`<Port>Adapter`, a bean) are created in `infrastructure.persistence` (the repository package if there is none),
+instead of a runtime proxy. The SQL is exactly what the port DSL says, `:name` becomes `#{}`, a trailing `/* if:name */` becomes `<if>` (when there is a value;
+an empty string counts as none), and the block `/* if:name */ ... /* if-end */` works the same way. A block may hold blocks and
+conditional lines: each `/* if-end */` closes the innermost open block, as in the runtime. The result is converted by the same rules as the runtime (column aliases to
+a DTO in camelCase, the first column for a single value - null if NULL, a row whose columns are all NULL becomes a DTO whose fields are all null,
+a `Map` has every column, a NULL one as null - the runtime library's `PortRowColumns` does this, which the MyBatis Spring Boot starter applies). A port that uses
+an expression (JEXL - `input.x > 3`) in `/* if: */` is refused - use a single name. A method with no answer (`void`) only runs the statement.
+A page is a count and one page. The count removes the last `ORDER BY` of the SQL (SQL Server does not accept an `ORDER BY` inside a derived table) - if
+`LIMIT`, `OFFSET` or `FETCH` follows, it is left as it is. The page is the input's, or that of a `Pageable` parameter
+(`customersByPage(String lastName, Pageable pageable)`; the port interface imports it). The call's sort - `sortCode` or `sortColumn` of the input,
+else the `Sort` of a `Pageable` (or `Sort`) parameter, checked as a sort code - goes first in the SQL's own `ORDER BY`, whose terms stay as tie
+breakers, or becomes the `ORDER BY` where the SQL has none or an `/* if: */` leaves it out. A page with no order at all is cut with
+`ORDER BY (SELECT NULL)` on SQL Server (it does not cut a page without an order) - also when the `ORDER BY` stands in an `/* if: */` line or
+block whose condition is false. Since: 3.0.261030-rc6 (blocks in blocks, the `Pageable` and its `Sort`, an `ORDER BY` inside `/* if: */`,
+a map's NULL column: 3.0.261112-rc12)
+
+In an app without JPA (an app that uses only MyBatis), a dbms port that remains a runtime proxy runs with JDBC (`JdbcDbmsGateway` - the runtime
+library registers it by itself). The JPQL of such a port is refused.
+
+**Table and column names are the same as in JPA** - `@table`, `table.prefix`, `@column`; otherwise the name in snake case, and
+a relation column is `field_targetKey` (`customer_customer_id`). It reads the tables you used with JPA as they are.
+
+**Build** - put MyBatis and the Spring Data page types instead of JPA.
+
+```gradle
+dependencies {
+    implementation 'org.mybatis.spring.boot:mybatis-spring-boot-starter:3.0.5'   // Spring Boot 4: 4.0.0
+    implementation 'org.springframework.data:spring-data-commons'                // Page, Pageable, Sort
+    // spring-boot-starter-data-jpa is not needed
+}
+```
+
+```properties
+# create the tables from the generated schema (embedded DBs such as H2 run it by default; otherwise spring.sql.init.mode=always)
+spring.sql.init.schema-locations=classpath:db/shop-schema.sql      # with the project DDL: classpath:db/schema-h2.sql
+# for PostgreSQL / Oracle / SQL Server, the file of that DB written by the project DDL (section 9-1), or a Flyway migration
+# spring.sql.init.schema-locations=classpath:db/schema-oracle.sql
+```
+
+The DB is verified by the tests of `elasticore-sample-petstore-mybatis` (the whole pet store) and `elasticore-template-mybatis` (every search condition and every column type)
+on H2 and on real Oracle 23 Free, PostgreSQL 16 and SQL Server 2022 (the "Oracle, PostgreSQL and
+SQL Server" job of CI).
+
+**Queries you write yourself**: you may edit the statements of the generated XML (hints, conditions, sort ...) - your edits stay when the model changes (9-2
+generated file merge). Write a **new statement** by creating one more mapper interface and XML (`OrderQueryMapper` + `OrderQueryMapper.xml`) and using it in the extension
+service (`OrderService`) - adding statements and methods to the generated XML and mapper interface also survives the merge, but then
+every model change has to merge in the same place as the generated code, so there are more places to conflict.
+
+**What is still refused** (the build stops; nothing is dropped silently):
+- a collection without `mappedBy`, `@ManyToMany`, a value collection (`List<String>`, `string[]`), a collection of an entity of another domain
+- a value object inside a value object, or a relation inside one, two or more keys (`@IdClass`), a parent that is not `@abstract` (table inheritance),
+  a type with no JDBC type (`UUID` and so on), a `@joinBy` that does not point to a value field of the row, a `@OneToOne(mappedBy)` whose other side does not hold the key
+- a key made by a sequence or UUID (`@sequence(SEQUENCE)` and so on - IDENTITY only), a `@sequence` that is not on the key
+- a `@jpa:CreatedDate` that is not a time type, `@audited` (the history of a row belongs to Hibernate Envers - MyBatis writes leave no history)
+- a search path farther than the joined row (`@ref(shop.region.name)`) - because without it a conditional update or delete would reach all rows
+- JPQL in repository.yml, a method whose name does not read as a query, a method that returns `Stream`, `deleteBy...` on a root that has members in
+  layered (it would leave the members - domain rules delete them one by one), a `deleteBy` or `existsBy` with no condition
+- in layered, a member without a service that the root holds by a to-one relation (`@OneToOne` or `@ManyToOne` + `@cascade`) - the layered service does not
+  write it. Give that entity a service, or use domain rules (`architecture = 'ddd'` or `'hexagonal'`)
+- a `publisher.rules` that picks the rule sets of the domain rules by hand and leaves out `mybatis-ddd`
+- an entity of a JPA domain that points to an entity of a MyBatis domain (the reverse works), a project that also has a domain that keeps 2.x code,
+  Kotlin (MyBatis code is Java)
+
+#### DDD and hexagonal (`architecture = 'ddd'`, `'hexagonal'` + `mode: mybatis`)
+
+The domain model and hexagonal are generated with MyBatis too (bundles `ddd-mybatis-springboot` and `hexagonal-mybatis-springboot` - chosen by itself from the build's
+`architecture` and `mode`. If the domain env.yml has `ddd-springboot` or `hexagonal-springboot` in `publisher.rules`,
+it is read as the MyBatis version). Since: 3.0.261030-rc6
+
+The model is the same as the JPA version, and so is what is generated - the root and `<Root>Base`, members, value objects, domain events, invariants, factories,
+commands (`commands:`), lifecycle (`states:`), `@snapshot` and `@compute`, ports
+(`<Root>RepositoryPort`, `<Root>QueryPort`, `<Root>UseCase`), the outbox, architecture tests. The domain (`domain.model`) has no JPA or Spring
+Data name at all (the JPA version gets this with `mapping: xml`; here you get it as it is).
+
+The difference is the **repository adapter** (`<Root>RepositoryAdapter`). The adapter does, line by line, what JPA did by itself:
+
+| What JPA did | The MyBatis adapter |
+|---|---|
+| `save()` decides whether the row is new | INSERT if there is no version (or no key), otherwise UPDATE |
+| Dirty checking, `@Version` | UPDATE of all columns, with the version compared and increased in the same statement (409 if stale), and the in-memory version raised too - for the root and for members |
+| Member cascade, orphanRemoval | Compares with the stored member rows - DELETE the missing, UPDATE the remaining, INSERT the new (member keys are kept) |
+| To-one member cascade (`@OneToOne @cascade` and so on) | INSERT/UPDATE before the root (the root holds the key), DELETE the old member that changed or is gone (reads the stored row after clearing the session cache, to compare) |
+| `delete()` | 409 before anything is deleted if the version is stale (locks the row to the end of the transaction with `SELECT ... FOR UPDATE`, `UPDLOCK` on SQL Server - told apart by MyBatis's database id, as the paging is - so a database that counts changed rows, such as MySQL with `useAffectedRows=true`, reads it alike), then DELETE in the order member collections -> row -> to-one members (the stored one and the in-memory one), and publishes the events raised in between |
+| Derived `deleteBy...` | Reads the rows of the condition and deletes them one by one like `delete()` (delete guard, members) - like the derived delete of Spring Data JPA |
+| `@PrePersist`, `@PreUpdate` (invariants), `@PreRemove`, `@PostLoad`, `@PostPersist` | The adapter calls the same moments of `io.elasticore.springboot3.domain.Lifecycle`, which the root implements |
+| `@DomainEvents` publishing | Publishes with `ApplicationEventPublisher` after save or delete and clears them (once) |
+| Auditing such as `@CreatedDate`, `@CreatedBy` | Puts the time and the person of `AuditorAware` on save - for members too (even if only the member has audit fields) |
+| Persistence context (the same object within one transaction) | The MyBatis session returns the same object for the same query while there are no writes (a new object after a write) - the adapter fills the collections only of a row it sees first in the transaction, and calls `afterLoad` (it does not overwrite in-memory changes) |
+| `EntityManager.find` (reference check, `@snapshot`) | The adapter is a `Lookup.Source` - the `Lookup` bean that the runtime registers finds it by type (the root of a JPA domain goes through the app's `EntityManager`) |
+| Lazy loading | None - a row is read together with its joined rows, and collections are read one statement at a time per page |
+
+The application service takes only ports (`<Root>RepositoryPort`, `<Root>QueryPort`, `Lookup`) - the constructor of the extension service
+is those three too. The search port takes a search DTO instead of a `Specification` (`findAll(OrderSrchDTO, owner, Pageable)`).
+A member of an aggregate has no service of its own even if you write `@service`, and the root uses it - both when you write it with `@aggregate(Order)` and when the model
+makes it a member (held with `@cascade`, or held by an `@OneToMany(mappedBy=...)` of a `@root`). Only the mapper (`<Member>Repository`) is
+generated, and only the root's adapter calls it.
+
+If you pick rule sets by hand with `publisher.rules`, you must write `mybatis-ddd` together with `ddd-*` and `hex-*` (the rule set that
+moves the JPA callbacks to `Lifecycle`) - without it the build stops and says why. If you write a bundle (`ddd-springboot`, `hexagonal-springboot`), it is added by itself.
+
+The outbox (`outbox: true`) is written with a MyBatis mapper, and the relay takes the next row with a lock that depends on the DB - PostgreSQL and Oracle
+`FOR UPDATE SKIP LOCKED`, SQL Server `UPDLOCK, READPAST`, H2 `FOR UPDATE`. The table goes into the project DDL.
+
+`elasticore-template-ddd-mybatis` runs the model and tests of `elasticore-template-ddd` on MyBatis (H2, and in CI
+Oracle, PostgreSQL and SQL Server).
+
+A `@formula` field stays in the entity, but MyBatis does not read it, so its value is null, and it is left out of the search conditions (warning).
+
+### 2.4 MongoDB mode
+> **Works in:** v3 layered Java and Kotlin (run on Spring Boot 3), 2.x generator · **Not in:** ddd, hexagonal (stops the build)
+
+A domain kept in MongoDB. **The model (DSL) stays the same; you change only the one word `mode`.** Since: 3.0.261119
 
 ```yaml
 config:
   mode: mongo
 ```
 
-**생성 항목:** MongoDB Document 엔티티, Spring Data MongoDB Repository, 서비스 클래스
+**What is generated** - DTOs, search DTOs, controllers, access checks, `@deleted`, the API errors and the mapper are the same
+as in JPA. Only the storage side differs; the project declares `spring-boot-starter-data-mongodb` instead of JPA.
 
-### 2.4 UML 모드
+| File | Content |
+|---|---|
+| `<Entity>.java` | `@Document(collection = "<table name>")`, `@Id`, `@Version`, `@CreatedDate`..., `@Indexed(unique = true, sparse = true)` for `@unique`, `@CompoundIndex` for `@index`, `@Field` only for a named `@column` |
+| `<Entity>Repository.java` | `extends MongoRepository<Entity, Id>`, and the search: `criteria(searchDTO, owner)`, `hasCondition`, `sort` (only `SORT_FIELDS`) |
+| `<Entity>CoreService.java` | The **same method names and signatures** as the JPA version, over the repository and `MongoTemplate` (a search is a `Query` of the Criteria, paged) |
+
+**In Kotlin** (`language = 'kotlin'`, since 3.0.261121) the same files are `.kt`: the entity is a class of `var` properties with the same annotations, the repository's search is its `companion object` (`@JvmStatic`, so `OrderRepository.criteria(...)` reads the same from Java and Kotlin), and the bundle is `mongo-springboot-kt`. A reference is read lazily through a proxy of the referenced class, which Kotlin makes final - open the documents in `build.gradle`, as a Kotlin JPA project opens `@Entity`:
+
+```groovy
+plugins { id 'org.jetbrains.kotlin.plugin.allopen' version '<your Kotlin version>' }
+allOpen { annotation 'org.springframework.data.mongodb.core.mapping.Document' }
+```
+
+**How the model is stored**
+
+| DSL | In the document |
+|---|---|
+| an entity with `@expose` / `@service` / `@repository` | a collection of its own |
+| `customer: Customer @ManyToOne` (Customer has its own collection) | the customer's id, read back lazily (`@DocumentReference(lazy = true)`) |
+| `lines: List<OrderLine> @OneToMany(mappedBy=...)` (OrderLine has no service) | the lines inside the order's document; their way back (`order`) is not stored (`@Transient`) |
+| the other side of a relation (`mappedBy` to a collection of its own), `@joinBy`, `@formula` | not stored (`@Transient`) |
+| an `@embeddable` value | a nested document |
+| an enum with `@db(code)`, `money`, `quantity` | the value its JPA converter writes (`AttributeValueConverter`) - the code `"N"`, not `NEW` |
+| `decimal` | `Decimal128`, so it compares and sorts as a number |
+| `long @sequence` | a number from the `elasticore_sequences` collection (`MongoSequences`, `$inc`), starting at 1 - members too |
+
+Search conditions: `eq`, `!=`, `>` `>=` `<` `<=`, `between`, `in`, `isnull`, text (`like`, prefix, suffix, ignoring case) as
+a regular expression with the value's own characters escaped. A search path is a value of the document, of an embedded
+value, or a reference's id (`customer.customerId`); one further (`customer.name`) stops the build.
+
+Indexes are created only with `spring.data.mongodb.auto-index-creation=true` (Spring Data's default is off).
+A write is one document - there is no transaction around several (a batch update is its documents one by one).
+
+**Not yet** (stops the build, or as said): ddd and hexagonal; a composite key; an `@abstract(entity)` hierarchy;
+`@ManyToMany`; a collection of another collection's documents without `mappedBy`; `@count`, `@onDelete`; DDL (none is
+written). `elasticore-template-mongo` generates a shop, compiles it and runs its API on a real MongoDB (Testcontainers);
+`elasticore-template-kt-mongo` does the same in Kotlin, with the same tests.
+
+### 2.5 UML mode
+> **Works in:** 2.x generator · **Not in:** v3 beside `jpa` or `mybatis` (warning); v3 alone (stops the build)
 
 ```yaml
 config:
   mode: uml
 ```
 
-**생성 항목:** Mermaid 다이어그램, 엔티티 관계도 HTML 문서
+**Generated:** Mermaid diagrams, an entity relationship diagram as an HTML document
 
-### 2.5 DSL 모드
+### 2.6 DSL mode
+> **Works in:** 2.x generator · **Not in:** v3 beside `jpa` or `mybatis` (warning); v3 alone (stops the build)
 
 ```yaml
 config:
   mode: dsl
 ```
 
-**생성 항목:** DSL 전용 코드 산출물 (JPA 없이 모델 정의만 사용하는 경우)
+**Generated:** DSL-only code output (when you use only the model definition, without JPA)
 
 ---
 
-## 3. supportAI 설정
+## 3. supportAI (removed)
 
-```yaml
-config:
-  supportAI: "true"    # AI 지원 서비스 템플릿 사용 (기본값: "false")
-```
+`supportAI` wrote the extension service (`XxxService`) as Spring AI tools (`@Tool`). It is removed: the setting is ignored, the service is generated without tools, and a generation that finds `supportAI: true` prints a warning. Take the line out of `env.yml`.
 
-- `"true"` 설정 시 `service_extend_ai.tmpl` 기반의 확장 서비스 클래스를 생성
-- `"false"` (기본값) 설정 시 `service_extend.tmpl` 사용
-- AI 기능 통합을 위한 확장 포인트를 제공하며, 서비스 레이어에 AI 관련 메서드 템플릿이 추가됨
-- 생성되는 `XxxService`의 메서드에 Spring AI `@Tool`/`@ToolParam`이 붙습니다. Spring AI 1.x와 2.0 모두 같은 어노테이션입니다.
-- `@readonly` 엔티티(또는 `@restExclude`로 뺀 메서드)는 조회 도구만 생깁니다 (3.0 규칙엔진). 쓰기 메서드가 없는 서비스에 쓰기 도구를 만들지 않습니다.
-- Spring Boot 4 + Spring AI 2.0은 아래 3-1 참고.
+- Why: the tools repeated the REST API that an agent can already call - give it the OpenAPI document instead - added about a dozen tools per entity, and put deletes by condition in a model's hands.
+- A service an earlier version wrote with tools, under 3.0 code (`elcore3`): a file you did not touch is generated again without them. In a file you edited, the tool methods are taken out and your edits are kept where they do not overlap them (`MERGED(your edits kept)`, 9-2). The new file has no `@Primary`, as every other extension service.
+- Under the 2.x code (`output = 'v2'`, `-Pv2`, `merge = false`) the service is written once and never again, so it keeps its tools; so does one that stays `KEPT(yours ...)` or `SKIP(user-owned)`. Delete the `@Tool` methods by hand (or the file, to have it written again) before you drop the Spring AI dependency - or keep the ones you want, with that dependency, as your own code.
 
 ---
 
-## 3-1. Spring Boot 4 / Spring AI 2.0 (ElastiCORE 3.0)
+## 3-1. Spring Boot 4 (ElastiCORE 3.0)
 
-ElastiCORE **3.0**은 Spring Boot 3과 4 둘 다 지원합니다. 2.2는 Spring Boot 3만 지원합니다.
-확인한 버전: Spring Boot 4.0.8, Spring AI 2.0.1, Hibernate 7.2, Spring Data JPA 4.0, Jackson 3.1.
+ElastiCORE **3.0** supports both Spring Boot 3 and 4. 2.2 supports only Spring Boot 3.
+Verified versions: Spring Boot 4.0.8, Hibernate 7.2, Spring Data JPA 4.0, Jackson 3.1.
 
-### 프로젝트에서 바꿀 것
+### What to change in the project
 
 ```gradle
 plugins {
@@ -138,148 +506,168 @@ plugins {
 }
 
 dependencies {
-    implementation 'io.elasticore.springboot4:elasticore-springboot4:3.0.x'   // springboot3 대신
-    implementation 'org.springframework.boot:spring-boot-starter-webmvc'      // Boot 4: starter-web 의 새 이름
-    implementation 'org.springdoc:springdoc-openapi-starter-webmvc-ui:3.0.3'  // Boot 4 용 3.x
+    implementation 'io.elasticore.springboot4:elasticore-springboot4:3.0.x'   // instead of springboot3
+    implementation 'org.springframework.boot:spring-boot-starter-webmvc'      // Boot 4: the new name of starter-web
+    implementation 'org.springdoc:springdoc-openapi-starter-webmvc-ui:3.0.3'  // 3.x for Boot 4
 
-    // supportAI 를 쓸 때
-    implementation platform('org.springframework.ai:spring-ai-bom:2.0.1')
-    implementation 'org.springframework.ai:spring-ai-model'
-
-    testImplementation 'org.springframework.boot:spring-boot-starter-webmvc-test'  // MockMvc 테스트
+    testImplementation 'org.springframework.boot:spring-boot-starter-webmvc-test'  // MockMvc tests
 }
 ```
 
-- Gradle **8.14 이상** (Spring Boot 4 Gradle 플러그인의 요구)
-- Kotlin은 **2.2 이상**, Jackson Kotlin 모듈은 `tools.jackson.module:jackson-module-kotlin`
-- `elasticore-springboot4`의 Java 패키지는 `io.elasticore.springboot3` 그대로입니다. 생성된 코드의 import가 바뀌지 않으므로, Boot 3 → 4 전환은 의존성 한 줄입니다.
+- Gradle **8.14 or higher** (required by the Spring Boot 4 Gradle plugin)
+- Kotlin **2.2 or higher**; the Jackson Kotlin module is `tools.jackson.module:jackson-module-kotlin`
+- The Java package of `elasticore-springboot4` is still `io.elasticore.springboot3`. The imports of generated code do not change, so moving from Boot 3 to 4 is one dependency line.
 
-### ElastiCORE가 알아서 하는 것
+### What ElastiCORE does for you
 
-플러그인이 빌드에 적용된 Spring Boot Gradle 플러그인의 버전을 읽습니다(루트에 `apply false`로만 선언해도 됨). Boot 4이면 생성 코드가 바뀝니다.
+The plugin reads the version of the Spring Boot Gradle plugin applied to the build (declaring it with `apply false` only at the root is enough). With Boot 4, the generated code changes.
 
-| 생성물 | Spring Boot 3 | Spring Boot 4 |
+| Generated | Spring Boot 3 | Spring Boot 4 |
 |---|---|---|
-| enum (`@json`) | Jackson 2 `CustomSerializer`/`CustomDeserializer` | `@JsonValue` + `@JsonCreator` (Jackson 2·3 공통 `jackson-annotations`) |
-| outbox recorder (DDD) | Jackson 2 `ObjectMapper` | Jackson 3 `JsonMapper` (앱이 등록한 것) |
-| Kotlin (`language = 'kotlin'`) | 그대로 | `Specification` 타입 파라미터에 `T : Any`, `Page.map`에 `!!` (Spring Data 4의 JSpecify 선언) |
-| HTTP 포트 클라이언트 (런타임) | Jackson 2 코덱 | Jackson 3 코덱 (`elasticore-springboot4`) |
-| 요청 본문에서 거절된 필드 (`RequestShapeAdvice`, API 오류의 `typeMismatch`) | Jackson 2 의 경로 | Jackson 3 의 경로 (`elasticore-springboot4`; 웹 계층을 Jackson 2 로 되돌린 앱은 Jackson 2 의 경로) - 응답은 같음 |
-| HTTP 포트 (선택: `httpPort: spring`) | ElastiCORE 런타임 | Spring이 구현하는 `@HttpExchange` 인터페이스 + `@ImportHttpServices` (`elasticore-dsl-port-guide.md` 2.7) |
-| 엔티티, 리포지터리, 서비스, 컨트롤러 | 그대로 | 그대로 (Hibernate 7·Spring Data 4에서 컴파일·실행 확인) |
+| enum (`@json`) | Jackson 2 `CustomSerializer`/`CustomDeserializer` | `@JsonValue` + `@JsonCreator` (`jackson-annotations`, common to Jackson 2 and 3) |
+| outbox recorder (DDD) | Jackson 2 `ObjectMapper` | Jackson 3 `JsonMapper` (the one the app registered) |
+| Kotlin (`language = 'kotlin'`) | unchanged | `T : Any` on the `Specification` type parameter, `!!` on `Page.map` (JSpecify declarations of Spring Data 4) |
+| HTTP port client (runtime) | Jackson 2 codec | Jackson 3 codec (`elasticore-springboot4`) |
+| Field rejected in a request body (`RequestShapeAdvice`, `typeMismatch` of the API error) | the path from Jackson 2 | the path from Jackson 3 (`elasticore-springboot4`; an app that put the web layer back to Jackson 2 gets the path from Jackson 2) - the response is the same |
+| HTTP port (optional: `httpPort: spring`) | ElastiCORE runtime | an `@HttpExchange` interface that Spring implements + `@ImportHttpServices` (`elasticore-dsl-port-guide.md` 2.7) |
+| entity, repository, service, controller | unchanged | unchanged (compiled and run on Hibernate 7 and Spring Data 4) |
+| delete by search `delete(SrchDTO)` of the 2.x-compatible output (`output = 'v2'`) | one `delete(Specification)` | the rows are read and removed one by one (`findAll` + `deleteAll`) - Spring Data JPA 4 has no `delete(Specification)`. From 3.0.261113-rc13; before, it did not compile |
 
-**왜 enum이 바뀌어야 하나**: Spring Boot 4의 웹 계층은 Jackson 3으로 JSON을 씁니다. Jackson 3은 Jackson 2의 `@JsonSerialize`/`@JsonDeserialize`를 보지 않으므로, 예전 enum은 **오류 없이** 코드(`"DRF"`) 대신 이름(`"DRAFT"`)으로 나갑니다. 컴파일도 되고 기동도 되어서 API 응답이 바뀐 것을 테스트로만 알 수 있습니다.
+**Why the enum has to change**: the web layer of Spring Boot 4 writes JSON with Jackson 3. Jackson 3 does not see the `@JsonSerialize`/`@JsonDeserialize` of Jackson 2, so an old enum goes out as the name (`"DRAFT"`) instead of the code (`"DRF"`), **with no error**. It compiles and starts, so you can tell that the API response changed only by a test.
 
-생성할 때 로그 첫머리에 결정된 버전이 나옵니다. **Boot 4 프로젝트인데 `Spring Boot: 3`이 보이면** enum이 이름으로 나가게 되니, 아래 중 하나로 직접 적습니다:
+The log prints the decided version at the top when you generate. **If it is a Boot 4 project and you see `Spring Boot: 3`**, enums go out as names, so set it by hand in one of the ways below:
 
 ```
 [ElastiCORE] Spring Boot: 4.0.8 (build) - enums and the outbox are written for Jackson 3
 ```
 
-| 어디에 | 쓰는 법 | 언제 |
+| Where | How to write it | When |
 |---|---|---|
-| `build.gradle` | `elasticore { springBoot = '4' }` | 플러그인을 쓰는데 감지가 안 될 때 (Boot 플러그인 없이 BOM만 쓰는 경우 등) |
-| `env.yml` | `elasticore: config: springBoot: 4` | 플러그인 없이 생성할 때 - 애노테이션 프로세서(`./gradlew build`), 직접 만든 JavaExec 태스크 |
-| JavaExec | `systemProperty 'elasticore.springBoot', '4'` | 직접 만든 생성 태스크 |
+| `build.gradle` | `elasticore { springBoot = '4' }` | You use the plugin but it is not detected (for example, only the BOM is used, without the Boot plugin) |
+| `env.yml` | `elasticore: config: springBoot: 4` | When you generate without the plugin - the annotation processor (`./gradlew build`), a JavaExec task you made |
+| JavaExec | `systemProperty 'elasticore.springBoot', '4'` | A generation task you made |
 
-빌드 쪽 값(첫 줄, 셋째 줄)이 `env.yml`보다 우선합니다. 숫자로 읽을 수 없는 값(`boot4`)은 경고를 내고 3으로 생성합니다.
+The build-side values (the first and third lines) take precedence over `env.yml`. A value that cannot be read as a number (`boot4`) prints a warning and generates for 3.
 
-### 직접 고칠 것 (프로젝트 코드)
+### What to fix yourself (project code)
 
-ElastiCORE가 만들지 않은 코드는 Spring Boot 4 마이그레이션 가이드를 따릅니다. 예제 프로젝트에서 실제로 고친 것:
+For code that ElastiCORE did not generate, follow the Spring Boot 4 migration guide. What was actually fixed in the example project:
 
-| 증상 | 수정 |
+| Symptom | Fix |
 |---|---|
 | `package org.springframework.boot.test.autoconfigure.web.servlet does not exist` | `org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc` + `spring-boot-starter-webmvc-test` |
-| `No qualifying bean of type 'com.fasterxml.jackson.databind.ObjectMapper'` | `tools.jackson.databind.ObjectMapper` (Boot 4는 Jackson 3 매퍼를 등록) |
-| `JsonNode.asText()` 경고 | Jackson 3: `asString()` |
-
-이미 생성된 개발자 소유 파일(`XxxService`, 컨트롤러)은 다시 생성되지 않습니다. `supportAI`를 나중에 켰다면 `@Tool`이 없는 서비스는 직접 고치거나, 손대지 않은 파일이면 지우고 다시 생성합니다.
-
-### Spring AI 2.0에서 도구 쓰기
-
-생성된 서비스의 `@Tool` 메서드를 등록합니다:
-
-```java
-@Bean
-ToolCallbackProvider erpTools(PartnerService partners, ItemService items) {
-    return MethodToolCallbackProvider.builder().toolObjects(partners, items).build();
-}
-```
-
-도구의 인자는 Jackson 3로 읽으므로, 위의 enum 변경이 있어야 도구 호출과 REST API가 같은 값(`"DRF"`)을 씁니다.
+| `No qualifying bean of type 'com.fasterxml.jackson.databind.ObjectMapper'` | `tools.jackson.databind.ObjectMapper` (Boot 4 registers a Jackson 3 mapper) |
+| `JsonNode.asText()` warning | Jackson 3: `asString()` |
 
 ---
 
-## 4. 어노테이션 설정
+## 4. Annotation settings
 
 ```yaml
 config:
   annotations:
-    # ID 생성기
+    # ID generator
     genid: "genid(io.elasticore.springboot3.util.IdUtils.newId)"
 
-    # Entity 코드 생성 시 적용 (@entity: 접두사)
+    # applied when generating the Entity code (@entity: prefix)
     stringarray: "@entity:Convert(converter = io.elasticore.springboot3.util.StringArrayConverter.class)"
     integerarray: "@entity:Convert(converter = io.elasticore.springboot3.util.IntegerArrayConverter.class)"
 
-    # DTO 코드 생성 시 적용 (@dto: 접두사)
+    # applied when generating the DTO code (@dto: prefix)
     email: "@dto:Email(message = 'Invalid email format')"
     phone: "@dto:Pattern(regexp = '^[0-9-]+$', message = 'Invalid phone format')"
 ```
 
-**어노테이션 적용 범위 접두사:**
-- `@entity:` - Entity 클래스 생성 시에만 적용
-- `@dto:` - DTO 클래스 생성 시에만 적용
-- 접두사 없음 - 모든 생성 코드에 적용
+**Scope prefixes of an annotation:**
+- `@entity:` - applied only when generating the Entity class
+- `@dto:` - applied only when generating the DTO class
+- no prefix - applied to all generated code
 
-**모델 파일에서의 사용:**
+**Use in a model file:**
 ```yaml
 entity:
   User:
     fields:
-      id: string @genid                  # ID 자동 생성
-      tags: string[] @env:stringarray     # StringArrayConverter 적용
-      email: string @env:email            # Email 검증 어노테이션
+      id: string @genid                  # generate the ID automatically
+      tags: string[] @env:stringarray     # apply StringArrayConverter
+      email: string @env:email            # Email validation annotation
 ```
 
-`@env:` 접두사로 env.yml에 정의된 어노테이션을 참조한다. 빌드 시 실제 어노테이션 코드로 치환된다.
+The `@env:` prefix refers to an annotation defined in env.yml. It is replaced with the actual annotation code at build time.
 
-**genid 설정:**
-- `genid` 키는 특별 처리되며, 엔티티 필드에 `@genid` 사용 시 지정된 ID 생성기 메서드가 `@PrePersist`에 등록됨
-- 형식: `genid(패키지.클래스.메서드)`
+**genid setting:**
+- The `genid` key is handled specially: when an entity field uses `@genid`, the given ID generator method is registered in `@PrePersist`
+- Form: `genid(package.Class.method)`
+
+**Masking personal data in responses** (`elasticore-springboot3` / `elasticore-springboot4`, since 3.0.261121):
+```yaml
+config:
+  annotations:
+    maskphone: "@dto:io.elasticore.springboot3.mask.Mask(io.elasticore.springboot3.mask.MaskType.PHONE)"
+    maskname:  "@dto:io.elasticore.springboot3.mask.Mask(io.elasticore.springboot3.mask.MaskType.NAME)"
+```
+```yaml
+      telNumber: string(20) @env:maskphone   # 010-1234-5678 -> 010-****-5678
+      name:      string(50) @env:maskname    # 홍길동 -> 홍*동
+```
+- `@dto:` puts `@Mask` on the DTO field only; the entity and the database keep the value as it is.
+- The runtime registers the Jackson module by itself (Jackson 2 on Boot 3, Jackson 3 on Boot 4), and the generated DTO is the same on both.
+- `MaskType`: `PHONE` (the middle group), `EMAIL` (two letters of the local part), `NAME` (the first and last letter), `PLATE` (the last four digits), `CARD` (all but the first and last four digits), `RRN` (all but the first seven digits).
+- Only the response JSON is masked; a request is read as sent. Everyone gets the masked value - the owner and the admin too.
+- A client may send a read DTO back unchanged: the 3.0 code's update (`PUT` and `PUT /batch`; JPA, MyBatis, MongoDB, Java and Kotlin) compares a masked field's text with the stored value masked - with `@encrypt`, the decrypted value - and keeps the stored value when they are the same. Any other text is written, and a create writes what it is sent. The field is found by the class name `io.elasticore.springboot3.mask.Mask` (or the name `runtimePackages` gives it). Not kept: an update by condition (`updateBySpecification`), and code of your own that calls the mapper. A `@Mask` whose argument is not a `MaskType` constant is a DSL warning (`... names no MaskType constant - an update writes the field as sent, masked text included`), and the update writes that field as sent.
+
+**Keeping a column encrypted** (`elasticore-springboot3` / `elasticore-springboot4`, since 3.0.261121): the 3.0 code's `@encrypt` (annotation guide) does it, with the blind index for `@search(eq)`. Without the generator, name the runtime's converter:
+```yaml
+config:
+  annotations:
+    encrypt: "@entity:jakarta.persistence.Convert(converter=io.elasticore.springboot3.crypto.EncryptConverter.class)"
+```
+```yaml
+      telNumber: string(200) @env:encrypt @env:maskphone   # v1:... in the column; the length must hold the ciphertext
+```
+- The keys are Spring properties, read by the runtime's auto-configuration; keep them out of the repository (environment variables or a vault):
+```yaml
+elasticore:
+  crypto:
+    key: ${CRYPTO_KEY}               # base64 of 32 bytes (openssl rand -base64 32): every write uses it
+    index-key: ${CRYPTO_INDEX_KEY}   # another 32 bytes: the blind index of @encrypt @search(eq)
+    key-version: v1                  # the prefix of what the key writes; v1 when unsaid
+```
+- An application with an encrypted field does not start without `elasticore.crypto.key` and `elasticore.crypto.index-key` (the message names the missing one); a key that is no base64 of 32 bytes, an index key equal to the key, or a key version other than v1 to v9 stops any start.
+- Rotating the key: make a new key, set it as `elasticore.crypto.key` with `elasticore.crypto.key-version=v2`, and keep the old one as `elasticore.crypto.keys.v1`. A row is read with the key its prefix names, and every write of the column - a new row, a changed value - is `v2:`; a row that is not written keeps its `v1:` text, and so does one whose other columns change under JPA (the generated entity is `@DynamicUpdate`: only the changed columns are written), while MyBatis writes every column, so any update of the row rewrites it as `v2:`. To move every row, run a one-off job as for existing rows (annotation guide, `@encrypt`): `decrypt` each value and write `encrypt(v)` back; once none starts with `v1:`, drop `keys.v1`. The index key is not rotated this way: a new one needs every `_bidx` column written again (`Bidx.of`, `Bidx.ofDigits`).
+- The env alias encrypts only: an equality search of that column finds nothing (its text differs each time). Search it through `@encrypt @search(eq)`, which writes the index.
 
 ---
 
-## 5. jsonview 설정
+## 5. jsonview setting
 
 ```yaml
 config:
-  jsonview: auto  # false(기본) | true | auto
+  jsonview: auto  # false (default) | true | auto
 ```
 
-- **용도**: Jackson @JsonView 기반 DTO 필드 가시성 제어
-- **기본값**: `false`
-- **사용 가능 값**: `false`, `true`, `auto`
-- **설명**:
-  - `false`: 비활성화 (기본). 개별 entity/dto에 `@jsonview` 지정 시에만 활성화
-  - `true`: 수동 모드. DTO 필드에 `@view` 어노테이션 필요
-  - `auto`: 자동 모드. 기존 어노테이션(@id, @genid, @jpa:CreatedDate 등)에서 가시성 자동 추론
+- **Purpose**: control the visibility of DTO fields with Jackson @JsonView
+- **Default**: `false`
+- **Allowed values**: `false`, `true`, `auto`
+- **Description**:
+  - `false`: disabled (default). It is enabled only when you set `@jsonview` on an individual entity/dto
+  - `true`: manual mode. DTO fields need the `@view` annotation
+  - `auto`: automatic mode. Visibility is inferred from the existing annotations (@id, @genid, @jpa:CreatedDate and so on)
 
-**사용 예시**:
+**Example**:
 ```yaml
 elasticore:
   config:
     jsonview: auto
 ```
 
-상세 설명은 `elasticore-annotation-guide.md` 4.6 섹션 참조.
+For details, see section 4.6 of `elasticore-annotation-guide.md`.
 
 ---
 
-## 6. 템플릿/테스트 코드 설정
+## 6. Template and test code settings
 
-### 6.1 커스텀 템플릿
+### 6.1 Custom templates
 
 ```yaml
 config:
@@ -296,178 +684,569 @@ config:
     templateHelper: "custom/repository_helper.tmpl"
 ```
 
-각 생성 대상별로 커스텀 `.tmpl` 파일 경로를 지정할 수 있다. 미지정 시 기본 내장 템플릿을 사용한다.
+You can set the path of a custom `.tmpl` file for each generation target. If you do not set it, the built-in template is used.
 
-### 6.1.1 트랜잭션 Outbox
-
-```yaml
-config:
-  outbox: true          # 도메인 이벤트를 Outbox 로 내보냄 (기본값: false)
-```
-
-- DDD/헥사고날 번들에서, `@event` 를 선언한 루트가 있을 때 도메인마다
-  `<Domain>OutboxMessage` / `OutboxRepository` / `OutboxRecorder` / `OutboxRelay` 생성
-- 이벤트가 변경과 **같은 트랜잭션**에 기록되고, 커밋 후 애플리케이션의 `OutboxPublisher` 빈으로 전송
-- 전송 주기: `elasticore.outbox.relay-delay-ms` (기본 5000, 앱에서 `@EnableScheduling` 필요)
-- 사용 사례: 마이크로서비스 간 이벤트 연동(Kafka/RabbitMQ), 외부 시스템 웹훅, 감사 로그 적재
-
-### 6.1.2 도메인에서 JPA 걷어내기 (`mapping: xml`)
+### 6.1.1 Transactional outbox
+> **Works in:** ddd, hexagonal · **Not in:** layered (not generated)
 
 ```yaml
 config:
-  mapping: xml          # JPA 매핑을 META-INF/orm.xml 로 (기본값: 어노테이션)
+  outbox: true          # send domain events through an Outbox (default: false)
 ```
 
-- 헥사고날의 "안쪽은 기술을 모른다" 를 지킵니다: 도메인 클래스(엔티티·Base·행위 클래스·임베더블·
-  불변식 리스너)에서 `jakarta.persistence` 와 Hibernate 어노테이션을 **모두 걷어내고**, 같은 매핑을
-  `src/main/resources/META-INF/orm.xml` 에 씁니다 (JPA 가 자동으로 읽는 파일 - 설정 불필요).
-- 변경 감지, `@Version`, 지연 로딩, 생명주기 콜백은 그대로입니다 (JPA 표준 XML).
-- 함께 옮겨지는 것: enum 의 DB 변환기 -> `persistence` 네임스페이스의 `XxxConverter`, 조회 메타 클래스
-  `Q` -> `persistence` 네임스페이스. 멤버 삭제 검사의 프록시 풀기는 런타임 `Proxies.real()` 로.
-- 개발자 소유 행위 클래스(`SalesOrder`)의 `@Entity`/`@Table`/`@DynamicUpdate` 도 걷어냅니다 (나머지 코드는 그대로).
-- Hibernate 전용 기능: `@DynamicUpdate` 는 XML 형태가 없어 빠집니다(모든 컬럼 UPDATE). `@Formula`, Envers
-  (`@Audited`) 등은 클래스에 남기고 경고합니다.
-- **남는 의존**(메타데이터 수준): Spring Data 의 감사 어노테이션(`@CreatedDate` 등)과 도메인 이벤트 발행
-  (`@DomainEvents`), enum 의 JSON 코드 변환(Jackson). 도메인 패키지에 `jakarta.persistence`, `org.hibernate` 는 없습니다.
-- **Kotlin**: 클래스를 열어 주는 all-open/no-arg 플러그인은 `@Entity` 를 보고 동작하므로, 이 모드에서는 도메인
-  클래스에 대신 붙는 `@io.elasticore.springboot3.entity.PersistentModel` 을 등록해야 합니다 (안 하면 클래스가
-  final 이 되어 지연 로딩 프록시가 동작하지 않습니다).
+- In the DDD/hexagonal bundles, when there is a root that declares `@event`, each domain gets
+  `<Domain>OutboxMessage` / `OutboxRepository` / `OutboxRecorder` / `OutboxRelay`
+- The event is recorded in the **same transaction** as the change, and after the commit it is sent through the application's `OutboxPublisher` bean
+- Send interval: `elasticore.outbox.relay-delay-ms` (default 5000; the app needs `@EnableScheduling`)
+- Use cases: event integration between microservices (Kafka/RabbitMQ), webhooks to external systems, collecting audit logs
+
+### 6.1.2 Removing JPA from the domain (`mapping: xml`)
+> **Works in:** v3, Kotlin, JPA · **Not in:** 2.x-compatible output (output = 'v2'), 2.x generator - the classes keep their annotations and no orm.xml is written (not generated)
+
+```yaml
+config:
+  mapping: xml          # JPA mapping in META-INF/orm.xml (default: annotations)
+```
+
+- It keeps the hexagonal rule "the inside knows no technology": it **removes all** `jakarta.persistence` and Hibernate annotations from the domain classes (entity, Base, behavior class, embeddable,
+  invariant listener), and writes the same mapping to
+  `src/main/resources/META-INF/orm.xml` (a file JPA reads automatically - no setting needed).
+- Dirty checking, `@Version`, lazy loading and lifecycle callbacks stay as they are (standard JPA XML).
+- Also moved: the DB converter of an enum -> `XxxConverter` in the `persistence` namespace, the query meta class
+  `Q` -> the `persistence` namespace. The proxy unwrapping in the member delete check uses the runtime `Proxies.real()`.
+- It also removes `@Entity`/`@Table`/`@DynamicUpdate` from the developer-owned behavior class (`SalesOrder`) (the rest of the code stays).
+- Hibernate-only features: `@DynamicUpdate` has no XML form, so it is dropped (UPDATE of all columns). `@Formula`, Envers
+  (`@Audited`) and the like stay on the class, with a warning.
+- **Remaining dependencies** (metadata level): the auditing annotations of Spring Data (`@CreatedDate` and so on), publishing of domain events
+  (`@DomainEvents`), and the JSON code conversion of an enum (Jackson). The domain package has no `jakarta.persistence` or `org.hibernate`.
+- **Kotlin**: the all-open/no-arg plugins that open classes work by looking at `@Entity`, so in this mode you must register the
+  `@io.elasticore.springboot3.entity.PersistentModel` that is put on domain classes instead (otherwise the classes become
+  final and lazy loading proxies do not work).
   ```groovy
   allOpen { annotation 'io.elasticore.springboot3.entity.PersistentModel' }
   noArg   { annotation 'io.elasticore.springboot3.entity.PersistentModel' }
   ```
-- Envers(`@Audited`)를 쓰는 도메인은 그 어노테이션이 남으므로, 생성되는 아키텍처 테스트가 `org.hibernate.envers` 는 허용합니다.
-- 사용자가 만든 `META-INF/orm.xml` 이 있으면 덮어쓰지 않고 `META-INF/elasticore-orm.xml` 에 쓰고
-  `spring.jpa.mapping-resources` 설정을 안내합니다.
-- 사용 사례: 도메인 모델 단위 테스트를 JPA 없이, 헥사고날 규칙을 아키텍처 테스트로 강제(`archTest`), 규제 산업의 계층 분리 감사
+  With `runtimePackages` in the build (`elasticore-rule-guide.md`), the classes carry the mapped name - for
+  `'io.elasticore.springboot3': 'com.acme.runtime'`, `@com.acme.runtime.entity.PersistentModel` - and the two lines name that one.
+- A domain that uses Envers (`@Audited`) keeps that annotation, so the generated architecture test allows `org.hibernate.envers`.
+- If a `META-INF/orm.xml` made by the user exists, it is not overwritten; the mapping is written to `META-INF/elasticore-orm.xml` and
+  the `spring.jpa.mapping-resources` setting is shown.
+- Use cases: unit tests of the domain model without JPA, enforcing hexagonal rules with an architecture test (`archTest`), layer separation audits in regulated industries
 
-### 6.1.3 아키텍처 테스트 (`archTest: true`)
+### 6.1.3 Architecture test (`archTest: true`)
 
 ```yaml
 config:
-  archTest: true        # 헥사고날 경계를 ArchUnit 테스트로 (기본값: false)
+  archTest: true        # test the layer boundaries with ArchUnit (default: false)
 ```
 
-- `src/test/java/<기본 패키지>/<Domain>ArchitectureTest.java` (Kotlin 은 `src/test/kotlin`) 를 **처음 한 번** 생성합니다.
-  네임스페이스로 계층을 읽습니다: 도메인(`entity`, `enumeration`, `event`, `domainService`, `domainRepository`),
-  애플리케이션(`service`, `dto`, `inboundPort`, `queryPort`), 어댑터(`control`), 영속성(`persistence`, `repository`).
-- 규칙: 도메인은 바깥 계층에 의존하지 않음 / 애플리케이션은 어댑터·영속성 클래스에 의존하지 않음(포트로만) /
-  도메인은 웹을 모름 / (`mapping: xml` 이면) 도메인은 `jakarta.persistence`·`org.hibernate` 를 모름.
-- 테스트 의존성이 필요합니다: `testImplementation 'com.tngtech.archunit:archunit-junit5:1.3.0'`
-- 사용 사례: 코드 리뷰 없이도 계층 위반을 빌드에서 차단, 팀 합류자에게 경계를 코드로 전달
+- It first writes `src/test/java/<base package>/<Domain>ArchitectureTest.java` (`src/test/kotlin` for Kotlin) **once**, then keeps it in step like every file generated once (below).
+  It reads the layers from the namespaces: domain (`entity`, `enumeration`, `event`, `domainService`, `domainRepository`),
+  application (`service`, `dto`, `inboundPort`, `queryPort`), adapter (`control`), persistence (`persistence`, `repository`).
+- Where the namespaces name their layers by segment under the base package - `namespace: { base: ... }` lays them out so:
+  `domain.model`, `application`, `adapter.in.web`, `infrastructure.persistence` - the packages your own code adds there are
+  read too, by their first segment after the base: `domain.*` with the domain, `application.*` with the application, and
+  outside both `adapter.*`, `infrastructure.*` and the first segments of `control`, `repository` and `persistence`
+  (`interfaces`, say); `adapter.out.*` goes with persistence (the outbound side). A
+  hand-written `domain.policy` class that uses `infrastructure.mail` then fails the test. A package it cannot place
+  (`config`, say) is a DSL warning, once, and is not checked; the base package itself (the application class) and the test
+  sources are left out. A layered layout, whose segments name no layers, is read from the namespaces alone.
+- Once written the file is yours, as every file generated once: one you did not edit takes new package lists on the next
+  build, and an edited one goes through the three-way merge (9-2) - it keeps your rules where they do not overlap.
+  Upgrading to 3.0.261121 or later: a test nobody edited takes the wider lists with no DSL change, so it can now fail where your
+  `domain.*` code uses `infrastructure.*` or `adapter.*`, or `application.*` code uses them past a port. There is no switch for the
+  old lists: move the dependency behind a port the domain or the application declares.
+- Rules for `ddd` and `hexagonal` (the domain's rules include `ddd-aggregate`): the domain does not depend on outer layers / the application does not depend on adapter or persistence classes (only through ports) /
+  the domain does not know the web / (with `mapping: xml`) the domain does not know `jakarta.persistence` or `org.hibernate`.
+- Rules for `layered` (any other selection): the services (`service`, `dto`) do not depend on the web (`control`) / persistence and the entities do not depend on
+  the services or the web - the DTOs (`dto`) and the outbound ports (`port`) are shared and allowed / (with `mapping: xml`) the entities do not know `jakarta.persistence` or `org.hibernate`.
+  The layered services call the repositories and the persistence helper directly, which the hexagon's rule forbids.
+  A layered project whose test an earlier version wrote with the hexagon's rules gets the layered ones by deleting `<Domain>ArchitectureTest` (move your own rules aside first).
+- It needs a test dependency: `testImplementation 'com.tngtech.archunit:archunit-junit5:1.3.0'`
+- Use cases: block layer violations in the build without code review, convey the boundaries to a new team member as code
 
-### 6.1.4 바운디드 컨텍스트 (`context:`, 3.0)
+### 6.1.4 Bounded context (`context:`, 3.0)
+> **Works in:** v3 · **Not in:** 2.x generator (not generated)
 
-blueprint 도메인 하나가 바운디드 컨텍스트 하나입니다. `context:` 를 적은 도메인은 **다른 컨텍스트에서 무엇을 가져다
-쓰는지(`uses`)**, **다른 컨텍스트가 무엇을 써도 되는지(`publishes`)** 를 선언하고, 빌드가 그 경계를 지킵니다.
+One blueprint domain is one bounded context. A domain with `context:` declares **what it takes from other contexts
+(`uses`)** and **what other contexts may use (`publishes`)**, and the build guards that boundary.
 
 ```yaml
 # blueprint/catalog/env.yml
 config:
   context:
-    publishes: [ProductDTO, Unit]   # 다른 컨텍스트가 필드 타입으로 써도 되는 것 (DTO, enum, @embeddable)
+    publishes: [ProductDTO, Unit]   # what other contexts may use as a field type (DTO, enum, @embeddable)
 
 # blueprint/shop/env.yml
 config:
   context:
-    uses: catalog                   # 이 컨텍스트가 기대는 상위(upstream) 컨텍스트들
-    publishes: [OrderPlaced]        # 이벤트도 내보낼 수 있음 (루트 이름 + 이벤트 이름)
+    uses: catalog                   # the upstream contexts this context relies on
+    publishes: [OrderPlaced]        # events can be published too (root name + event name)
 ```
 
-| 상황 | 결과 |
+| Case | Result |
 |---|---|
-| `shop` 의 필드가 `catalog` 의 `ProductDTO` 를 씀 (uses·publishes 둘 다 있음) | 통과 |
-| `shop` 의 필드가 `catalog` 의 엔티티 `Product` 를 씀 (`product: Product @ManyToOne`) | **빌드 실패**: 다른 컨텍스트의 엔티티는 필드 타입이 될 수 없음 — `productId: long` 으로 식별자만 들거나 `catalog` 가 내보내는 DTO 를 씀 |
-| `uses` 에 없는 컨텍스트의 타입을 씀 | **빌드 실패** (`... does not declare it (config.context.uses: catalog)`) |
-| 상대가 `publishes` 를 선언했는데 거기 없는 타입을 씀 (`publishes: []` 는 아무것도 내보내지 않음) | **빌드 실패** (`... which catalog does not publish`) |
-| 상대가 `context:` 는 있지만 `publishes` 를 선언하지 않음 | `uses` 에만 있으면 통과 |
-| 다른 컨텍스트의 프로세스 매니저가 `on: [shop:OrderPlaced]` 로 이벤트를 받음 | 타입과 같은 검사: 받는 쪽 `uses` 에 `shop`, `shop` 이 `publishes` 를 선언했다면 거기 `OrderPlaced` |
-| `publishes` 에 엔티티나 없는 이름을 적음 | DSL 경고 (그 컨텍스트의 이벤트 이름은 정상) |
-| 어느 쪽도 `context:` 가 없음 | 예전과 같음 (이름은 모든 도메인에서 찾고, DDD 번들은 경고만) |
+| A field of `shop` uses `ProductDTO` of `catalog` (both uses and publishes are present) | Passes |
+| A field of `shop` uses the entity `Product` of `catalog` (`product: Product @ManyToOne`) | **Build fails**: an entity of another context cannot be a field type - hold only the identifier with `productId: long`, or use a DTO that `catalog` publishes |
+| It uses a type of a context that is not in `uses` | **Build fails** (`... does not declare it (config.context.uses: catalog)`) |
+| The other side declared `publishes` and the type is not in it (`publishes: []` publishes nothing) | **Build fails** (`... which catalog does not publish`) |
+| The other side has `context:` but does not declare `publishes` | Passes if it is in `uses` |
+| `publishes` lists an entity or a name that does not exist | DSL warning (event names of that context are fine) |
+| Neither side has `context:` | Same as before (names are looked up in all domains, and the DDD bundle only warns) |
 
-- 검사 대상: 엔티티·DTO 필드의 타입(`List<X>` 의 X 포함, `catalog:Product` 처럼 도메인 이름을 붙인 것 포함), DTO 의
-  `@template(...)`, 엔티티의 `@extend(...)`, 프로세스 매니저의 `on: [shop:OrderPlaced]` (`elasticore-dsl-guide.md` 의
-  "프로세스 매니저"). 두 도메인에 같은 이름이 있으면 어느 쪽인지 정할 수 없어 검사하지 않습니다
-  (로더가 따로 경고). 3.0 규칙 엔진(`elcore3`)이 생성 전에 검사하고, 실패하면 모든 문제를 한 번에 말한 뒤 빌드를 멈춥니다.
-  2.x 생성기(`elcore`)는 `context:` 를 읽지 않습니다.
-- **컨텍스트 지도**: 어느 도메인이든 `context:` 를 적으면 `blueprint/context-map.md` 가 생깁니다 (Mermaid 그림 —
-  GitHub 에서 그대로 보임). 화살표는 쓰이는 쪽(upstream)에서 쓰는 쪽으로, 건너가는 타입·이벤트 이름이 붙습니다.
-  `elasticore-template-ddd` 의 `catalog`·`shop`·`billing` 이 예시입니다 (`billing` 이 `shop:OrderPlaced` 를 받음).
-- 사용 사례:
-  - 모놀리식 안에서 도메인끼리 엔티티를 직접 엮어 경계가 무너지는 것을 빌드에서 막기 (나중에 서비스로 떼어낼 때 비용 감소)
-  - AI 가 DSL 을 고칠 때 다른 컨텍스트의 엔티티를 끌어다 쓰는 실수를 즉시 거절
-  - 컨텍스트끼리는 이벤트로만 이어지게 하기 (주문이 들어오면 청구 컨텍스트가 영수증 발행) — 무엇을 내보내는지가
-    `publishes` 한 줄에 남음
-  - 팀/조직 경계와 컨텍스트를 맞추고, `context-map.md` 로 의존 관계를 문서화
+- What is checked: the types of entity and DTO fields (including the X in `List<X>`, and those with a domain name such as `catalog:Product`), the DTO's
+  `@template(...)` and the entity's `@extend(...)` - not the classes your own code imports (a listener of another context's
+  event, `elasticore-dsl-guide.md` 8). If two domains have the same name, it cannot tell which one is meant, so it does not check
+  (the loader warns: a type name is unique across domains - rename one). The 3.0 rule engine (`elcore3`) checks before generation, and on failure it reports all problems at once and then stops the build.
+  The 2.x generator (`elcore`) does not read `context:`.
+- **Context map**: if any domain has `context:`, `blueprint/context-map.md` is created (a Mermaid diagram -
+  GitHub shows it as it is). Arrows go from the side that is used (upstream) to the side that uses it, labeled with the type and event names that cross.
+  `catalog`, `shop` and `billing` of `elasticore-template-ddd` are the example (`billing` receives `shop:OrderPlaced`).
+- Use cases:
+  - Stop domains inside a monolith from tying entities together directly and breaking the boundary, in the build (less cost when you split out a service later)
+  - Refuse at once the mistake of an AI pulling in an entity of another context when it edits the DSL
+  - Connect contexts only by events (when an order comes in, the billing context issues a receipt) - what is published is
+    left in the one `publishes` line
+  - Match contexts to team or organization boundaries, and document the dependencies with `context-map.md`
 
-### 6.2 테스트 코드 생성
+### 6.1.5 GraphQL API (`graphql:`, 3.0)
+> **Works in:** v3 (JPA and MyBatis; Java and Kotlin; Spring Boot 3 and 4) · **Not in:** 2.x generator
 
 ```yaml
 config:
-  testCode: "true"      # 테스트 코드 자동 생성 (기본값: "false")
+  graphql:
+    enable: true          # a GraphQL controller beside each REST one (default: false)
+    mutations: true       # false: queries only
+    path: /graphql        # spring.graphql.path; every domain that names one names the same
 ```
 
-- `"true"` 설정 시 JUnit 5 + Mockito 기반 서비스 단위 테스트 자동 생성
-- 복합 키(Composite Key) 엔티티도 자동으로 올바르게 처리
-- 모든 필드 타입에 대한 샘플 데이터 자동 생성
-- CRUD 및 검색(List/Page) 메서드에 대한 완전한 테스트 커버리지 제공
+- For each entity the REST API serves (`@expose` with a key; under the ddd and hexagonal bundles, each root) it generates
+  `<Entity>GraphQlController` in the `control` package. It calls the same service (the use case, in the hexagon), so access,
+  validation, invariants, `@deleted` and the lifecycle hold as they do for REST.
+- Operations are named after the entity: `member(memberId)`, `members(search)` (a page when the search DTO pages),
+  `createMember(input)`, `updateMember(input)`, `deleteMember(memberId)`, and one mutation per command (`shipOrder(orderId, command)`).
+  `@readonly`, `@expose(methods=...)` and `@restExclude` take away the same operations as on REST.
+- **The schema is written by the build, from the compiled classes**: after compiling, `elcoreGraphQl` reads the controllers and the
+  DTOs they take and answer, and writes `src/main/resources/graphql/<domain>.graphqls` (the domain's `extend type Query/Mutation`
+  and the types only it uses) and `elasticore.graphqls` (root types, scalars, types several domains use). A field is in the schema
+  because the class has it: a value object without setters, a `@JsonProperty(access = WRITE_ONLY)` password (sent, never answered) and
+  the scalars `Long`, `BigDecimal`, `Date`, `DateTime`, `Money` and so on follow the class. Then every `.graphqls` under `graphql/` -
+  your own files too - is built into one schema; if it does not build, the build stops with the file and the reason.
+- Refusals are GraphQL errors with the REST status and code in `extensions`: `NOT_FOUND` 404, `FORBIDDEN` 403, `BAD_REQUEST` 400,
+  `CONFLICT` 409 (a duplicate, a stale version, a state that does not allow the command), `UNPROCESSABLE` 422. A refusal of
+  the database or MongoDB says only its kind - code `unique`, `referenced`, `required`, `check`, `conflict` or `stale`, with
+  the REST API's sentence - never the driver's text, which names the SQL, the index and the value.
+- Several domains share one schema and one endpoint: different `path` values, or an entity of the same name served by two such
+  domains, stop the build (`elcore3`) naming both domains. In your own `.graphqls`, write `extend type Query`, not `type Query`.
+- Dependencies: `implementation 'org.springframework.boot:spring-boot-starter-graphql'`
+  (tests: `testImplementation 'org.springframework.graphql:spring-graphql-test'`).
+- Not yet: subscriptions, the cursor (Connection) page, a TypeScript client for GraphQL.
+- Use cases: a screen that wants one round trip for a page of orders with their lines; a partner who prefers GraphQL beside the same REST
+  API; an AI or BI tool that reads the schema to write its queries.
+- Example: `shop` and `billing` of `elasticore-template-ddd` (`GraphQlApiTest`), `shop` of `elasticore-template-kt` (`ShopGraphQlTest`).
 
-생성된 테스트 파일은 `src/test/java/` 하위에 서비스 패키지 경로로 배치된다.
+### 6.2 Test code generation
+> **Works in:** `"true"`: 2.x generator, 2.x-compatible output (output = 'v2'), Kotlin; `"contract"`: v3 Java and Kotlin - every architecture, JPA, MyBatis, MongoDB · **Not in:** `"true"`: v3 Java (layered, ddd, hexagonal), MyBatis (mode: mybatis) (not generated), MongoDB (mode: mongo) in Kotlin (warning, not generated); `"contract"`: 2.x generator (not generated), 2.x-compatible output (warning, not generated)
+
+```yaml
+config:
+  testCode: "true"      # "true": service unit tests; "contract": the contract tests (6.2.1); default "false"
+```
+
+- With `"true"`, JUnit 5 + Mockito service unit tests are generated - for 2.x code (`output = 'v2'`) and for Kotlin; the v3 Java bundles and MyBatis write none
+- Composite Key entities are handled correctly too
+- Sample data is generated for every field type
+- Complete test coverage for CRUD and search (List/Page) methods
+
+The generated test files are placed under `src/test/java/` at the path of the service package.
+
+**Testing a method of your own in `*Service`.** The generated tests do not cover it. A method that writes needs `@Transactional`
+of its own (the CoreService is `readOnly = true`, JPA and MyBatis), and a test transaction - `@Transactional` on the test class -
+hides a missing one: test it with `@Transactional(propagation = Propagation.NOT_SUPPORTED)` or through the HTTP API, on the
+database you deploy to (H2 does not refuse the write). `elasticore-dev-guide.md`, "Methods of your own in `*Service`".
+
+#### 6.2.1 Contract tests (`testCode: "contract"`, 3.0)
+
+Tests of what the DSL declares, over the project's own API. `"contract"` writes these and nothing else - no Mockito, no service
+unit test; `"true"` keeps its meaning, and a model without `"contract"` generates exactly what it did.
+
+| The DSL says | The test |
+|---|---|
+| a move of `states:` | allowed from each state it lists: 2xx, the state moved, a `@stamp` of the state entered set; refused from each other state a row can reach: 409 `state.<Entity>.<field>.<command>`. A new row starts in `initial`. A parameter of the command named as the field that holds a reference's key, of its type (`boardId` of `board: Board`), is sent the key of a row the test makes first, as a row that needs one makes it |
+| `!` (required) | sent as null: 400, the field, `NotNull` |
+| `string(n)`, `@length` | n characters pass, n + 1 are refused: 400 `Size` (and the least length, where one is given) |
+| `@min`, `@max` | the bound passes, one step past it is refused: 400 `Min` / `Max` (`DecimalMin` / `DecimalMax` on a decimal) |
+| `@pattern` | a value made from the expression - checked with it - passes, one that does not match is refused: 400 `Pattern`. A password's rule - `^` then lookaheads `(?=.*X)`: a value with a character of each X passes, one that matches the rest but misses one is refused |
+| `@notblank`, `@email` | text passes, blank text (`"   "`) is refused: 400 `NotBlank`; an address passes, the address without its `@` is refused: 400 `Email` |
+| `@past`, `@future` | on a date, a datetime or a timestamp: a year ago (from now) passes; past now the other way is refused - a date by two days (a midnight during the request leaves it past), a datetime or timestamp by one: 400 `Past` / `Future` (`PastOrPresent`, `FutureOrPresent`), read from the clock when the test runs |
+| `@minsize(n)` | n members pass, n - 1 are refused: 400 `Size` |
+| `@invariant` | `price > 0`, `items.size > 0`, `notNull`, `notEmpty`: the boundary passes, one past it is refused: 422 `invariant.<Entity>.<rule>` |
+| `@access` | each operation the API serves - read, search, create, update, delete, each command - at its entry, else `*`, else `admin`: a caller each term lets in passes (2xx; a search finds the row); a visitor is refused 401 `not-signed-in`, a caller of a role no term lets in 403 `forbidden`, and where `owner` is a word a caller on another's row 404 `not-found` (a search does not find it). `REP&owner` refuses another role on a row of theirs and a REP on another's; `owner\|MANAGER` lets in either. A visitor's create of a row keyed by its owner (`@owner` the key the request chooses) is refused 401, as the service does |
+| `@Mask` (an env.yml `@dto:` annotation) | a value of the mask's shape is sent - a phone of three groups, an address, enough digits: the read and the search show what the field's `MaskType` makes of it (its `apply`, as the generated update compares it). The masked text sent back by an update (`PUT`) keeps the stored value, a new value replaces it (issue 270) - read past the application (`JdbcTemplate`, `MongoTemplate`), else found by an `@encrypt @search(eq)` search |
+| `@encrypt` | the column holds no plain value and decrypts to the value sent; the API answers the value. With `@search(eq)`: a search by the value finds the row, one by another value does not |
+| `export` in `@expose(methods)` | two rows of the test's own, sharing a text the search finds them by (where it takes none, every row the caller may see): the file of `POST .../export` (CSV) holds the rows the search answers with the same body - as many as it matches, in its order, sorted by the key (`sortCode` `<key>-`), which every response shows. With `elasticore.export.max-rows` at that many rows they are written; at one fewer the export is refused 400 `export.too-many-rows` before anything is written - a problem, no file |
+
+- Files: `<Domain>ContractSupport` and a `<Entity>ContractTest` for each entity the API creates, in `src/test/java/<base package>/`
+  (`src/test/kotlin` for Kotlin). Written once, then merged when the DSL changes - kept where you changed them - as the architecture test.
+- Every request goes through the support class: `request(builder)` is what every request gets added - nothing as generated; a
+  CSRF cookie and header go there - and `signIn()` how a test signs in. Where an operation asks who is calling (`@access`), it signs in
+  an administrator made for the test as the application itself, through the generated sign-in (`@signin`); without a generated
+  sign-in the requests run as the application (`CurrentUser.runAsSystem`), and no test of `@access` is written.
+  The support class's comment says why there is none: the run has no `@signin`, or its principal cannot be built - with the
+  summary's reason (`Member (signing in): password: ...`, a `@pattern` the generator cannot sample, say).
+- The tests of `@access` sign in principals of their own: `signIn(role)` makes one as the application itself, with that role in the
+  `@signin` entity's role field (`"M"` for `UserRole.MANAGER` written `@json(code)`), signs it in through the generated sign-in and
+  returns a `Caller` - its key, which a row's `@owner` holds, and its session; `sentBy(caller, ...)` sends a request as it, or as a
+  visitor for `null`. A sign-in's session is kept with the cookies the sign-in answers with, and both are sent (`perform`,
+  `sentBy`): under Spring Session (`spring-session-jdbc`, ...) the signed-in session is the one its `SESSION` cookie names, not the
+  container's; where the container keeps the sessions there is no cookie and nothing more is sent.
+  A support class an earlier version wrote (before 3.0.261126) takes these lines by the merge (`MERGED(your edits kept)`); one whose
+  own lines meet them is `KEPT`, and the run says where - copy the `cookies` lines over from `build/elasticore/contract/` by hand.
+  A row of a caller's is made by the administrator - as the application itself (`asTheSystem`) where no
+  administrator signs in - with the owner sent, or by the caller where the server sets `@owner`; the `@signin` entity's own row is
+  the caller's. Sign in your way in `signIn(role)`. A support class of yours kept by a merge without these members gets no test of
+  `@access` (the build never breaks): the summary names the member, and `build/elasticore/contract/` holds the version generated.
+- Callers your sign-up makes: write `newSignInRow(role)` in the support class - Java `protected Map<String, Object>
+  newSignInRow(String role) throws Exception`, Kotlin `protected fun newSignInRow(role: String?): Map<String, Any?>`, at the end of the
+  class. It makes the row of a caller of that role your way (your service, as your sign-up makes one) and answers its login, its plain
+  password and its key: `obj("email", email, "password", "Secret-1", "memberId", id)`. `role` is the role field's value as a request
+  sends it (`null`: a caller of no role), and it runs as the application itself. Where the run finds it in your support class, on
+  disk, `signIn()` and `signIn(role)` sign in the rows it makes through the generated sign-in - instead of rows built from the model,
+  even where those could be - and the tests of `@access` are written, also where the API takes no create (`@expose(20,
+  methods="read,search,update")`). It is not generated and not an interface: without it the build is as it was, and where no
+  principal can be built from the model the summary and the support class's comment say what to write (`Member (signing in): its API
+  takes no create, ... - to sign callers in, write protected Map<String, Object> newSignInRow(String role) ...`). The tests still say
+  what each entry expects. Another signature is not read as it. `elasticore-template-ddd`'s `forum` domain does so.
+- Rows your code makes (issue 358): write `new<Entity>Row()` in the support class - Java `protected Map<String, Object>
+  newNoticeRow() throws Exception`, Kotlin `protected fun newNoticeRow(): Map<String, Any?>`, at the end of the class, as
+  `newSignInRow`. It makes a row of that entity your way (your service, as your code makes one) and answers it with its key:
+  `obj("noticeId", notices.save(notice).getNoticeId())`; it runs as the application itself, so `create=none` lets it in.
+  Where the run finds it in your support class, on disk, every row of that entity a test needs is the one it makes, not one a
+  `POST` of the model's row makes - the rows of the `@access` tests (read, search, update, delete, commands, the moves of
+  `states:`) and the rows other entities point to. Its fields are checked through `PUT`
+  (`assertUpdated(put(NOTICE, obj("noticeId", id, "title", text(50))))`, then 51 characters refused 400 `Size`) where the API
+  takes an update; `!` (`NotNull`) is not - an update keeps what it does not send. What only a create of the model's row checks:
+  a create let in, `@invariant`, where a new row starts, `@Mask`, `@encrypt`, the export - is not written, and counted. Use it for an
+  entity whose API takes no create (`create=none`: a log the server writes, a record another entity's command makes) and for one whose
+  `beforeSave` refuses the row the model builds (422: a record only made for a parent in a certain state). Without it the tests are
+  as they were; where the API takes no create (`create=none`) no test that needs such a row is written - it could only abort - and
+  the summary says what to write (`AccessLog: its API takes no create (create=none), so no row of it is made to test its fields
+  and @access with - to have them written, write protected Map<String, Object> newAccessLogRow() throws Exception in
+  ForumContractSupport: ...`). Only a `protected` one is read - a private helper of that name stays yours. It is not generated
+  and not an interface. `elasticore-template-ddd`'s `forum` domain does so (`Notice`, `AccessLog`).
+- `create=none`, `update=none`, `delete=none` (any operation whose every term says `none`): a visitor and a caller of another role
+  are refused as for any entry, and the administrator too - 403 `forbidden`, as `AccessPolicy` answers it; update and delete on a
+  row `new<Entity>Row()` made (or a create made, where it is open).
+- Nobody signed in: the rows of an `@owner` entity are made by the application itself, without their owner (the server sets `@owner`
+  from who is calling). The summary counts each such entity (`Verification: its rows are made without their owner (@owner(memberId))
+  - ...`), and a 5xx answer on one of its rows - a row a test needs, a step, the move - aborts the test with the reason (`withoutOwner`),
+  since the application's own code may need the owner; any other answer is checked as ever (a 409 where the move is allowed fails).
+- Not tested of `@access`, counted in the summary and listed in the support class's comment: no principal to sign in, a role the
+  role field cannot hold, a term of two roles (`REP&MANAGER` - a session holds one), `owner` where `@owner` names no field, an entry
+  not read (`read=owners`), a delete or a command no sequence of commands brings a new row to, a row of a caller's that cannot be
+  made, a search that takes no key, a composite key (create only), a visitor's create that clears a required `@owner`.
+- `@Mask` and `@encrypt`: the support class reads a row back (`read`), searches (`search`), updates (`put`), reads what is stored past
+  the application (`stored`: `JdbcTemplate`, after the JPA transaction is written out; `MongoTemplate`) and decrypts it (`decrypted`, with
+  the application's key - give the tests test-only keys of their own, made for the run as the samples' `TestCryptoKeys` makes them).
+  Not tested, counted and listed in the support class's comment: a composite key, the key, a field a request does not write, one no value
+  the generator builds fits with a change the mask shows (`string(2)` masked `EMAIL`) or with a second value (a `@pattern` of one), no read
+  (`@expose methods`; the search where it takes neither the key nor the field, or answers with a `@searchResult` DTO), no update of the
+  field (a root its commands change; `@editable` opens it to `PUT`), a `@pattern` field sent back (it may refuse the masked text), an inherited
+  field, a `@rollup` entity or a name not written plainly (the column is not read), an `@encrypt @search(eq)` field the search does not take.
+  A value the mask writes as it is aborts the test. A kept support class without these members gets none of them.
+- The export: the support class sends the body (`exportOf`) and the search (`searched`), and sets `elasticore.export.max-rows` for one
+  request in the application's `Environment` (`exportAtMost` - the export reads it at each request, so tests run in parallel would
+  see it too: run these one at a time); the file's rows are told apart by the key alone (`columns`, `headers`). Not tested, counted
+  and listed in the support class's comment: a controller without `POST /export` (a rule set leaves it out, or the controller is yours
+  without it), a composite key, a `@searchResult` DTO without the key, the order where the API takes no search. A kept support class
+  without these members gets none of them. More rows than the application exports, or rows written meanwhile where nothing narrows
+  the search (a second search or export answers otherwise), abort the test rather than fail it.
+- The support class carries `@SpringBootTest` + `@AutoConfigureMockMvc` (and `@Transactional`): every test class extends it, so Spring
+  starts the application once for the suite, and the JPA and MyBatis tests roll their rows back. Spring finds the application above
+  the tests' package; where it would not, the build names the project's one `@SpringBootApplication` - else name it there.
+- The JPA and MyBatis tests write an in-memory H2 of their own, whatever datasource the application names: the support class's
+  `@SpringBootTest` properties set its URL and driver, and over JPA Hibernate makes the tables (`ddl-auto=create-drop`, Flyway and
+  Liquibase off); over MyBatis the schema is the application's (`spring.sql.init`, Flyway). Change them there for another database.
+  A table H2 cannot make - a column `@columnDef('jsonb')` or `xml` - is counted as skipped.
+- Each test makes its own rows: what the model requires, a row a reference names first (through its own API), and a value of its
+  own for each row where one must be unique (`@unique`, a unique index, the key): text, a pattern's value varied, a number in steps.
+  It never depends on the seeded data - only the export's tests count rows, compared with the search or the export itself, never with a
+  number - and it checks the status and the problem's `code` (and the field) - never the message, so a translated API passes.
+- A row the generator cannot build is counted in the build's summary:
+  `contract tests: 70 written, 2 skipped (Receipt: its API takes no create (@expose methods), so no row is made to test; ...)`.
+  A refusal at run time by a rule of the application's own - a check its code makes, a unique value taken - aborts the test with
+  the reason (`Assumptions.abort`, and printed, since a Gradle XML report keeps no reason). A refusal the model declares - a field
+  (`invalid`), an invariant, a state - fails it, on a row the test needs as on the one it checks; so does a 5xx.
+- `testCode` is read exactly: `"true"`, `"contract"` or `"false"`; another value (`"Contract"`, `"contracts"`) is a DSL warning.
+- MongoDB: the tests run on the server `ELASTICORE_IT_MONGODB_URI` names (`mongodb://host:port`, database `elasticore_contract`) and are
+  skipped without it; their rows stay, with unique values.
+- Covered: the field constraints, `@access`, `@Mask` and `export` in every mode, language and architecture (`@encrypt` where it is:
+  not MongoDB); the lifecycles and the invariants where they are written - ddd and hexagonal, JPA and MyBatis, Java and Kotlin. Not
+  yet: the `delete:` states of a lifecycle as a test of their own, a member's own constraints. A fractional bound of a float (`@max(0.1)`) is counted as skipped:
+  a float holds no exact 0.1, and its check compares it widened to a double. So are a `@past` / `@future` time of day (past or
+  future by the hour the test runs at), a lookahead the rest always holds (`@pattern('^(?=.*\\d)\\d+$')`: nothing matches the rest
+  and misses it) and any other lookaround - a negative lookahead, a lookbehind, a lookahead further in.
+  A mark the DTO does not write is not tested: `@notblank` on a field the server sets (`@readonly`), which a request cannot send.
+- Test dependencies, not added for you: `testImplementation 'org.springframework.boot:spring-boot-starter-test'` and, over JPA and
+  MyBatis, H2 (`testRuntimeOnly 'com.h2database:h2'`); on Spring Boot 4 also `spring-boot-starter-webmvc-test`.
+- Change a test where you changed a rule on purpose, and a row's builder (`newPurchaseOrder()`) where the application needs more than
+  the model says: the pet store's `PurchaseOrderContractTest` adds a delivery address, without which its `place` refuses the order.
+- Examples: `elasticore-template-ddd` (Java, hexagonal, JPA; `Subscriber` `@encrypt`, `@Mask`), `-ddd-mybatis` (MyBatis; `Customer.phone`
+  masked), `-kt` (Kotlin; `cancel=owner|LEAD`, `bill=LEAD&owner`; `Agent.phone` `@encrypt(digits) @s(eq)` masked), `-mongo` and `-kt-mongo`
+  (`Customer.email` masked), the pet store (Spring Boot 4, sign-in; `read=owner|MANAGER`, `delete=MANAGER&owner`). Exported (`export`):
+  the pet store's `Item` and `PurchaseOrder`, `-kt`'s `Ticket`, `-ddd-mybatis`'s, `-mongo`'s and `-kt-mongo`'s `Customer`.
 
 ---
 
-## 6-2. 참조 컬럼 이름·관리자 역할 (3.0)
+## 6-2. Reference column name and admin role (3.0)
+> **Works in:** ddd, hexagonal for `referenceColumn`; v3, Kotlin for `adminRole` · **Not in:** layered for `referenceColumn` (warning); 2.x-compatible output (output = 'v2'), 2.x generator for `adminRole` (not generated)
 
 ```yaml
 config:
-  referenceColumn: short   # 다른 애그리거트 참조 컬럼: customer_id (기본: 2.x 식 customer_customer_id)
-  adminRole: ADMIN         # @access 의 admin 수준이 확인하는 역할 이름 (기본 ADMIN)
+  referenceColumn: short   # column for a reference to a root of another kind: customer_id (default: the 2.x style customer_customer_id)
+  adminRole: ADMIN         # role name that the admin level of @access checks (default ADMIN)
 ```
 
-- `referenceColumn: short` - DDD 번들의 식별자 참조(`customerId`)가 쓰는 컬럼 이름을 필드 이름 그대로
-  (`customer_id`) 만듭니다. **새 프로젝트용** 입니다: 이미 있는 DB 의 컬럼 이름이 바뀌므로 2.x 에서
-  옮겨오는 프로젝트는 그대로 두거나 마이그레이션과 함께 켭니다.
-- `adminRole` - `SessionCurrentUser.signIn(request, id, "ADMIN")` 처럼 로그인 때 넣은 역할 중 이 이름이
-  있으면 관리자입니다. 엔티티 줄의 `@signin` 으로 생성되는 `signin` 은 그 엔티티의 `role` 필드(또는 `@role` 필드)가
-  `@access(admin)` 인 enum·문자열일 때 그 값을 넣습니다.
+- `referenceColumn: short` - makes the column name used by an identifier reference (`customerId`) of the DDD bundle the field name itself
+  (`customer_id`). A root's reference to its own kind keeps the relation's column. It is **for new projects**: the column names of an existing DB change, so a project
+  moving from 2.x leaves it as it is or turns it on together with a migration.
+- `referenceColumn: field` - the column is the relation field's name + `_id`, for every reference by id: `author: Member` ->
+  `author_id`, `editor: Member` -> `editor_id`, and a root's reference to its own kind too (`parent: Post` -> `parent_id`).
+  A field's own `@db(...)` still wins. Only the table changes: the id field keeps its name (`authorMemberId`). Also for new projects.
+- In layered, `referenceColumn` is not read, and the build says so: `[shop] referenceColumn: short is read by architecture = 'ddd'
+  and 'hexagonal' only - ...` (since 3.0.261120). It is a DSL warning, so `elcoreValidate -Pstrict` fails until you remove the setting.
+- `adminRole` - if the roles put in at sign-in, as in `SessionCurrentUser.signIn(request, id, "ADMIN")`, include this name,
+  the user is an admin. The `signin` generated by `@signin` on an entity line puts that value in when the `role` field (or the `@role` field) of that entity
+  is an enum or string with `@access(admin)`.
 
-## 7. apiPath 설정
+## 6-3. The language of the `--` labels (`labelLanguage`, 3.0)
+> **Works in:** the label file - the v3 bundles of a domain with an API (`@expose`), JPA, MyBatis, MongoDB, Java, Kotlin, every architecture; the refusals that read it - the invariant and lifecycle refusals, which the ddd and hexagonal bundles write (JPA, MyBatis; Java, Kotlin) · **Not in:** layered and MongoDB (no such refusal), 2.x-compatible output (output = 'v2'), 2.x generator
 
 ```yaml
 config:
-  apiPath: "/api/v1"    # Controller의 기본 API 경로 (기본값: "/api")
+  labelLanguage: ko        # the "--" labels of this domain are Korean (optional; a tag as an @label key: ko, pt-BR)
 ```
 
-생성되는 Controller의 `@RequestMapping` 경로에 적용된다:
+- Write the bare language (`ko`, not `ko-KR`): a request with `Accept-Language: ko` looks for `_ko`, and `ko-KR` finds `_ko` too.
+- In a refusal the `--` text becomes the label as it is - a long description reads oddly there; give a short one with `@label(ko=...)`.
+
+- Says which language the DSL's `--` text is in. It applies to the whole domain. The label bundle then gets a file of that
+  language (`i18n/<domain>-labels_ko.properties`) with every label - `@label(ko=...)`, else the `--` text, and for an enumeration
+  its `label_ko` column, else its label column - and a refusal answered in Korean names the field, the entity and the state by them
+  (`elasticore-rule-guide.md`, "Error codes and languages").
+- Without it, a language with no `@label(<language>=...)` gets the field or entity name in those sentences, never the `--`
+  text; English always takes `@label(en=...)` or the name. A value that is not a language tag (`korean`) is a `DSL_WARN` and ignored.
+- Nothing else reads it yet: the `--` text stays the Javadoc, `@Schema(description)`, the column comments and the Ossie description.
+  An export's column titles (6-4), and the enumerations its `labels` names, are read from the same label files.
+
+## 6-4. The rows an export writes at most (`elasticore.export.max-rows`, 3.0)
+> **Works in:** the export of `@expose(methods="...,export")` (`elasticore-annotation-guide.md`), every mode, language and architecture · **Not in:** 2.x-compatible output (output = 'v2'), 2.x generator (no export)
+
+```yaml
+# application.yml - a Spring property of the application, not an env.yml key
+elasticore:
+  export:
+    max-rows: 20000        # default 100000
+```
+
+- An export counts the rows of its search first - the first page's total, the same conditions, access check and `@owner`
+  filter - and refuses one of more rows with 400 (`code: export.too-many-rows`, the count in the detail) before it writes anything.
+- Read on each request; one value for the whole application. An `.xlsx` workbook writes 1,048,575 rows at most whatever it says.
+- The body's `labels` (3.0, issue 289) writes the enumeration columns it names - `"*"`: every one - by their label in the
+  request's language: the `label_<lang>` column (from the label file of that language: `labelLanguage`, `label_en`), else
+  the label column, else the code. It needs no setting; the body is in `elasticore-annotation-guide.md` (export).
+- Example: `ExportLimitTest` of the pet store (`max-rows=10`: the 32 items are refused, a narrower search is written).
+
+## 6-5. Nested rows for the holder's readers (`nestedRows`, 3.0)
+> **Works in:** the v3 bundles - JPA, MyBatis, MongoDB, Java, Kotlin, layered, ddd, hexagonal, and the TypeScript types · **Not in:** 2.x-compatible output (output = 'v2'), 2.x generator
+
+```yaml
+config:
+  nestedRows: public       # keep 3.0's default: a nested DTO only of an entity anyone may read (default from 3.1: readers)
+```
+
+- `readers` (the default from 3.1; 3.0's opt-in, issue 321) - the whole row of another entity (a nested DTO, `product: Product @dtype(ProductDTO)`) is
+  carried when everyone who may read the holder may also read that entity (`read=MANAGER` carries `read=MANAGER`, `read=user` carries `read=user`, nothing carries `owner`).
+  It is in what a read answers (read one, search, export) and sorts; create, update, a command, `me()` and sign-in answer it as `null` (the CoreService's
+  `withoutCarriedRows`); a row a request sends never writes the referenced one. A 3.0 project that said `nestedRows: readers` keeps it; the line can go.
+- `public` (3.0's default) - the row is carried only when anyone may read that entity; otherwise the field is left out with a warning that names the setting.
+- It applies to the whole domain. A project coming from 3.0 sees its responses gain those fields: say `public` to keep them as they were.
+
+## 6-6. What `GET /schema/info` answers (`schemaInfo: model`, 3.1)
+> **Works in:** the v3 bundles - JPA, MyBatis, MongoDB, Java, Kotlin, layered, ddd, hexagonal · **Not in:** 2.x-compatible output (output = 'v2': a `DSL_WARN`, and the endpoint answers as before), 2.x generator
+
+```yaml
+config:
+  schemaInfo: model        # GET .../schema/info answers from the model (optional; unset: as before)
+```
+
+- Without it, `GET /api/<domain>/<entity>/schema/info` answers as it always did, `DTOUtils.getMetaInfo(XxxDTO.class)`: each
+  field of the DTO with its `type` (the Java class name, `enumeration` for an enum), `description` (`@Schema`), `maxSize`
+  (`@Size`) and, for an enum, `enums`. Nothing changes in a project that does not set it, byte for byte.
+- With it, the generator writes `src/main/resources/elasticore/<domain>-schema.json` beside the controllers - regenerated
+  with the model, merged like every generated file and removed when the setting goes; do not edit it, change the DSL -
+  and the controller's one line returns the runtime's answer from that file (`io.elasticore.springboot3.schema.SchemaInfo`).
+  Generated (the pet store's `ItemController`):
+
+```java
+    @Operation(summary = "Retrieve metadata information for ItemDTO")
+    @GetMapping("/schema/info")
+    public ResponseEntity<Map<String, Object>> getMetaInfo() {
+        return io.elasticore.springboot3.schema.SchemaInfo.answer("petstore", "Item");
+    }
+```
+
+  Kotlin writes the same line without the `;`. The `DTOUtils` import goes, since nothing else in the controller uses it.
+- The answer (`metaVersion: 1`, so a screen can rely on its shape) - the pet store's Item, `Accept-Language: en`, shortened:
+
+```json
+{
+  "metaVersion": 1,
+  "language": "en",
+  "entity": {
+    "name": "Item", "domain": "petstore", "label": "Item for sale", "labels": {"en": "Item for sale", "ja": "販売単位"},
+    "path": "/api/petstore/item", "key": "itemId", "dto": "ItemDTO", "searchDto": "ItemSrchDTO"
+  },
+  "fields": {
+    "productName": {"type": "String", "description": "productName", "kind": "String", "label": "productName", "labels": {},
+                    "required": false, "readOnly": true, "html": false},
+    "name": {"type": "String", "description": "name", "maxSize": 30, "kind": "String", "label": "name", "labels": {},
+             "required": true, "maxLength": 30, "readOnly": false, "html": false},
+    "unitCost": {"type": "Money", "description": "단가", "kind": "Money", "label": "Unit cost",
+                 "labels": {"en": "Unit cost", "ja": "単価"}, "required": true, "min": 0.01, "readOnly": false, "html": false},
+    "productId": {"type": "Long", "description": "productId", "kind": "Ref", "label": "productId", "labels": {},
+                  "required": false, "readOnly": false, "html": false,
+                  "ref": {"entity": "Product", "domain": "petstore", "key": "productId",
+                          "search": "/api/petstore/product/search", "display": {"field": "productName", "of": "name"}}}
+  }
+}
+```
+
+- `language` - the language the labels are said in, chosen as the API's error messages choose it (`elasticore-rule-guide.md`,
+  "Error codes and languages"); `null` when nobody chose one (the bundles' own wording).
+- `entity` - `name`, `domain`, `label` (in the request's language), `labels` (every other language the DSL writes it in), `path`,
+  `key` (the key field; a list of names for a composite key), `dto`, `searchDto`.
+- `fields` - every field of the DTO class with the keys it always had (`type`, `description`, `maxSize`, `enums`, the same values
+  as before); each field the DSL declares also says what the model says - the facts the TypeScript client's `XxxFields` is written from:
+
+| Key | What it says |
+|---|---|
+| `kind` | The model's kind of value, in the Ossie export's words: `String`, `Integer`, `Decimal`, `Float`, `Boolean`, `Date`, `Time`, `DateTime`, `DateTimeTz`, `Opaque`; and `Enum`, `Ref` (holds another entity's key), `Money`, `Html`, `List`, `Object` (a value object or a DTO carried inline) |
+| `label`, `labels` | The label in the request's language; the label in every other language the DSL writes it in (`@label(en=...)`) |
+| `required` | A request must carry it (`!`) |
+| `maxLength`, `minLength` | A text's length (`string(30)`, `@length(min=2)`), only where there is one |
+| `min`, `max` | A number's bounds (`@min(0.01)`, `@max(999)`), only where there is one |
+| `readOnly` | No request writes it (`@readonly`, `@ref(...)`, a lifecycle's state, `@compute` ...). A read-only field says no `required`, lengths or bounds |
+| `html` | Markup the server cleans (`@html`) |
+| `options` | An enum's values: `value` (as the JSON sends it), `name` (the constant), `label` (in the request's language), `labels` (`label_ko` ... columns) |
+| `ref` | What the key points at: `entity`, `domain`, `key`, `search` (its `POST .../search`, where its controller serves one - for another domain's entity, as its `@expose` says) and `display` (`{field, of}`) only when the DTO has a field that shows that row, `productName @ref(product.name)` - the model has no other display field |
+
+- A label is said in the request's language: the domain's label file of that language (`i18n/<domain>-labels_<lang>`; with no
+  language chosen, the English file `_en`), else its default file, else the DSL's `--` text, else the field's name. An enum's
+  values are said by the label file of the domain that declares the enum. `labelLanguage` (6-3) gives the `--` text a file of its own language.
+- The answer is `Cache-Control: private`: it is in the caller's language.
+- **Access is not changed.** The controller answers `/schema/info` itself, without the service, so the entity's `@access`
+  does not apply to it - an entity with `read=admin` shows its field list to anyone who reaches the controller, with
+  this setting or without it. To close it, give it a rule of your own, with Spring Security
+  `.requestMatchers(HttpMethod.GET, "/api/*/*/schema/info").hasRole("ADMIN")` (`/api/**/schema/info` is refused by Spring's
+  path patterns: `**` only at the start or the end), or turn the endpoint off with `@expose(..., schema=false)`.
+  `/v3/api-docs` (springdoc) carries the same field list and needs the same rule.
+- Said by the build (`DSL_WARN`): the setting in a domain of the 2.x code; a value other than `model`; a project's own
+  `control.tmpl` without `${schemaInfoAnswer}` (it answers as before); a controller you keep whose `GET /schema/info` does
+  not call `SchemaInfo.answer` - the build names the file and the line to write, or delete the file to have it generated anew.
+- `search` - what `POST .../search` takes, where the controller serves it (left out otherwise) - the pet store's Item:
+
+```json
+"search": {
+  "pageSize": 50,
+  "sortable": ["itemId", "product.name", "name", "description", "imagePath", "unitCost", "productId"],
+  "fields": {"itemId": {"field": "itemId", "op": "eq"}, "name": {"field": "name", "op": "like"},
+             "description": {"field": "description", "op": "auto"}, "imagePath": {"field": "imagePath", "op": "auto"},
+             "unitCost": {"field": "unitCost", "op": "eq"}, "productId": {"field": "productId", "op": "eq"}}
+}
+```
+
+- `search.pageSize` - the page a request gets when it sends none (it may send `pageSize`, and `pageNumber` from 0).
+- `search.sortable` - what `sortCode` / `sortColumn` may name; anything else is a 400. Under MyBatis and MongoDB, only what
+  the query has a column for. `null` under JPA when nothing checks it (your own `interface.sortable`; no response DTO).
+- `search.fields` - each property of the search DTO, named as the request sends it (`xFrom`/`xTo`, an alias, `xEmpty`,
+  `xItem`, `words`): `field` (the entity field it searches; a list for `words`), `op`, `end` (`from` or `to` of a range)
+  and `in: true` (a list of values).
+- `op` - the DSL's word for what the search applies: `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `like` (contains, ignoring
+  case; `%__%` says it too), `%_%` (contains), `__=`, `_%`, `__%`, `%_` (a lone `%` too), `%__`, `in`, `between`, `isnull`
+  (send `true`/`false`), `auto`, `words`. An unknown condition says `eq`, as applied. `null`: it searches by nothing.
+- Under MyBatis and MongoDB these say `null` (the build says why): `@search(words: ...)`, one element of a list (`xItem`),
+  a `@formula`, and (MyBatis) a large value searched by anything but text. MongoDB compares a number or an enum by `eq`,
+  even for a `like`.
+- `actions` - what the caller of this request may do: `read`, `create`, `update`, `delete` and each command (ddd, hexagonal;
+  layered has none), those the controller serves - one it does not serve (`@expose(methods)`, `@readonly`, the update of a
+  root with nothing `@editable`) is left out. The pet store's PurchaseOrder (`read=owner|MANAGER, create=user, cancel=owner,
+  delete=MANAGER&owner`, `ship` the administrator's; its lifecycle moves `ship` and `cancel`, and says `delete: CANCELLED`):
+
+```json
+"actions": {"read": ["owner"], "create": true, "delete": false, "ship": false, "cancel": ["owner", "state"]}
+```
+
+| Caller | `read` | `create` | `delete` | `ship` | `cancel` |
+|---|---|---|---|---|---|
+| A visitor | `false` | `false` | `false` | `false` | `false` |
+| A customer (USER) - the answer above | `["owner"]` | `true` | `false` | `false` | `["owner", "state"]` |
+| A MANAGER | `true` | `true` | `["owner", "state"]` | `false` | `["owner", "state"]` |
+| The administrator | `true` | `true` | `["state"]` | `["state"]` | `["state"]` |
+
+- A value is `true` (allowed), `false` (refused: 401 for a visitor, 403 otherwise - 404 or 403 where an owner-level operation has no `@owner` to compare), or what the row must be: `["owner"]` -
+  a row of the caller's own only (`@owner`; another's is 404, or left out of the search); `["state"]` - only in a state
+  the lifecycle allows (`states:` moves the command, or says `delete:`; otherwise 409); both, `["owner", "state"]`. For
+  one row, the row itself (`customerId`, `status`) or the TypeScript client's `canX(dto)` tells.
+- It is decided per request by the check the service applies: the service's own `AccessPolicy` (the arguments the
+  generator wrote, `adminRole` included) for the `CurrentUser` the service takes - your bean (Spring Security's, say), else
+  the session's. A service that checks nothing (no `@access`, `@owner`, `@password` or `@access(admin)` field) says `true`
+  but for the state; with `@owner` and no `@access` everything is public, as the service applies it. `@owner` on a key the
+  request gives (`@owner(login)`, not generated): `create` is `false` for a visitor. `DELETE /{key}` reads the row first, so
+  it needs `read` too: served alone, `delete` says both; beside `POST .../delete`, it says `delete` alone. A field only the administrator writes
+  (`@access(admin)`) is not an operation, and is not said here.
+- No setting of its own, and still no access on the endpoint: the answer is for whoever asks (a visitor gets `false`, not 401).
+- Example: `SchemaInfoTest` of the pet store (a label in two languages, an enum, a reference and its display, a read-only
+  field, required and lengths, the search's properties and a search by one, and each caller's `actions` with a call it
+  allows and one it refuses, over HTTP).
+
+## 7. apiPath setting
+
+```yaml
+config:
+  apiPath: "/api/v1"    # Base API path of the controller (default: "/api")
+```
+
+It applies to the `@RequestMapping` path of the generated controller:
 ```java
 @RequestMapping("/api/v1/{domainName}/{entityName}")
 ```
 
-**활용 사례:**
+**Use cases:**
 ```yaml
-# API 버전 관리
+# API versioning
 apiPath: "/api/v1"
-# 결과: /api/v1/user/profile
+# Result: /api/v1/user/profile
 
-# 도메인 분리
+# Separate domains
 apiPath: "/api/admin"
-# 결과: /api/admin/user/role
+# Result: /api/admin/user/role
 
-# 마이크로서비스 경로
+# Microservice path
 apiPath: "/services/order-api"
-# 결과: /services/order-api/order/create
+# Result: /services/order-api/order/create
 ```
 
-**주의사항:**
-- 미설정 시 기본값 `/api` 적용
-- 슬래시(`/`)로 시작해야 함
-- 이미 생성된 Controller에는 영향 없음 (재생성 시 적용)
+**Notes:**
+- If not set, the default `/api` applies
+- It must start with a slash (`/`)
+- It does not affect controllers that already exist (it applies on regeneration)
 
 ---
 
-## 7-1. publisher.rules 설정 (3.0)
+## 7-1. publisher.rules setting (3.0)
 
-같은 모델을 어떻게 읽을지 정합니다. **적지 않으면 2.x 와 동일하게 동작합니다.**
+It decides how the same model is read. **If you do not write it, the build's `architecture` and `language` decide** (layered Java: `jpa-springboot-v3` from 3.0.261028-rc3).
 
 ```yaml
 elasticore:
@@ -476,38 +1255,43 @@ elasticore:
       rules: [ddd-springboot]
 ```
 
-### 선택 가능한 번들
+### Available bundles
 
-| 번들 | 내용 |
+| Bundle | Content |
 |---|---|
-| `jpa-springboot` | 기존 레이어드 구조 (적지 않은 것과 동일) |
-| `ddd-springboot` | 집합체 경계, 불변식, 도메인 이벤트, 값 객체 |
-| `hexagonal-springboot` | 위 + 인바운드 포트, 헥사고날 패키지 배치 |
-| `jpa-springboot-kt` / `ddd-springboot-kt` / `hexagonal-springboot-kt` | 위 셋의 Kotlin 판 |
-| `ts-model` | 브라우저용 DTO, enum, 타입 있는 REST 클라이언트 |
+| `jpa-springboot` | The 2.x-compatible layered structure (`output = 'v2'`); layered Java without a setting gets `jpa-springboot-v3` |
+| `ddd-springboot` | Aggregate boundaries, invariants, domain events, value objects |
+| `hexagonal-springboot` | The above + inbound ports, hexagonal package layout |
+| `jpa-springboot-kt` / `ddd-springboot-kt` / `hexagonal-springboot-kt` | The Kotlin versions of the three above |
+| `ts-model` | Browser DTOs, enums, a typed REST client |
+| `mybatis-springboot` | Layered Java on MyBatis (a domain with `mode: mybatis` gets it automatically - section 2.3) |
+| `ddd-mybatis-springboot` / `hexagonal-mybatis-springboot` | The domain model / hexagonal on MyBatis (a domain whose `architecture` is ddd or hexagonal and which has `mode: mybatis` gets it automatically - section 2.3) |
+| `mongo-springboot` | Layered Java on Spring Data MongoDB (a domain with `mode: mongo` gets it automatically - section 2.4) |
+| `mongo-springboot-kt` | The Kotlin version of `mongo-springboot` (a Kotlin domain with `mode: mongo` gets it automatically - section 2.4) |
 
-번들은 개별 룰셋의 이름 목록이므로 직접 조합해도 됩니다:
+A bundle is a list of names of individual rule sets, so you can also combine them yourself:
 
 ```yaml
       rules: [jpa-springboot-kt, ddd-aggregate, ddd-reference, ddd-value-object-kt]
 ```
 
-### 우선순위 (4단)
+### Priority (4 levels)
 
 ```
-1. 도메인    이 env.yml 의 publisher.rules        <- 이 도메인만 예외일 때
-2. 프로젝트  -Delasticore.publisher.rules=...      <- 보통 여기서 한 번
-3. 내장 기본 jpa-springboot                        <- 아무것도 안 적으면 여기
+1. Domain    publisher.rules of this env.yml       <- when only this domain is an exception
+2. Root      publisher.rules of blueprint/env.yml  <- for every domain (3.1, section 1-1)
+3. Project   -Delasticore.publisher.rules=...      <- usually set once here
+4. Built-in default by architecture and language   <- if you write nothing (layered Java: jpa-springboot-v3)
 ```
 
-도메인은 프로젝트 기본값에서 벗어날 때만 선언합니다. 도메인이 20개여도
-`env.yml` 20개를 고칠 필요가 없습니다.
+A domain declares it only when it departs from the project default. Even with 20 domains,
+you do not need to edit 20 `env.yml` files.
 
-`publisher.suppress` 는 다르게 동작합니다 - 누적됩니다. 프로젝트 수준의
-억제 목록에 도메인 수준의 것이 더해집니다.
+`publisher.suppress` behaves differently - it accumulates. The domain-level entries are added to the
+project-level suppression list.
 
-**팀의 규칙을 더할 때**는 위 목록을 대체하지 않고 **더하는** 빌드 설정을 씁니다.
-위에서 어떤 번들이 골라졌든 그 뒤에 붙습니다 (TypeScript 생성에는 붙지 않음):
+**To add your team's rules**, use the build setting that **adds** to the list above instead of replacing it.
+Whichever bundle was chosen above, they are appended after it (not for TypeScript generation):
 
 ```gradle
 elasticore {
@@ -517,85 +1301,110 @@ elasticore {
 dependencies { elasticore project(':acme-rules') }
 ```
 
-지금 도는 규칙과 순서는 `./gradlew elcore3 -PlistRules` 로 봅니다. 자세한 것은 `elasticore-ddd-customize-guide.md`.
+See the rules that are running now, and their order, with `./gradlew elcore3 -PlistRules`. For details, see `elasticore-ddd-customize-guide.md`.
 
-### 주의: 이 설정은 규칙엔진이 읽습니다
+### When the selected rules leave out what the DSL declares
 
-**`publisher.rules` 는 `@ElastiCore` 애노테이션 프로세서가 읽지 않습니다.**
-별도 진입점인 규칙엔진이 읽으므로, 번들을 적어두기만 하면 파일은 설정된 것처럼
-보이고 빌드는 그것을 무시하며 아무 경고도 나오지 않습니다.
+A domain that declares `@access`, `@owner`, `@password`, `states:`, `@stamp`, `commands:`, `@deleted`, `@snapshot` or `@compute`
+while the selected rules do not carry the rule set for it gets a DSL warning, and that part is not generated. For example, a
+hexagonal domain with `publisher.rules: [ossie-export]` and an `@access` entity:
 
-실행 방법은 `elasticore-rule-guide.md` 의 "내 프로젝트에서 규칙엔진
-실행하기" 를 보십시오.
+```text
+[shop] Customer declares @access, @owner and @password (jpa-service-access), which the selected rules do not enforce - nothing is checked, derived or hashed. publisher.rules in env.yml replaces the architecture's bundle rather than adding to it, and its list does not name jpa-service-access. To add rule sets to the bundle, leave publisher.rules out and name them in rules = [...] in the elasticore { } block (-Delasticore.publisher.rules.add=...); to keep the list, name jpa-service-access in it.
+```
 
-### 언어는 별도 스위치입니다
+The end of the warning fits where the selection came from (since 3.0.261124):
 
-번들 이름은 *어떤 규칙을 쓸지*만 정합니다. *어느 트리에 어떤 확장자로 쓸지*는
-러너의 시스템 프로퍼티가 정합니다:
-
-| 언어 | 스위치 |
+| The selection | What the warning tells you to do |
 |---|---|
-| Java (호환) | 없음 |
-| Java (정리 모드) | `elasticore.rules.v3` |
+| A `publisher.rules` list in env.yml, or `-Delasticore.publisher.rules` | The list replaces the bundle: name the rule set in the list, or leave the list out and add the rule set with `rules = [...]` |
+| A list that names `jpa-springboot` (the wizard wrote it before 3.0.261028-rc3) | Take `jpa-springboot` out of the list, and `output = 'v2'` out of the `elasticore { }` block |
+| The 2.x code (`output = 'v2'`) | `elasticore { output = 'v3' }` (`elasticore-migration-guide.md`) |
+| The layered bundle (`jpa-springboot-v3`) | `Declare architecture = 'ddd' or 'hexagonal', or add the rule set.` Instead, for `commands:` (since 3.0.261125): the commands are not served, and the TypeScript client offers none. `states:` and `@stamp` are no longer said here since 3.1 for a plain layered bundle (no `ddd-*`/`hex-*` set added): it writes them in the CoreService (`jpa-service-state`, `elasticore-dsl-guide.md` "Lifecycle", 9.), and a move of `states:` is no `commands:` entry this warning counts |
+| MongoDB, for `commands:` and derived values | MongoDB has no domain-model bundle: they are generated for JPA and MyBatis only. A lifecycle (`states:`) is written in the layered CoreService, over MongoDB too, since 3.1 |
+
+It stays a warning: the build goes on. Before 3.0.261124 the warning always ended with the layered advice, and a list given as
+`-Delasticore.publisher.rules` was not checked at all.
+
+### Warning: the rule engine reads this setting
+
+**`publisher.rules` is not read by the `@ElastiCore` annotation processor.**
+It is read by the rule engine, a separate entry point. If you only write the bundle, the file looks
+configured, the build ignores it, and no warning appears.
+
+For how to run it, see "Running the rule engine in your project" in
+`elasticore-rule-guide.md`.
+
+### The language is a separate switch
+
+A bundle name only decides *which rules to use*. *Which tree to write to and with which extension*
+is decided by the runner's system property:
+
+| Language | Switch |
+|---|---|
+| Java (clean-up mode - the default from 3.0.261028-rc3) | none, or `elasticore.rules.v3` (to state that you chose it) |
+| Java (compatibility - 2.x code) | `elasticore.rules.v2` (in the plugin, `output = 'v2'`) |
 | Kotlin | `elasticore.rules.kt` |
 | TypeScript | `elasticore.rules.ts` |
 
-`rules: [jpa-springboot-kt]` 만 적고 스위치를 켜지 않으면 `.kt` 파일이 나오지
-않습니다. 도메인 초기화 마법사는 이 둘을 함께 정해주므로 어긋나지 않습니다.
+If you write only `rules: [jpa-springboot-kt]` and do not turn the switch on, no `.kt` files are
+produced. The domain init wizard sets both together, so they do not drift apart.
 
-TypeScript 클라이언트(`src/main/ts`)는 서버 코드와 함께 쓰는 두 번째 출력이라 Gradle 플러그인의 `elcore3ts` 태스크가
-씁니다. `build` 는 그 태스크를 부르지 않으므로, 빌드마다 함께 쓰려면 `elasticore { typescriptClient = true }` 를 적습니다
-(`elasticore-rule-guide.md` "TypeScript 클라이언트"). 적지 않았는데 생성된 클라이언트가 있으면 `elcore3` 가 경고합니다.
+The TypeScript client (`src/main/ts`) is a second output used together with the server code, so the Gradle plugin's `elcore3ts` task
+writes it. `build` does not call that task, so to produce it with every build, write `elasticore { typescriptClient = true }`
+(`elasticore-rule-guide.md` "TypeScript client"). If you did not write it but a generated client exists, `elcore3` warns.
 
 ---
 
-## 8. Namespace 설정
+## 8. Namespace setting
 
 ```yaml
 namespace:
-  entity: io.example.domain.entity           # JPA Entity 패키지
-  dto: io.example.domain.dto                 # DTO 클래스 패키지
-  enumeration: io.example.domain.enums       # Enum 클래스 패키지
-  repository: io.example.domain.repository   # Repository 패키지
-  service: io.example.domain.service         # Service 패키지
-  control: io.example.domain.controller      # Controller 패키지
-  port: io.example.domain.port              # Transaction Port 패키지
-  proto: io.example.proto                    # Protocol Buffer 패키지
-  event: io.example.domain.event             # 도메인 이벤트 패키지 (ddd-event 규칙)
-  domainService: io.example.domain.service   # 도메인 서비스 패키지 (ddd-domain-service 규칙)
-  inboundPort: io.example.application.port.in          # 인바운드 포트 (UseCase)
-  domainRepository: io.example.domain.repository       # 리포지터리 포트 (도메인 소유)
-  queryPort: io.example.application.port.out           # 조회 포트 (응용 계층 검색, 기본값 service)
-  persistence: io.example.infrastructure.persistence   # 어댑터 + Spring Data
+  entity: io.example.domain.entity           # JPA entity package
+  dto: io.example.domain.dto                 # DTO class package
+  enumeration: io.example.domain.enums       # Enum class package
+  repository: io.example.domain.repository   # Repository package
+  service: io.example.domain.service         # Service package
+  control: io.example.domain.controller      # Controller package
+  port: io.example.domain.port              # Transaction port package
+  proto: io.example.proto                    # Protocol Buffer package
+  event: io.example.domain.event             # Domain event package (ddd-event rule)
+  domainService: io.example.domain.service   # Domain service package (yours; the architecture test checks it as domain code)
+  inboundPort: io.example.application.port.in          # Inbound port (UseCase)
+  domainRepository: io.example.domain.repository       # Repository port (owned by the domain)
+  queryPort: io.example.application.port.out           # Query port (application-layer search, default service)
+  persistence: io.example.infrastructure.persistence   # Adapter + Spring Data
 ```
 
-`event`는 `@event(...)`를 선언한 애그리거트 루트가 있을 때만 쓰입니다. 선언하지
-않으면 이벤트 클래스는 `entity` 패키지에 놓입니다.
+`event` is used only when there is an aggregate root that declares `@event(...)`. If you do not
+declare one, the event classes are placed in the `entity` package.
 
-`domainService`는 `domainService:` 섹션을 선언한 도메인에서만 쓰입니다. 선언하지
-않으면 `entity` 패키지에 놓입니다. **`service`(응용 서비스)와 같은 패키지로 두지
-마세요** — 도메인 서비스는 도메인의 것이고 응용 서비스는 그 위 계층이라, 같은 자리에
-두면 의존 방향이 무너집니다.
+`domainService` is the package of the domain services you write: the architecture test checks it as domain code (with
+`base:`, `base.domain.service`). **Do not put it in the same package as `service` (the
+application service)** - a domain service belongs to the domain and an application service is a layer above it, so putting
+them in the same place breaks the dependency direction.
+The `domainService:` and `processManager:` sections are no longer read since 3.1 (`elasticore-dsl-guide.md` 8).
+Nor is `namespace.processManager`: a leftover one gets a notice (not a `DSL_WARN`, so `-Pstrict` passes); remove it.
 
-각 생성 클래스의 `package` 선언과 `import` 문에 사용된다.
+It is used in the `package` declaration and the `import` statements of each generated class.
 
-**네이밍 권장 패턴:** `{기본패키지}.{도메인}.{타입}`
+**Recommended naming pattern:** `{base package}.{domain}.{type}`
 ```
 io.company.rental.entity
 io.company.rental.dto
 io.company.rental.repository
 ```
 
-### 8.0 한 줄로: `namespace: base`
+### 8.0 In one line: `namespace: base`
 
 ```yaml
 namespace:
   base: com.acme.erp
 ```
 
-아래 헥사고날 배치를 `com.acme.erp` 아래에 채웁니다. 함께 적은 키는 그 값이 우선합니다.
+It fills in the hexagonal layout below under `com.acme.erp`. A key written together with it takes priority. With `blueprint/env.yml`, a key written with no value takes the root's pattern instead (section 1-1).
 
-| 키 | 패키지 |
+| Key | Package |
 |---|---|
 | `entity`, `enumeration` | `base.domain.model` |
 | `event` / `domainService` / `domainRepository` | `base.domain.event` / `.domain.service` / `.domain.repository` |
@@ -604,31 +1413,31 @@ namespace:
 | `control` | `base.adapter.in.web` |
 | `repository`, `persistence` | `base.infrastructure.persistence` |
 
-### 8.1 아키텍처 스타일별 Namespace 프리셋
+### 8.1 Namespace presets by architecture style
 
-Namespace는 패키지 배치만 결정하므로, 아키텍처 스타일(레이어드/DDD/헥사고날)은
-**룰 변경 없이 설정만으로** 표현할 수 있다.
+A namespace only decides the package layout, so an architecture style (layered / DDD / hexagonal)
+can be expressed **by setting alone, with no rule change**.
 
-#### DDD 레이어드 (elasticore-template-ddd 샘플과 동일)
+#### DDD layered (same as the elasticore-template-ddd sample)
 
 ```yaml
 namespace:
-  entity:      com.acme.shop.domain.model          # 도메인 모델 (Entity, Enum)
+  entity:      com.acme.shop.domain.model          # Domain model (entity, enum)
   enumeration: com.acme.shop.domain.model
-  repository:  com.acme.shop.domain.repository     # 도메인이 요구하는 저장소
-  service:     com.acme.shop.application           # 응용 서비스 (트랜잭션 경계)
-  dto:         com.acme.shop.application.dto       # 응용 계층의 입출력 형태
-  control:     com.acme.shop.interfaces.rest       # 인바운드 어댑터
-  port:        com.acme.shop.application.port.out  # 아웃바운드 포트 (아래 참고)
-  event:       com.acme.shop.domain.event          # 도메인 이벤트 (도메인의 것)
-  domainService: com.acme.shop.domain.service      # 도메인 서비스 (역시 도메인의 것)
-  domainRepository: com.acme.shop.domain.repository        # 도메인이 소유한 포트
-  queryPort:   com.acme.shop.application.port.out          # 응용 서비스의 검색 포트
-  repository:  com.acme.shop.infrastructure.persistence    # Spring Data 는 인프라에
-  persistence: com.acme.shop.infrastructure.persistence    # 어댑터도 함께
+  repository:  com.acme.shop.domain.repository     # Repository the domain requires
+  service:     com.acme.shop.application           # Application service (transaction boundary)
+  dto:         com.acme.shop.application.dto       # Input/output shapes of the application layer
+  control:     com.acme.shop.interfaces.rest       # Inbound adapter
+  port:        com.acme.shop.application.port.out  # Outbound port (see below)
+  event:       com.acme.shop.domain.event          # Domain event (belongs to the domain)
+  domainService: com.acme.shop.domain.service      # Domain service (also belongs to the domain)
+  domainRepository: com.acme.shop.domain.repository        # Port owned by the domain
+  queryPort:   com.acme.shop.application.port.out          # Search port of the application service
+  repository:  com.acme.shop.infrastructure.persistence    # Spring Data goes in infrastructure
+  persistence: com.acme.shop.infrastructure.persistence    # The adapter too
 ```
 
-#### 헥사고날 (ports & adapters)
+#### Hexagonal (ports & adapters)
 
 ```yaml
 namespace:
@@ -636,82 +1445,82 @@ namespace:
   enumeration:      com.acme.shop.domain.model
   event:            com.acme.shop.domain.event
   domainService:    com.acme.shop.domain.service
-  domainRepository: com.acme.shop.domain.repository            # <Root>RepositoryPort (도메인 소유)
-  repository:       com.acme.shop.infrastructure.persistence   # Spring Data 는 인프라에
-  persistence:      com.acme.shop.infrastructure.persistence   # 두 포트를 구현하는 어댑터
+  domainRepository: com.acme.shop.domain.repository            # <Root>RepositoryPort (owned by the domain)
+  repository:       com.acme.shop.infrastructure.persistence   # Spring Data goes in infrastructure
+  persistence:      com.acme.shop.infrastructure.persistence   # Adapter that implements the two ports
   service:          com.acme.shop.application
   dto:              com.acme.shop.application.dto
   inboundPort:      com.acme.shop.application.port.in          # <Root>UseCase
-  queryPort:        com.acme.shop.application.port.out         # <Root>QueryPort (검색/페이징)
+  queryPort:        com.acme.shop.application.port.out         # <Root>QueryPort (search/paging)
   port:             com.acme.shop.application.port.out         # driven port (port DSL)
   control:          com.acme.shop.adapter.in.web               # driving adapter
 ```
 
-> 이 프리셋은 build.gradle 의 `elasticore { architecture = 'hexagonal' }` 만으로
-> 동작한다 - env.yml 에 `publisher.rules` 를 적지 않아도 `hexagonal-springboot`
-> 번들이 적용된다. `domainRepository` 를 빼면 도메인 포트가 Spring Data 와 같은
-> 패키지에 놓여 도메인이 인프라에 의존하게 되므로 반드시 분리한다.
+> This preset works with only `elasticore { architecture = 'hexagonal' }` in build.gradle -
+> the `hexagonal-springboot` bundle applies even if you do not write `publisher.rules` in env.yml.
+> If you leave out `domainRepository`, the domain port is placed in the same package as Spring Data
+> and the domain comes to depend on infrastructure, so always separate it.
 
 
-#### port가 application 쪽에 놓이는 이유
+#### Why the port is placed on the application side
 
-ElastiCORE의 `port:`로 생성되는 것은 **인터페이스뿐**이다. 구현(어댑터)은
-런타임 프록시(`HttpServiceProxyFactory`, `DbmsServiceProxyFactory`)가 만들며
-생성 코드가 없다. 헥사고날에서 포트 인터페이스는 application이 소유하고
-어댑터가 infrastructure에 속하므로, 생성되는 유일한 파일인 인터페이스는
-`infrastructure.port`가 아니라 `application.port.out`에 두는 것이 맞다.
+What ElastiCORE's `port:` generates is **the interface only**. The implementation (adapter) is made by a
+runtime proxy (`HttpServiceProxyFactory`, `DbmsServiceProxyFactory`) and
+there is no generated code. In hexagonal, the application owns the port interface and the adapter
+belongs to infrastructure, so the interface, the only generated file,
+belongs in `application.port.out`, not `infrastructure.port`.
 
-#### 인바운드 포트는 생성된다
+#### Inbound ports are generated
 
-아웃바운드 포트가 `port:` DSL이라면, 인바운드 포트는 `hexagonal-springboot`
-번들이 만든다: 노출된 애그리거트 루트마다 `<Entity>UseCase` 인터페이스가 생기고,
-확장 서비스가 그것을 구현하고, 컨트롤러가 구현 클래스 대신 그것을 주입받는다.
-인터페이스는 `service` namespace에 놓이므로, 위 프리셋에서는
-`application` / `application.service`가 그 자리다.
+If outbound ports are the `port:` DSL, inbound ports are made by the `hexagonal-springboot`
+bundle: for each exposed aggregate root a `<Entity>UseCase` interface is created,
+the extension service implements it, and the controller is injected with it instead of the implementation class.
+The interface is placed in the `service` namespace, so in the preset above
+`application` / `application.service` is that place.
 
-DDD 룰셋(`rules: [ddd-springboot]`)과 조합하면 aggregate 경계까지 함께
-강제되고, `hexagonal-springboot`는 거기에 인바운드 포트를 더한다. Kotlin은
-`ddd-springboot-kt` / `hexagonal-springboot-kt`를 쓴다. 상세는
-`elasticore-template-ddd/README.md`와 `elasticore-rule-guide.md` 참고.
+Combined with the DDD rule set (`rules: [ddd-springboot]`), aggregate boundaries are
+enforced as well, and `hexagonal-springboot` adds inbound ports on top. Kotlin uses
+`ddd-springboot-kt` / `hexagonal-springboot-kt`. For details, see
+`elasticore-template-ddd/README.md` and `elasticore-rule-guide.md`.
 
-### 8.2 Cross-Module Namespace Redirect (멀티 모듈 전용)
+### 8.2 Cross-Module Namespace Redirect (multi-module only)
 
-멀티 모듈 프로젝트에서 하나의 도메인(env.yml) 내에서 namespace별로 **서로 다른 모듈**에
-코드를 생성할 수 있다. `모듈명://패키지명` 형식으로 prefix를 붙여 지정한다.
+In a multi-module project, within one domain (env.yml) you can generate code into **different modules** per namespace.
+Specify it by adding a prefix in the form `moduleName://packageName`.
 
 ```yaml
-# 예: core-domain 모듈의 blueprint/account/env.yml
+# Example: blueprint/account/env.yml of the core-domain module
 namespace:
-  # 현재 모듈(core-domain)에 생성
+  # Generated in the current module (core-domain)
   entity:      com.acme.shop.domain.account.entity
   dto:         com.acme.shop.domain.account.dto
   repository:  com.acme.shop.domain.account.repository
   enumeration: com.acme.shop.domain.account.enums
 
-  # app-admin 모듈에 생성 (cross-module redirect)
+  # Generated in the app-admin module (cross-module redirect)
   service:     app-admin://com.acme.shop.domain.account.service
   control:     app-admin://com.acme.shop.domain.account.control
   port:        app-admin://com.acme.shop.domain.account.port
 ```
 
-**동작 방식:**
-- Prefix 없는 namespace → 현재 모듈(blueprint가 위치한 모듈)의 `src/main/java/...`에 생성
-- `모듈명://` prefix 있는 namespace → 해당 모듈의 `src/main/java/...`에 생성
-- 생성된 Java 파일의 `package` 선언에는 순수 패키지명만 사용 (prefix 제거됨)
+**How it works:**
+- A namespace without a prefix -> generated in `src/main/java/...` of the current module (the module where the blueprint is located)
+- A namespace with a `moduleName://` prefix -> generated in `src/main/java/...` of that module
+- The `package` declaration of the generated Java file uses only the plain package name (the prefix is removed)
 
-**사용 조건:**
-- `./gradlew elcore` 실행 시 `-Delasticore.modules=...` 시스템 프로퍼티가 설정된
-  **멀티 모듈 모드**에서만 동작
-- `모듈명`은 `elasticore.modules`에 전달된 경로의 마지막 디렉토리명과 일치해야 함
-  (예: `C:/.../app-admin` → 모듈명 `app-admin`)
-- 싱글 모듈 프로젝트에서는 prefix가 있어도 현재 모듈에 생성됨 (하위 호환)
+**Conditions:**
+- It works only in **multi-module mode**, where the `-Delasticore.modules=...` system property is set
+  when you run `./gradlew elcore`
+- `moduleName` must match the last directory name of a path passed in `elasticore.modules`
+  (e.g. `C:/.../app-admin` -> module name `app-admin`)
+- In a single-module project, the code is generated in the current module even with a prefix (backward compatible)
 
-**사용 시나리오:**
-- Domain 모델(Entity/DTO/Repository)은 공통 모듈(`core-domain`)에 두고,
-  비즈니스 로직(Service/Controller)은 애플리케이션 모듈(`app-admin`, `app-batch`)에 분산
-- Multi-tenant SaaS에서 공통 스키마는 core에, 애플리케이션별 API는 개별 모듈에 배포
+**Scenarios:**
+- Keep the domain model (entity/DTO/repository) in the shared module (`core-domain`),
+  and spread the business logic (service/controller) across application modules (`app-admin`, `app-batch`)
+- In multi-tenant SaaS, deploy the shared schema in core and each application's API in its own module
 
-**Gradle 설정 예시 (root build.gradle):**
+**Gradle setting example (root build.gradle):**
 ```groovy
 task elcore(type: JavaExec) {
     classpath = project(':core-domain').sourceSets.main.runtimeClasspath
@@ -730,33 +1539,237 @@ task elcore(type: JavaExec) {
 
 ---
 
-## 9. Datasource 설정
+## 9. Datasource setting
 
 ```yaml
 config:
   datasource:
-    name: "orderEntityManagerFactory"   # EntityManagerFactory 빈 이름
+    name: "orderEntityManagerFactory"   # EntityManagerFactory bean name
 ```
 
-- 다중 데이터소스 환경에서 도메인이 사용할 특정 EntityManagerFactory를 지정
-- 풀네임(`orderEntityManagerFactory`) 또는 접미사 제거 약칭(`order`) 모두 사용 가능
-- `DbTransactionGateway`가 빈 이름 매핑 시 `EntityManagerFactory` 접미사를 자동으로 제거하여 약칭도 인식
+- In a multi-datasource environment, it specifies the particular EntityManagerFactory the domain uses
+- Both the full name (`orderEntityManagerFactory`) and the short name without the suffix (`order`) work
+- When `DbTransactionGateway` maps the bean name, it removes the `EntityManagerFactory` suffix automatically, so it recognizes the short name too
 
 ```yaml
-# 풀네임 사용
+# Using the full name
 datasource:
   name: "orderEntityManagerFactory"
 
-# 약칭 사용 (동일하게 동작)
+# Using the short name (works the same)
 datasource:
   name: "order"
 ```
 
-단일 데이터소스 환경에서는 설정하지 않으면 기본 `primary` EntityManagerFactory를 사용한다.
+In a single-datasource environment, if you do not set it, the default `primary` EntityManagerFactory is used.
 
 ---
 
-## 10. Resource 설정
+## 9-1. DDL - per-DB schema and migration (3.0)
+
+A production DB is not created with `ddl-auto`. ElastiCORE writes **all tables of the project** (both JPA and MyBatis domains) as DDL
+for each DB, and when the model changes it writes **only what changed as a Flyway migration**. Since: 3.0.261030-rc5
+
+**Turn it on - once per project** (`build.gradle`, not per domain):
+
+```gradle
+elasticore {
+    ddl {
+        databases = ['postgresql', 'oracle']   // h2, postgresql, oracle, sqlserver (postgres, mssql also work)
+        migration = 'flyway'                   // omitted or none: full schema only
+        comments = true                        // each column's label as its comment (off by default)
+        oracleVersion = 23                     // the Oracle the tables are for: a boolean is BOOLEAN from 23 (unset: NUMBER(1))
+    }
+}
+```
+
+**Column comments** (`comments = true`): each column's label - the field's `-- label`, which the entity carries as Hibernate's `@Comment` - is said to the database: `COMMENT ON COLUMN` on H2, PostgreSQL and Oracle, the `MS_Description` property on SQL Server. A domain turns it on or off with `ddl.comments` in its env.yml. A label that changes is a migration that runs as written. Off by default, because a state written without comments gets every label in one migration the first time it is on. A label longer than Oracle keeps (4000 bytes in UTF-8) or SQL Server (7500 bytes) stops the run. Turning it off leaves the comments already in the database; no migration removes them. Columns only: an entity's label is not written.
+
+**The Oracle version** (`oracleVersion = 23`): from Oracle 23 a boolean is a `BOOLEAN` column there, as Hibernate's `OracleDialect` maps it from that version; with `NUMBER(1)` on 23, `ddl-auto=validate` fails (`found [number (Types#NUMERIC)], but expecting [boolean (Types#BOOLEAN)]`). Below 23, and when it is not set - the default - a boolean stays `NUMBER(1)`, so nothing changes for a project that does not say it. Set it to the Oracle the tables run on: below 23 there is no `BOOLEAN` type. It changes only the boolean and only Oracle's DDL, once for the project (a domain's env.yml does not change it), and the schema file then says `for Oracle 23 or later`. The migration state records it, so setting it over Oracle tables already there is a migration of Oracle's alone, for **review**: Oracle changes a column's type only while the column is empty (ORA-01439), so each boolean column is added again as `BOOLEAN`, its values copied (1 is TRUE, 0 FALSE, an empty one stays empty), the old column dropped and the new one given its name; its `NOT NULL`, the indexes it is in and its comment are made again. It runs on the rows already there: check them, then uncomment it. A MyBatis domain binds a boolean as `jdbcType=BOOLEAN`, which the Oracle driver (ojdbc11 23) writes and reads with either column.
+
+**What is produced** (`src/main/resources/`)
+
+| File | Content |
+|---|---|
+| `db/schema-{db}.sql` | All tables, foreign keys, indexes, sequences. Regenerated on every build. Run it on an empty DB with `spring.sql.init.schema-locations` or hand it to the DBA |
+| `db/migration/{db}/V{timestamp}__init.sql` | The first migration of that DB's history (the full schema at that time) |
+| `db/migration/{db}/V{timestamp}__{what}.sql` | As much as the model changed - `add_customer_email`, `create_visit` ... |
+| `db/migration/schema-state.json` | The schema the migrations produced. The next change is compared with this |
+
+**Commit the migration files and the state file** - they are the history of the DB. Once a migration is written, it is not written again (Flyway checks
+the checksum). You may edit it by hand - from then on it is the developer's file. `db/schema-*.sql` is generated, so you do not have to commit it.
+
+```yaml
+# application.yml - Spring Boot picks the folder by DB type ({vendor}: h2, postgresql, oracle, sqlserver)
+spring:
+  flyway:
+    locations: classpath:db/migration/{vendor}
+```
+A project that already has a hand-written history in Spring Boot's default location (directly under `db/migration`) and has one DB does not
+change `locations` - Flyway also reads folders below `classpath:db/migration`, so the migrations in `db/migration/{db}/` run
+after that history. If you change it to `{vendor}`, Flyway cannot find the history it has already run (table below).
+
+Dependencies: `spring-boot-starter-flyway` (Boot 4; for Boot 3 it is `org.flywaydb:flyway-core`) and the per-DB modules
+(`flyway-database-postgresql`, `flyway-database-oracle`, `flyway-sqlserver`).
+
+**What the migration writes**
+
+| Change in the model | Migration |
+|---|---|
+| Entity added | `CREATE TABLE` + foreign keys + indexes (and the schema, if it is the first table of another schema) |
+| Field added (optional) | `ADD COLUMN` |
+| Field added (required `!`) | `ADD COLUMN` left empty; `NOT NULL` goes to **review** (give the existing rows a value first) |
+| Length or precision increased | `ALTER COLUMN` - the syntax differs per DB (Oracle `MODIFY`; SQL Server drops the index briefly and recreates it) |
+| Required -> optional | `DROP NOT NULL` |
+| Relation, `@unique`, `@Index` added/removed | Foreign key or index added/removed |
+| An `@Index` name another table now takes (the table renamed, a `table.prefix` added, the index moved) | The old table's index of that name is dropped first (`drop index uk_coverage_product_code of coverage - jp_coverage takes its name`), then made on the new table: PostgreSQL, Oracle and H2 hold an index name once per schema. It drops an index, not rows; the old table's `DROP TABLE` still waits for review (since 3.0.261125) |
+| Field or entity removed, type changed or narrowed, optional -> required, key changed | **Review**: as a comment at the end of the file - what can lose data or fail on existing rows |
+| `oracleVersion` set to 23 or later (or unset again) over Oracle tables | Oracle only, **review**: each boolean column copied into a new one of the other type, which takes its place (above) |
+
+A change that needs review also appears in the build log as `REVIEW`. Uncomment it (or add SQL that moves the data) and commit.
+
+**A build that would break the history fails** - it does not write that history's migration and state file, and it states the reason (`db/schema-*.sql` is regenerated as usual).
+
+| Situation | What to do |
+|---|---|
+| There are migrations but no `schema-state.json` | Restore the state file from version control |
+| You turn it on for the first time in a project that already has a hand-written Flyway history | Check that the DB equals the current model, then run `./gradlew elcore -PddlBaseline` once - it writes only the state with the current model, without a first migration. It is the same whether the history is in `db/migration/{db}/` or directly under Spring Boot's default location `db/migration` - if you turn it on without a baseline, the build stops (because a first migration written in a folder below it would recreate all tables) |
+| More than one DB in the history in the default location | The build stops - `classpath:db/migration` reads all folders below it and runs the migrations of other DBs on one DB. Move the history to `db/migration/{db}/` for each DB, set `locations` to `classpath:db/migration/{vendor}`, then `-PddlBaseline` |
+| `schema-state.json` cannot be read (merge conflict markers) | Two branches each wrote migrations. Keep both sets of migrations, take the later one's state, and build again |
+| You put back a DB that you had removed from `databases` | Bring that DB folder's history up to the current model by hand, then add that DB to `databases` in the state file |
+| A file with this build's version (`V{timestamp}__`) already exists | Build again (the timestamp changes) |
+
+For a DB removed from `databases`, only a warning appears, and that DB's migrations stop there.
+
+**Names taken over by `-PddlBaseline`** - the names of foreign keys and indexes in the state are the names the model assigns (`fk_{table}_{field}` etc.).
+A DB built from a hand-written history may have other names - Hibernate names foreign keys with a hash (`FK` and a hash)
+and treats `@Index(unique)` as a unique constraint. So the state that baseline wrote records those names as `takenOver`, and a statement that drops such a name, or
+drops it and recreates it with the same name, is written as **review** - change it to the real name in the DB and uncomment it. In SQL Server, dropping and recreating that name while
+changing a column is review only in the SQL Server migration; in other DBs the column change runs as it is.
+Foreign keys and indexes that a migration creates after the takeover have the right names, so they run as they are. A DB added to `databases` after baseline
+is also created by `init` with the model's names, so that DB's migrations run as they are (`takenOverOn` in the state lists the DBs that were taken over). A state started with `-PddlBaseline` before this feature (up to 3.0.261030-rc6)
+has no taken-over names - when the DB equals the current model, delete `schema-state.json` and run
+`./gradlew elcore -PddlBaseline` once more, and they are recorded.
+
+**Different per domain** - override only what you need in that domain's `env.yml`.
+
+```yaml
+config:
+  ddl: false                 # This domain is left out of the DDL (when it only reads tables managed by another system)
+```
+```yaml
+config:
+  ddl:
+    separate: true           # Separate DB: db/{domain}/schema-{db}.sql, db/{domain}/migration/... separately
+    databases: [oracle]      # The kind of that DB
+    migration: none          # That domain gets the schema only
+```
+If it is not `separate`, all domains go into the project's one DB (one file, one history). A relation pointing to a table in another DB
+cannot get a foreign key, so it is left out and a warning is given. You can also turn on only one domain with `ddl.databases`, without a global setting.
+
+**The tables of a JPA domain** are read from the generated entity source (and the `orm.xml` of `mapping: xml`) - exactly as Hibernate reads them, so
+entities edited by the developer and hand-written entities (outbox etc.) are included. Names follow Spring Boot's rules (snake case, relation column
+`field_targetKey`, join table `ownerTable_property`), types are Hibernate's choice, and length and NOT NULL
+reflect `@Size` and `@NotNull` too. It also writes the audit tables of Envers (`@Audited`) and `revinfo` - its `rev` an identity column on H2 and SQL Server, `revinfo_seq` on PostgreSQL and Oracle, as Hibernate numbers it - and reads settings such as
+`audit_table_suffix` in `application.yml`. In a project that keeps 2.x code (`output = 'v2'`), the `elcoreDdl` task writes after `elcore`, and before `processResources` only when the build generates before it compiles (`generateBeforeCompile`, on by default).
+Since the tables are read from the generated sources, `elcoreDdl` run before the code is generated (a fresh checkout whose generated
+sources are git-ignored) stops the build and names the entities with no source, or with no column read - run `elcore3` (or `elcore`) first.
+
+Verification: CI checks every time that the four JPA samples of ElastiCORE (2.x, hexagonal, Kotlin, pet store) start with Hibernate
+`ddl-auto=validate` on the tables created by this DDL (H2; the pet store also on PostgreSQL, Oracle 23 with `oracleVersion = 23`, and SQL Server), that the MyBatis pet store runs with Flyway on
+the three DBs, and that the change migrations (ALTER) run on the three DBs.
+
+**Limits**: Oracle has no `TEXT`, so for JPA `columnDefinition = "TEXT"` (DSL `text`) becomes CLOB on Oracle and Hibernate
+validate refuses it (a warning when `ddl.databases` names oracle) - on Oracle, use `clob` or a length. Names are not quoted, so
+a name that is a reserved word of the DB cannot be used (a MyBatis domain gets a warning).
+
+---
+
+## 9-2. Generated-file merge - follow the DSL while keeping your edits (3.0)
+
+You may edit a generated file. The next build **keeps your edits and also applies the DSL change** - the way git merges two branches.
+It does not matter whether you added a comment, added a statement, or changed a line. Since: 3.0.261030-rc5
+
+**Scope**: all generated files - Java and Kotlin sources, MyBatis mapper XML, `orm.xml` (`mapping: xml`), `db/schema-{db}.sql`,
+`{domain}-schema.sql`, `*-http-services.properties`, `i18n/*-messages.properties`, `i18n/*-labels*.properties`, gRPC `.proto`, the TypeScript client (`.ts`).
+The first-line marker (`//ecd:`) is not added - `<!DOCTYPE mapper ...>` or `package` stays as the first line. A Flyway migration is a history that is not written again
+once written (9-1), and `blueprint/schema.yml` is rewritten every time. In a multi-module project, if a module is
+outside the project folder, that module's files are handled by the first-line marker (`elasticore-rule-guide.md` 7.5).
+
+**Java and Kotlin are merged as source**: imports are merged as a group, not by line - the imports the DSL added and the imports the developer added both
+remain, and an import the developer removed stays removed. In a class, when both sides **only added** lines in the same place (a DSL field, a developer
+method), both remain, the generated lines first and then the developer's lines; when one side changed a line and the other side only added next to it, the added line is placed
+next to the changed line. Only when both sides each changed the same line is it a conflict.
+
+**Generate-once files** (marked `// Initially generated by ElastiCORE;` - extension services, controllers, `@behavior` entities ...) are
+the developer's code. Until you edit them, they follow the DSL; after you edit them, a DSL change comes in **only when it merges cleanly**
+(`MERGED`) - e.g. if you add `@readonly`, the untouched write endpoints also disappear from the developer's controller, and endpoints the developer added
+remain. If the DSL also changes a line the developer edited, it **leaves no conflict markers** and keeps the file as it is (`KEPT(yours ...)`), and
+warns what to move by hand - developer code never breaks during a build. Leave the marker line as it is. A controller kept this way
+that still serves an endpoint the DSL took away (`@expose(methods)`, `@readonly`) is named in a warning, endpoint by endpoint.
+
+**Turn it on**: it is on by default for 3.0 code. To turn it off, `elasticore { merge = false }` - from then on a file without a marker 
+is treated as the developer's own and skipped (if you delete it, it is generated anew with the marker). `output = 'v2'` (2.x code) is off by default - exactly as 2.x used it.
+
+**`.elasticore/generated-base.zip` - commit it together with the generated files.** It is one file (an uncompressed zip) holding, per file, exactly what the generator wrote last (before merging).
+It is the base of the merge, so for a file edited by someone who cloned (even with `--depth 1`) to be merged, it must be in the repository. If the content is
+the same, the bytes are the same, so the repository grows only as much as the generated output changed. The `.elasticore/.gitattributes` next to it marks it binary (and keeps LFS off it), and `.elasticore/.gitignore` takes it back in where a project ignores `*.zip` - commit both.
+**The base and the generated files travel together** - commit both, or, in a project that keeps generated files out of git, leave out `.elasticore/` too.
+If you commit only the base, after a pull the old local generated file looks like an "edited file" and is not rewritten.
+It used to be named `.elasticore/cache`. The first build that writes renames it (`[elcore3] .elasticore/cache was renamed to .elasticore/generated-base.zip - commit both changes ...`) - commit the delete and the new file; nothing else to do. If both are there (a branch brought the old one back), the new one is read and the build warns until you delete the old one.
+
+| Case | What the build does |
+|---|---|
+| First generation | Writes it and puts it in the cache |
+| Unedited file, DSL changed | Writes it anew |
+| Edited file, DSL unchanged | Leaves it as it is - `UNCHANGED(your edits kept)` |
+| Edited file, DSL changed | Merges - `MERGED(your edits kept)` |
+| You and the DSL made the same change, apart from blank lines or spaces at the end of a line | Merges, keeping your layout - not a conflict (indentation and spaces inside a line still count) |
+| The DSL also changed a line you edited | **Conflict** - leaves `<<<<<<< yours` / `=======` / `>>>>>>> elasticore` in the file and the build fails. It keeps failing until you clean up the markers, and what you cleaned up becomes the base from then on |
+| You deleted the file | Generated again - the way to get it back as generated |
+| The DSL no longer produces it | If unedited, it is deleted; if edited, it is kept with a warning (from then on it is the developer's file). Even if unedited, a class that remaining sources still use (and the mapper XML with the same name) is kept and the file that uses it is reported (`still uses it - kept`) - it is deleted in the build after nothing uses it any more |
+| You changed `language` (java <-> kotlin) | The files of the old language go as above - an unedited one even while sources name its class, since the new language's file declares the same class. An edited one is kept with a warning that names that file: move what you wrote there and delete the old one (until then the build has the class twice) |
+| A different file where the cache has none | Not overwritten, reported (if the cache file is missing, the summary tells you to fetch it from git) |
+| A file generated with a first-line marker (older version, 2.x) | "Projects that had markers" below |
+
+**Projects that had markers** (files that an earlier version wrote with the first line `//ecd:` - including projects upgraded from 2.x): there is no separate command to migrate.
+When the merging build handles such a file for the first time, it removes the marker and puts the file in the cache **file by file** - but only when that file's original generated version (the base)
+**can be confirmed by the marker's hash**. If it merged with a guessed base, unrelated changes would be mixed in silently.
+
+| File with a marker | First merging build |
+|---|---|
+| Not edited (the hash equals the content) | That content is the base. Removes the marker and writes per the DSL. The user block `// !----` is left out of the merge like the hash and goes back to where 2.x puts it when it rewrites (the import block below the `package` line, the others before the closing line) - from the next build on it is the same as an edit. If the DSL did not change this file, only the marker is removed and the block stays where it is |
+| Edited - what this build produces equals the hash (model and generator unchanged) | That is the base. Removes the marker and keeps your edits |
+| Edited - the first build that upgrades a 2.x project to `output = 'v3'` | The build produces the 2.x code once more in memory only (`[elcore3] upgrade : ...`), takes the one whose hash matches as the base, and merges your edits into the 3.0 code. This build handles all domains at once (it stops with `-Pdomain`). See beforehand what it would do, with nothing written: `./gradlew elcoreMigrationCheck` (`build/elasticore/migration-check.md`, Java only; `elasticore-migration-guide.md`) |
+| Edited - the base cannot be confirmed | Leaves the marker and skips it as before (`SKIP(user-modified)`; a generate-once file gets `SKIP(user-owned)` and a warning). If you delete it, it is generated anew |
+
+If the DSL changes an edited file (the third row above), that user block is also left out of the merge and goes to 2.x's place - only the edited lines are merged.
+A file the DSL did not change (the second row) stays as it is, blocks included. However, for a file where the block
+cannot be put back in that place intact - more than one import block, or a code block above the import block - the block is merged where it is, with
+your edits (a conflict may occur, and nothing is lost). If the merge conflicts, that file too gets the conflict markers with the block left
+where it is - so that the block falls inside one side of the conflict markers and is not deleted when you resolve it.
+
+So for a while, files handled by the cache and files that still have markers can be mixed, and each file follows its own rule. The per-file
+`UNCHANGED(your edits kept)`, `MERGED`, `KEPT` and `SKIP` and the one-line summary say where things are:
+`=== merge: 3 merged with your edits / 1 kept as yours / 0 conflict(s) / 2 still stamped (edited, base not confirmed) ===`
+and below it the list of files that still have markers.
+
+- `-Pforce` does not apply to merged files. A setting that is always on in the build must not erase your edits.
+- **If a git merge conflicts** (when two branches each changed the model and generated):
+  1. For `.elasticore/generated-base.zip`, pick one side - `git checkout --ours .elasticore/generated-base.zip`.
+  2. For a conflicted generated file, pick **the same side as the cache** - `git checkout --ours <file>`. When you build, the other side's DSL changes come in again. If you pick
+     the side different from the cache, the DSL changes of the cache's branch look like "things the developer deleted" and may silently drop out.
+  3. **If both branches edited the same generated file by hand**, merge that file yourself - keep the generated lines and the edited lines of both sides. If you
+     pick only one side, what the other side edited is lost.
+  4. **A branch from before the rename** still has `.elasticore/cache` (a modify/delete conflict on it). The base is the side you picked in step 1: if that is the branch's side, `git checkout <branch> -- .elasticore/cache` and `git mv -f .elasticore/cache .elasticore/generated-base.zip`; otherwise `git rm .elasticore/cache`.
+- If the base cannot be read (corrupt), nothing is written and the build fails. Fetch it again from git. If you delete only the `generated-base.zip` file, the next build reports, without touching them, all files that are not
+  in the base and differ from what is generated now - delete the files you want to get as generated. If you delete the whole `.elasticore/`
+  folder, it is treated as a project merging for the first time, and `orm.xml` and the message files, which were always overwritten, are written anew as before.
+- The merge is line by line, so it counts as a conflict even when both sides edit **directly adjacent lines** (same as git).
+
+---
+
+## 10. Resource setting
 
 ```yaml
 config:
@@ -765,15 +1778,15 @@ config:
     - "https://example.com/common-entities.yml"
 ```
 
-- 외부 URL에서 YAML 모델 파일을 다운로드하여 도메인 모델에 포함
-- 다운로드된 파일은 `_resource/model-{N}.yml` 형식으로 로컬 캐시
-- 바이트 비교를 통해 내용이 동일하면 파일 쓰기를 생략 (불필요한 I/O 방지)
-- HTTP 리다이렉트(301, 302, 307, 308) 자동 처리
-- 여러 도메인에서 공통 모델을 공유할 때 유용
+- Downloads YAML model files from an external URL and includes them in the domain model
+- The downloaded file is cached locally in the form `_resource/model-{N}.yml`
+- By a byte comparison, if the content is identical the file write is skipped (avoids unnecessary I/O)
+- HTTP redirects (301, 302, 307, 308) are handled automatically
+- Useful when several domains share a common model
 
 ---
 
-## 11. 완전한 env.yml 예시
+## 11. A complete env.yml example
 
 ```yaml
 elasticore:
@@ -784,7 +1797,6 @@ elasticore:
     mode: jpa
     j2ee: 17
     apiPath: "/api/v1"
-    supportAI: "false"
     testCode: "true"
 
     table:
@@ -817,20 +1829,20 @@ elasticore:
 
 ---
 
-## 12. 도메인 범위 지정 코드 생성 (`-Pdomain`)
+## 12. Domain-scoped code generation (`-Pdomain`)
 
-특정 도메인만 선택적으로 DSL을 갱신하고 Java 소스를 재생성할 수 있는 기능이다.
-이를 통해 대규모 프로젝트에서 하나의 도메인만 수정했을 때 빠르게 재생성하거나,
-원격 DSL URL 갱신을 특정 도메인만 대상으로 수행할 수 있다.
+This feature lets you update the DSL and regenerate Java sources for selected domains only.
+In a large project, it lets you regenerate quickly when you changed only one domain,
+or refresh remote DSL URLs for only specific domains.
 
-### 12.1 Gradle 설정 필수 단계
+### 12.1 Required Gradle setup
 
-사용자의 프로젝트 `build.gradle` 파일의 `elcore` 태스크에서 `-Pdomain` 옵션을 전달해야 한다.
-기존 `-Pmode` 포워딩과 동일한 패턴으로 다음 3줄을 추가한다:
+You must pass the `-Pdomain` option in the `elcore` task of your project's `build.gradle`.
+Add the following 3 lines, the same pattern as the existing `-Pmode` forwarding:
 
 ```groovy
 task elcore(type: JavaExec) {
-    // ... 기존 설정 ...
+    // ... existing settings ...
     
     if (project.hasProperty('domain')) {
         systemProperty 'elasticore.domain', project.property('domain')
@@ -838,89 +1850,106 @@ task elcore(type: JavaExec) {
 }
 ```
 
-이 설정이 없으면 `-Pdomain` 옵션이 무시되고 전체 도메인 처리가 실행된다.
+Without this setting, the `-Pdomain` option is ignored and all domains are processed.
 
-### 12.2 사용 예시
+### 12.2 Examples
 
-**단일 도메인 처리:**
+**Process a single domain:**
 ```bash
 ./gradlew elcore -Pdomain=hr
 ```
-`hr` 도메인만 `env.yml`을 로드하고 DSL을 갱신하며, Java 소스를 재생성한다.
+Only the `hr` domain loads its `env.yml`, updates its DSL, and regenerates its Java sources.
 
-**다중 도메인 처리 (콤마 구분):**
+**Process several domains (comma separated):**
 ```bash
 ./gradlew elcore -Pdomain=hr,bbs
 ```
-`hr`과 `bbs` 도메인만 처리한다.
+Only the `hr` and `bbs` domains are processed.
 
-**Validation 모드와 조합:**
+**Combined with validation mode:**
 ```bash
 ./gradlew elcore -Pmode=valid -Pdomain=hr
 ```
-`hr` 도메인만 DSL 검증을 실행하고, 검증 오류 시 빌드 실패한다.
+Only the `hr` domain runs DSL validation, and the build fails on a validation error.
 
-### 12.3 동작 세부
+### 12.3 Details
 
-`-Pdomain` 은 **2단계 필터**로 동작한다. Cross-domain 참조(`@extend`, `@audited`, 공용 템플릿 등) 가 깨지지 않도록, DSL 자체는 모든 도메인을 로드한다.
+`-Pdomain` works as a **two-stage filter**. The DSL itself loads all domains so that cross-domain references (`@extend`, `@audited`, shared templates, etc.) do not break.
 
-#### 1단계: DSL 로딩 (모든 도메인)
-- 모든 도메인의 `env.yml` 과 DSL 을 로드한다
-- 전역 타입 참조 검증 (`validateGlobalTypeReferences`) 이 전체 모델을 대상으로 수행된다
-- `schema.yml` 도 전체 엔티티·enum 기준으로 정상 재생성된다
+#### Stage 1: load the DSL (all domains)
+- The `env.yml` and DSL of all domains are loaded
+- The global type reference validation (`validateGlobalTypeReferences`) runs on the whole model
+- `schema.yml` is also regenerated normally from all entities and enums
 
-#### 2단계: 필터 적용
-- **퍼블리시(소스 생성)**: 지정 도메인만 Java 소스를 재생성한다. 나머지 도메인은 이전 생성물이 그대로 보존된다.
-- **원격 URL 새로고침**: 지정 도메인의 `config.resource` HTTP(S) URI 만 새로 다운로드한다. 나머지 도메인은 기존 `_resource/model-N.yml` 캐시를 재사용한다 (네트워크 접근 0회).
+#### Stage 2: apply the filter
+- **Publishing (source generation)**: only the specified domains have their Java sources regenerated. The earlier output of the other domains is preserved as it is.
+- **Remote URL refresh**: only the `config.resource` HTTP(S) URIs of the specified domains are downloaded anew. The other domains reuse the existing `_resource/model-N.yml` cache (zero network access).
 
-#### 캐시가 없는 도메인
-필터에서 제외된 도메인이 과거에 한 번도 실행된 적이 없어 `_resource/` 캐시가 비어 있다면, 해당 원격 리소스는 로드되지 않고 다음 경고가 출력된다:
+#### Domains without a cache
+If a domain excluded by the filter has never been run before and its `_resource/` cache is empty, that remote resource is not loaded and the following warning is printed:
 ```
 [DomainFilter] Skipping remote resource (no cache): <url>
 ```
-필요하면 `-Pdomain` 없이 full elcore 를 한 번 실행해 캐시를 초기화한 뒤 다시 필터 모드로 전환한다.
+If needed, run a full elcore once without `-Pdomain` to initialize the cache, then switch back to filter mode.
 
-### 12.4 schema.yml 동작
+### 12.4 schema.yml behavior
 
-필터 사용 여부와 무관하게 `schema.yml` 은 **전체 도메인 기준으로 재생성**된다. 모든 도메인 DSL 이 로드되어 `SchemaCodePublisher` 가 완전한 엔티티 집합을 집계하기 때문이다.
+Whether or not a filter is used, `schema.yml` is **regenerated from all domains**. This is because all domain DSLs are loaded and `SchemaCodePublisher` aggregates the complete set of entities.
 
-### 12.5 유즈케이스
+### 12.5 Use cases
 
-**대형 프로젝트 빠른 개발 사이클:**
-- 여러 도메인 중 `hr` 도메인만 수정하고 엔티티 추가
-- `./gradlew elcore -Pdomain=hr`로 빠르게 생성
-- 다른 도메인의 코드는 건드리지 않음
+**A fast development cycle in a large project:**
+- Among several domains, modify only the `hr` domain and add an entity
+- Generate quickly with `./gradlew elcore -Pdomain=hr`
+- The code of the other domains is not touched
 
-**원격 DSL 선택적 갱신:**
-- 프로젝트가 여러 원격 `config.resource` URL을 참조
-- 특정 도메인의 URL만 갱신하고 싶을 때 `-Pdomain` 사용
-- 불필요한 네트워크 I/O와 시간 절약
+**Selective refresh of remote DSL:**
+- The project references several remote `config.resource` URLs
+- Use `-Pdomain` when you want to refresh only the URLs of a specific domain
+- Saves unnecessary network I/O and time
 
-**멀티 모듈 프로젝트:**
-- `./gradlew elcore -Pdomain=account,order`로 특정 도메인만 처리
-- 결과적으로 여러 모듈에 코드가 생성될 수 있음
-- 나머지 모듈의 도메인은 완전히 스킵됨
+**Multi-module project:**
+- Process only specific domains with `./gradlew elcore -Pdomain=account,order`
+- As a result, code may be generated in several modules
+- The domains of the other modules are skipped completely
+
+---
+
+## 12-1. The guides' language (`guides`)
+
+Every generation copies these guides into `src/main/resources/blueprint/`, in English. A team that reads Korean
+better asks for the Korean ones; the files keep their names, and the index beside them follows:
+
+```gradle
+elasticore {
+    guides = 'ko'                 // en (default) | ko - -Delasticore.guides=ko without the plugin
+}
+```
+
+Up to 3.0.261031-rc7 the guides were in Korean only. A language they are not written in gives a warning and the
+English guides. Without `guides`, Korean guides already in the blueprint
+(5% or more of their characters Hangul) stay Korean, and the build says so (from 3.0.261113-rc13; before, an upgrade replaced them with the English ones silently).
 
 ---
 
 ## 13. Best Practices
 
-**Namespace 네이밍 규칙:**
-- 도메인별로 독립적인 패키지 구조를 유지한다
-- `{기본패키지}.{도메인}.{타입}` 패턴을 일관되게 사용한다
-- 도메인 간 패키지 충돌을 방지하기 위해 도메인명을 반드시 포함한다
+**Namespace naming rules:**
+- Keep an independent package structure for each domain
+- Use the `{base package}.{domain}.{type}` pattern consistently
+- Always include the domain name to prevent package collisions between domains
 
-**Multi-Mode 사용 시 주의사항:**
-- `jpa,uml` 등 복수 모드 사용 시 모든 산출물이 동시에 생성됨
-- 운영 환경에서는 필요한 모드만 지정하여 불필요한 파일 생성을 방지한다
-- `uml` 모드는 개발 시 엔티티 관계 확인용으로 활용하고, 운영 빌드에서는 제외를 권장
+**Cautions when using Multi-Mode:**
+- When you use several modes such as `jpa,uml`, all outputs are generated at the same time
+- In production, specify only the modes you need to avoid generating unnecessary files
+- Use the `uml` mode to check entity relations during development, and excluding it from production builds is recommended
 
-**autoJoin 성능 영향:**
-- `autoJoin: true`는 모든 연관 엔티티에 JOIN FETCH를 적용하므로, 연관 관계가 많은 엔티티에서는 쿼리가 복잡해질 수 있음
-- 대부분의 경우 `autoJoin: false` (기본값)로 두고, 필요한 필드에만 `@fetchjoin`을 개별 적용하는 것이 성능상 유리
-- 단순 조회가 많은 도메인에서는 `autoJoin: true`가 N+1 문제를 효과적으로 방지
+**autoJoin performance impact:**
+- `autoJoin: true` applies JOIN FETCH to all associated entities, so queries can become complex for entities with many associations
+- In most cases, leave `autoJoin: false` (the default) and apply `@fetchjoin` individually only to the fields that need it, which is better for performance
+- In a domain with many simple reads, `autoJoin: true` effectively prevents the N+1 problem
 
-**테스트 코드 생성:**
-- `testCode: "true"` 설정 후 첫 빌드에서 테스트 파일이 생성됨
-- 생성된 테스트는 기본 CRUD 검증에 유용하며, 비즈니스 로직 테스트는 별도 작성 권장
-- 복합 키 엔티티도 자동으로 올바른 테스트 코드가 생성됨
+**Test code generation:**
+- After you set `testCode: "true"`, test files are generated in the first build
+- The generated tests are useful for basic CRUD checks; writing business logic tests separately is recommended
+- Correct test code is also generated automatically for composite-key entities

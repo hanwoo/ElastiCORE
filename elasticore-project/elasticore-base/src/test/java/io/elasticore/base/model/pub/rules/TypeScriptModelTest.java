@@ -195,11 +195,42 @@ public class TypeScriptModelTest {
     public void everyEndpointBecomesATypedFunction() {
         String out = render(exposed(), "api");
 
-        assertTrue(out.contains("export async function create(input: ArticleDTO)"
-                + ": Promise<ArticleDTO> {"), out);
-        assertTrue(out.contains("export async function update(input: ArticleDTO)"), out);
-        assertTrue(out.contains("export async function batchUpdate(inputs: ArticleDTO[])"), out);
-        assertTrue(out.contains("export async function deleteMany(keys: ArticleKeyDTO[])"), out);
+        assertTrue(
+                out.contains("export async function create(input: ArticleDTO, init?: RequestInit)"
+                        + ": Promise<ArticleDTO> {"),
+                out);
+        assertTrue(out.contains("return request<ArticleDTO>('POST', BASE, input, init);"), out);
+        assertTrue(out.contains("export async function update(input: ArticleDTO, init?: RequestInit)"), out);
+        assertTrue(out.contains("export async function batchUpdate(inputs: ArticleDTO[], init?: RequestInit)"), out);
+        assertTrue(out.contains("export async function deleteMany(keys: ArticleKeyDTO[], init?: RequestInit)"), out);
+    }
+
+    /** Signing in, out and asking who: each takes one call's RequestInit last and passes it on. */
+    @Test
+    public void theSignInFunctionsTakeACallsInit() {
+        EntitySpec member = new EntitySpec("Member")
+                .domain("content", "Content")
+                .meta("expose", "")
+                .meta("signin", "")
+                .meta("access", "update=admin")
+                .knownSignInEntities(1)
+                .apiPath("/api/v1")
+                .pkg("dto", "io.acme.content.dto")
+                .addField(loader.parse("memberId", "long @id @sequence"))
+                .addField(loader.parse("email", "string(100) @login"))
+                .addField(loader.parse("secret", "string(100) @password"));
+
+        String out = render(member, "api");
+
+        assertTrue(
+                out.contains("export async function signIn(email: string, secret: string, init?: RequestInit)"), out);
+        assertTrue(out.contains("return request<MemberDTO>('POST', BASE + '/signin', { email, secret }, init);"), out);
+        assertTrue(
+                out.contains("export async function signOut(init?: RequestInit): Promise<void> {\n"
+                        + "    return request<void>('POST', BASE + '/signout', undefined, init);"),
+                out);
+        assertTrue(out.contains("export async function me(init?: RequestInit): Promise<MemberDTO | null> {"), out);
+        assertTrue(out.contains("return await request<MemberDTO>('GET', BASE + '/me', undefined, init);"), out);
     }
 
     /**
@@ -211,8 +242,9 @@ public class TypeScriptModelTest {
     public void findByIdAnswersNullRatherThanThrowing() {
         String out = render(exposed(), "api");
 
-        assertTrue(out.contains("findById(articleId: string): Promise<ArticleDTO | null>"), out);
-        assertTrue(out.contains("requestOrNull<ArticleDTO>('GET', BASE + '/' + seg(articleId))"), out);
+        assertTrue(out.contains("findById(articleId: string, init?: RequestInit): Promise<ArticleDTO | null>"), out);
+        assertTrue(out.contains("requestOrNull<ArticleDTO>('GET', BASE + '/' + seg(articleId), init)"), out);
+        assertTrue(out.contains("request<boolean>('DELETE', BASE + '/' + seg(articleId), undefined, init)"), out);
     }
 
     /**
@@ -241,14 +273,17 @@ public class TypeScriptModelTest {
 
     // ---- the domain rules a browser can hold ----------------------------
 
-    /** A root whose promises and named rules the DSL states. */
+    /** A root whose promises the DSL states. */
     private EntitySpec order() {
+        return order("items.size > 0, 'an order has at least one line'");
+    }
+
+    private EntitySpec order(String invariant) {
         return new EntitySpec("Order")
                 .domain("shop", "Shop")
                 .pkg("dto", "io.acme.shop.dto")
                 .meta("root", "")
-                .meta("invariant", "items.size > 0, 'an order has at least one line'")
-                .meta("specification", "highValue, totalAmount > 100")
+                .meta("invariant", invariant)
                 .addField(loader.parse("orderId", "string(36) @id"))
                 .addField(loader.parse("totalAmount", "bigdecimal(14.2)"))
                 .addField(loader.parse("items", "List<OrderItem> @OneToMany(mappedBy=\"order\")"));
@@ -266,13 +301,13 @@ public class TypeScriptModelTest {
      */
     @Test
     public void aDecimalIsReadAsANumber() {
-        String out = render(order(), "specifications");
+        String out = render(order("totalAmount > 100, 'worth more than 100'"), "invariants");
 
-        assertTrue(out.contains("Number(order.totalAmount) > 100"), out);
-        assertFalse(out.contains("order.totalAmount > 100"),
-                "comparing the string the server sent against a number is the bug this replaces");
+        assertTrue(out.contains("Number(order.totalAmount)"), out);
+        assertFalse(
+                out.contains(" order.totalAmount <= 100"),
+                "comparing the string the server sent against a number is the bug this replaces: " + out);
     }
-
     /** A collection is counted the way this language counts one. */
     @Test
     public void aCollectionIsCountedWithLength() {
@@ -285,20 +320,79 @@ public class TypeScriptModelTest {
     /** Nothing is dereferenced without asking whether it is there. */
     @Test
     public void everyReadIsGuarded() {
-        String specifications = render(order(), "specifications");
+        String invariants = render(order("totalAmount > 100, 'worth more than 100'"), "invariants");
 
-        assertTrue(specifications.contains("order != null"), specifications);
-        assertTrue(specifications.contains("order.totalAmount != null"), specifications);
+        assertTrue(invariants.contains("order.totalAmount"), invariants);
+        assertTrue(
+                invariants.contains("order.totalAmount == null") || invariants.contains("order.totalAmount != null"),
+                invariants);
+    }
+    // ---- what a strict project compiles (issue 346) ----------------------
+    // create-vite's React-TS tsconfig turns on noUnusedParameters, verbatimModuleSyntax and
+    // erasableSyntaxOnly beside strict; the client compiles under each.
+
+    /** verbatimModuleSyntax: a name used only as a type is imported as one (TS1484). */
+    @Test
+    public void aTypeIsImportedAsAType() {
+        assertEquals(
+                "import type { CategoryDTO } from './CategoryDTO';",
+                Syntax.TYPESCRIPT.typeImportLine("io.acme.content.dto.CategoryDTO"));
+        // The JVM languages have one kind of import.
+        assertEquals(
+                Syntax.JAVA.importLine("io.acme.content.dto.CategoryDTO"),
+                Syntax.JAVA.typeImportLine("io.acme.content.dto.CategoryDTO"));
+        assertEquals(
+                Syntax.KOTLIN.importLine("io.acme.content.dto.CategoryDTO"),
+                Syntax.KOTLIN.typeImportLine("io.acme.content.dto.CategoryDTO"));
+
+        assertTrue(render(order(), "invariants").contains("import type { OrderDTO } from './OrderDTO';"));
+        String dto = render(
+                new EntitySpec("Product")
+                        .domain("content", "Content")
+                        .pkg("dto", "io.acme.content.dto")
+                        .addField(loader.parse("productId", "long @id"))
+                        .addField(loader.parse("category", "CategoryDTO")),
+                "dto");
+        assertTrue(dto.contains("import type { CategoryDTO } from './CategoryDTO';"), dto);
+        assertFalse(dto.contains("import { CategoryDTO }"), dto);
     }
 
-    /** A specification is a plain function, since a function is already a value. */
+    /**
+     * noUnusedParameters: validateXxx and validateXxxCodes read partial only for a required field;
+     * where none is checked the parameter is still taken - every validate function is called the
+     * same way - and named _partial (TS6133).
+     */
     @Test
-    public void specificationsAreFunctions() {
-        String out = render(order(), "specifications");
+    public void partialIsNamedUnreadWhereNothingIsRequired() {
+        String optional = render(
+                new EntitySpec("Bookmark")
+                        .domain("content", "Content")
+                        .pkg("dto", "io.acme.content.dto")
+                        .addField(loader.parse("bookmarkId", "long @id"))
+                        .addField(loader.parse("note", "string(40)")),
+                "dto");
+        assertTrue(
+                optional.contains(
+                        "export function validateBookmark(value: Partial<BookmarkDTO> | null | undefined, _partial = false):"),
+                optional);
+        assertTrue(
+                optional.contains(
+                        "export function validateBookmarkCodes(value: Partial<BookmarkDTO> | null | undefined, _partial = false):"),
+                optional);
+        assertFalse(optional.replace("_partial", "").contains("partial ="), optional);
 
-        assertTrue(out.contains("export function highValue(order: OrderDTO | null | undefined): boolean"), out);
-        assertTrue(out.contains("import { OrderDTO } from './OrderDTO';"), out);
-        assertFalse(out.contains("Predicate"), "the JVM's workaround has nothing to translate to: " + out);
+        // A required field reads it, as before.
+        String required = render(article(), "dto");
+        assertTrue(
+                required.contains(
+                        "export function validateArticle(value: Partial<ArticleDTO> | null | undefined, partial = false):"),
+                required);
+        assertTrue(
+                required.contains(
+                        "export function validateArticleCodes(value: Partial<ArticleDTO> | null | undefined, partial = false):"),
+                required);
+        assertTrue(required.contains("partial ? value.title === ''"), required);
+        assertFalse(required.contains("_partial"), required);
     }
 
     /**

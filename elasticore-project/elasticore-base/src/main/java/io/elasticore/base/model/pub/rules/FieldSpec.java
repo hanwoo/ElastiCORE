@@ -141,6 +141,44 @@ public final class FieldSpec {
         return declaredInDto;
     }
 
+    private boolean searchedAsInherited;
+
+    /**
+     * Internal - not for rule authors: set by SpecFactory where a search DTO's spec is built, and
+     * public only because that package is not this one. A rule reads {@link #searchedAsInherited()}.
+     *
+     * True when a search DTO that is not @expose searches this field without a @search of its
+     * own: its entity inherits it through @extend and an @expose search DTO has the same field
+     * (see AutoSearch, issue 376).
+     */
+    public FieldSpec searchedAsInherited(boolean searched) {
+        this.searchedAsInherited = searched;
+        return this;
+    }
+
+    public boolean searchedAsInherited() {
+        return searchedAsInherited;
+    }
+
+    private String derivedSearch;
+
+    /**
+     * Internal - not for rule authors: set by the search DTO rule (SearchDtoBaseRules), and public
+     * only because that package is not this one. A rule reads {@link #derivedSearch()}.
+     *
+     * The condition the search DTO rule derived for a field without a @search of its own, kept
+     * here for the mapper's toSpec and MyBatis's search - not written into the field, whose
+     * annotation map other entities share. Null when nothing was derived.
+     */
+    public FieldSpec derivedSearch(String condition) {
+        this.derivedSearch = condition;
+        return this;
+    }
+
+    public String derivedSearch() {
+        return derivedSearch;
+    }
+
     /** Aliases of the DTO type override: @dtotype / @dtype / @dto. */
     private static final String[] DTO_TYPE = {"dtotype", "dtype", "dto"};
 
@@ -150,6 +188,38 @@ public final class FieldSpec {
      */
     public String dtoTypeName() {
         return dslValueAny(DTO_TYPE);
+    }
+
+    /**
+     * The label in other languages, @label(en="Unit cost"): language -> text,
+     * by language in name order; empty when none is written.
+     */
+    public java.util.Map<String, String> labelTranslations() {
+        return io.elasticore.base.model.core.LabelTranslations.of(field.getAnnotation("label"));
+    }
+
+    /**
+     * The key=value pairs of a DSL annotation on the field, in the order written:
+     * {@code @ui(title=true, width=20)} -> title=true, width=20. Empty when it has none.
+     */
+    public java.util.Map<String, String> dslProperties(String name) {
+        io.elasticore.base.model.core.Annotation a = field.getAnnotation(name);
+        if (a == null || a.getProperties() == null) return java.util.Collections.emptyMap();
+        if (a.getParametersAsWritten() != null) return a.getParametersAsWritten();
+        java.util.Map<String, String> out = new java.util.TreeMap<String, String>();
+        for (String key : a.getProperties().stringPropertyNames())
+            out.put(key, a.getProperties().getProperty(key));
+        return java.util.Collections.unmodifiableMap(out);
+    }
+
+    /**
+     * The values written without '=' beside key=value pairs, in order:
+     * {@code @ui(title=true, staff)} -> [staff]. Empty when there are none; an
+     * annotation without pairs holds its value in {@link #dslValue}.
+     */
+    public java.util.List<String> dslFlags(String name) {
+        io.elasticore.base.model.core.Annotation a = field.getAnnotation(name);
+        return a == null ? java.util.Collections.<String>emptyList() : a.getFlags();
     }
 
     /** The declared label alone, without the spec-level description. */
@@ -245,6 +315,16 @@ public final class FieldSpec {
             if (field.hasAnnotation(n)) return true;
         }
         return false;
+    }
+
+    /**
+     * For the blind index the generator adds beside an {@code @encrypt @search(eq)} field (emailBidx), the name of the
+     * field it indexes (email); null for every other field. A rule describing what a user sees or sends leaves such
+     * fields out: the index is written with the row and never shown.
+     */
+    public String blindIndexOf() {
+        String of = field.getAnnotationValue(io.elasticore.base.model.pub.rules.base.EncryptRules.INDEX_OF);
+        return of == null || of.trim().isEmpty() ? null : of.trim();
     }
 
     /** Free-text description of the field, or null. */

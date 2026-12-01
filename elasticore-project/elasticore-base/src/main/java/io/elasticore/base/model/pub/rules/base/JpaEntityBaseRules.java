@@ -326,9 +326,7 @@ public class JpaEntityBaseRules implements CodeRules {
         if (formula != null && !formula.isEmpty()) {
             ctx(e).field(f).ensure(AnnoCode.of(HIB, "Formula")
                     .valueRaw(StringUtils.quoteString(formula)));
-            if (f.hasDsl("lob")) {
-                ctx(e).field(f).ensure(AnnoCode.of(JPA, "Lob"));
-            }
+            if (f.hasDsl("lob")) large(e, f);
             return;
         }
 
@@ -354,15 +352,24 @@ public class JpaEntityBaseRules implements CodeRules {
            .valIf("false".equals(f.dslValue("updatable")), "updatable", false);
 
         // 2.x keeps the enum's db length in a second bucket, consulted only
-        // when nothing else was said about the column.
+        // when nothing else was said about the column: a required enum, or one
+        // with a column name, got the default length 255. The 3.0 code gives
+        // the column its length whatever else is said about it.
         String enumLen = null;
         boolean lengthDefined = false;
-        if (f.maxLength() > 0 && !f.isBigDecimal() && !f.isMoney()) {
+        if (f.hasDsl(EncryptRules.ENCRYPT) && !ctx(e).compatible() && f.isStringType()) {
+            // The column holds the ciphertext of the declared length, which the DTO still checks.
+            if (!EncryptRules.longText(f)) col.val("length", EncryptRules.columnLength(f));
+            lengthDefined = true;
+        } else if (f.maxLength() > 0 && !f.isBigDecimal() && !f.isMoney()) {
             col.val("length", f.maxLength());
             lengthDefined = true;
         } else if (isEnum) {
             String len = e.enumDbLength(f.coreItemType());
-            if (!len.isEmpty()) enumLen = len;
+            if (!len.isEmpty()) {
+                if (ctx(e).compatible()) enumLen = len;
+                else col.valRaw("length", "%s", len);
+            }
         }
         if ((f.isBigDecimal() || f.isMoney()) && f.hasPrecisionScale()) {
             col.val("precision", f.precision());
@@ -379,6 +386,10 @@ public class JpaEntityBaseRules implements CodeRules {
         if (f.hasDsl("discriminator")) {
             col.valRaw("insertable", "false").valRaw("updatable", "false");
         }
+        // @deleted: the database writes it, by the delete (SoftDelete) - never the entity.
+        if (f.hasDsl(SoftDelete.DELETED) && !ctx(e).compatible()) {
+            col.valRaw("insertable", "false").valRaw("updatable", "false");
+        }
 
         // 2.x emits no @Column at all when it collected no attribute, which is
         // the case for a List<Enum> element collection.
@@ -389,10 +400,28 @@ public class JpaEntityBaseRules implements CodeRules {
             ctx(e).field(f).merge(AnnoCode.of(JPA, "Column").valRaw("length", "%s", enumLen));
         }
 
-        // clob and blob: a large object, stored apart from the row.
-        if (f.hasDsl("lob")) {
+        if (f.hasDsl("lob")) large(e, f);
+    }
+
+    /**
+     * clob and blob. The 3.0 code maps them to the database's long text and
+     * long binary type in the row - text / bytea on PostgreSQL, clob / blob on
+     * Oracle, varchar(max) / varbinary(max) on SQL Server, longtext / longblob
+     * on MySQL. A @Lob there made PostgreSQL keep the value apart as a large
+     * object and the column hold only its number (oid), which SQL cannot read
+     * and ddl-auto=validate refuses against a text column. The 2.x-compatible
+     * output keeps @Lob.
+     */
+    private void large(EntitySpec e, FieldSpec f) {
+        if (ctx(e).compatible()) {
             ctx(e).field(f).ensure(AnnoCode.of(JPA, "Lob"));
+            return;
         }
+        if (f.dslValue("jdbctype") != null && !f.dslValue("jdbctype").isEmpty()) return;
+        String code = f.isStringType() ? "LONG32VARCHAR" : "LONG32VARBINARY";
+        ctx(e).field(f)
+                .ensure(AnnoCode.of(HIB, "JdbcTypeCode")
+                        .valueRaw(String.format("org.hibernate.type.SqlTypes.%s", code)));
     }
 
     /**
@@ -482,6 +511,33 @@ public class JpaEntityBaseRules implements CodeRules {
         if (f.hasDsl("notaudited")) {
             ctx(e).field(f).ensure(AnnoCode.of("org.hibernate.envers.NotAudited"));
         }
+    }
+
+    // ---- 46. @deleted rows out of a collection ----
+
+    /**
+     * A collection of rows that are kept when deleted (@deleted) holds only
+     * the live ones: a member taken out of its aggregate is kept, and must
+     * not come back with the next read. On the collection alone - a row that
+     * names a deleted one by a to-one relation still reads it.
+     */
+    @Rule(value = "jpa-soft-delete-collection", order = 46)
+    void keptCollection(EntitySpec e, FieldSpec f) {
+        if (ctx(e).compatible() || !f.isList() || io.elasticore.base.model.pub.rules.mybatis.MyBatisSql.applies(e))
+            return;
+        String column = e.softDeleteColumnOf(f.coreItemType());
+        if (column == null) return;
+        // Hibernate tests a collection's restriction on the element's own table; a JOINED subclass's has no column.
+        String root = e.joinedRootOfKept(f.coreItemType());
+        if (root != null) {
+            io.elasticore.base.model.pub.rules.ModelCheck.fail(String.format(
+                    "[elcore3] %s.%s: a collection of %s, a subclass of the JOINED @abstract(entity) %s, cannot leave"
+                            + " its deleted rows out - the @deleted column is in %s's table. Hold List<%s> instead.",
+                    e.getName(), f.name(), f.coreItemType(), root, root, root));
+            return;
+        }
+        ctx(e).field(f)
+                .ensure(AnnoCode.of("org.hibernate.annotations.SQLRestriction").value(column + " IS NULL"));
     }
 
     // ---- 50. setJoinColumnAnnotation: @join(definition) ----

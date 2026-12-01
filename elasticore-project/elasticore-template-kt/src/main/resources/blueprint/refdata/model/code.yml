@@ -1,0 +1,58 @@
+entity:
+  Code:
+    meta: entity @abstract(entity) @expose(20) @jpa:Inheritance(strategy = InheritanceType.TABLE_PER_CLASS) -- A code of any kind
+    fields:
+      code: string(10) @id
+      name: string(50)! @search(like)
+
+  StatusCode:
+    meta: entity @extend(Code) -- A status a case can be in
+    fields:
+      phase: string(10)
+
+  RegionCode:
+    meta: entity @extend(Code) -- A region a case can be in
+    fields:
+      country: string(2)
+
+  # @readonly: read and searched over the API, written by the application's own code only -
+  # neither its controller nor its service has a write method.
+  Country:
+    meta: entity @expose(20) @readonly -- A country a case can be in
+    fields:
+      isoCode: string(2) @id
+      name: string(50)! @search(like)
+
+  CaseNote:
+    meta: entity @expose(20) -- A note on a case, in a status of any kind of code
+    fields:
+      noteId: long @id @sequence
+      title: string(50)
+      status: Code @ManyToOne
+
+  # @deleted in a JOINED hierarchy: the column is in the root's table, and a delete of a person keeps both rows.
+  Party:
+    meta: entity @abstract(entity) @expose(20) @jpa:Inheritance(strategy = InheritanceType.JOINED) -- Someone a case is about
+    fields:
+      partyId: long @id @sequence
+      name: string(50)!
+      version: long @jpa:Version
+      leftAt: timestamp @deleted
+
+  Person:
+    meta: entity @extend(Party) -- A person a case is about
+    fields:
+      birthYear: int
+
+  # @deleted in a TABLE_PER_CLASS hierarchy: each subclass's table has the column.
+  Marker:
+    meta: entity @abstract(entity) @expose(20) @jpa:Inheritance(strategy = InheritanceType.TABLE_PER_CLASS) -- A marker of any kind
+    fields:
+      markerId: long @id @sequence(SEQUENCE)
+      label: string(30)!
+      retiredAt: timestamp @deleted
+
+  ColorMarker:
+    meta: entity @extend(Marker) -- A marker of a colour
+    fields:
+      rgb: string(6)

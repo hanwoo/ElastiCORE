@@ -40,9 +40,15 @@ import static io.elasticore.base.model.pub.rules.Ctx.ctx;
  * </pre>
  *
  * The rule itself is not generated: the base declares the method abstract,
- * so a command added to the DSL and not yet written is a compile error rather
- * than a gap found in production. The behaviour class gets a stub that throws
- * the first time it is written, for the same reason the factory's does.
+ * and the behaviour class gets a stub that throws (Java
+ * UnsupportedOperationException, Kotlin TODO) - one that quietly did nothing
+ * would reach production. A command added to the DSL later gets the same
+ * stub (unless states: writes its move, DddStateRules): the generated-file
+ * merge adds it to the behaviour class, regenerated when untouched and
+ * merged into the developer's edits, so the build passes and the command
+ * answers with the stub's error until its rule is written. Only a class the
+ * merge does not reach (KEPT, or an edited one under merge = false -
+ * SKIP(user-owned)) is missing the method, and then fails to compile.
  *
  * A command needs a class to be written in, so it is for a root the
  * behaviour rules split - which, with these rule sets, is every root that is
@@ -56,7 +62,7 @@ public class DddCommandRules implements CodeRules, io.elasticore.base.model.pub.
     /** Whether the entity's commands can be generated at all. */
     private static boolean applies(EntitySpec e) {
         if (e.commands().isEmpty()) return false;
-        if (!DddBehaviorRules.splits(e) || e.pkFields().size() != 1) {
+        if (!serves(e)) {
             if (WARNED.add(e.domainName() + "." + e.getName())) {
                 io.elasticore.base.util.ConsoleLog.storeLog("DSL_WARN", String.format(
                         "[%s] %s declares commands, but it has no behaviour class to write them in"
@@ -66,6 +72,17 @@ public class DddCommandRules implements CodeRules, io.elasticore.base.model.pub.
             return false;
         }
         return true;
+    }
+
+    /**
+     * Whether the entity's commands are written - an endpoint, a service method each - where these rules run:
+     * it declares some, and it is a root the behaviour rules split, with a single key. Said nothing about; the
+     * rules below warn where they are ignored.
+     */
+    public static boolean serves(EntitySpec e) {
+        return !e.commands().isEmpty()
+                && DddBehaviorRules.splits(e)
+                && e.pkFields().size() == 1;
     }
 
     // ---- the aggregate ----------------------------------------------------
@@ -92,9 +109,10 @@ public class DddCommandRules implements CodeRules, io.elasticore.base.model.pub.
     }
 
     /**
-     * The place to keep it, written once with the behaviour class. A stub
-     * that throws: one that quietly did nothing would reach production.
-     * After the class shell (10).
+     * The place to keep it, written with the behaviour class - and, for a
+     * command added later, added to it by the generated-file merge (see the
+     * class comment). A stub that throws: one that quietly did nothing would
+     * reach production. After the class shell (10).
      */
     @Rule(value = "ddd-command-stub", target = "behavior", order = 20)
     void stubs(EntitySpec e) {
@@ -155,6 +173,13 @@ public class DddCommandRules implements CodeRules, io.elasticore.base.model.pub.
         String close = orDefault(c.varValue("readBackClose"), "");
         String dto = String.format("%sDTO", e.getName());
         FieldSpec pk = e.pkFields().get(0);
+        // A row the DTO carries for readers alone is not handed to whoever may give the command.
+        String answer = io.elasticore.base.model.pub.rules.base.ServiceAccessRules.answered(
+                e, String.format("%s.toDTO(%s%s.save(entity)%s)", mapper, open, repo, close));
+
+        // A rule that refuses after the aggregate changed leaves no trace in what the transaction reads.
+        String rethrow = io.elasticore.base.model.pub.rules.base.RefusedWrites.rethrow(c, e, "entity");
+        String in = rethrow == null ? "        " : "            ";
 
         for (CommandSpec cmd : e.commands()) {
             StringBuilder m = new StringBuilder();
@@ -176,11 +201,27 @@ public class DddCommandRules implements CodeRules, io.elasticore.base.model.pub.
                 if (io.elasticore.base.model.pub.rules.base.ServiceAccessRules.guarded(e)) {
                     m.append(String.format("        accessWrite(entity, \"%s\")%n", cmd.name()));
                 }
-                m.append(String.format("        %s%n", call));
-                if (DddDeriveRules.derives(e)) m.append(String.format("        %s%n", DddDeriveRules.call(c)));
-                m.append("")
-                 .append(String.format("        return %s.toDTO(%s%s.save(entity)%s)%n", mapper, open, repo, close))
-                 .append("    }");
+                // The html fields as read, so the cleaning after the command runs only where it changed one.
+                if (c.varValue("htmlBeforeCommand") != null)
+                    m.append(String.format("        %s%n", c.varValue("htmlBeforeCommand")));
+                if (rethrow != null) m.append("        try {\n");
+                m.append(String.format("%s%s%n", in, call));
+                // An html field the command changed is cleaned right after it, as after a request's mapping.
+                if (c.varValue("htmlAfterCommand") != null)
+                    m.append(String.format("%s%s%n", in, indented(c.varValue("htmlAfterCommand"), in)));
+                if (DddDeriveRules.derives(e)) m.append(String.format("%s%s%n", in, DddDeriveRules.call(c)));
+                // @count: a command that moves the state touches the counts it is counted in.
+                if (c.varValue("countsAfterCommand") != null)
+                    m.append(String.format("%s%s%n", in, c.varValue("countsAfterCommand")));
+                m.append(String.format("%sreturn %s%n", in, answer));
+                if (rethrow != null) {
+                    m.append(String.format(
+                                    "        %s%n",
+                                    io.elasticore.base.model.pub.rules.base.RefusedWrites.catchClause(c)))
+                            .append(String.format("            %s%n", rethrow))
+                            .append("        }\n");
+                }
+                m.append("    }");
             } else {
                 m.append(String.format("    public %s %s(%s) {%n", dto, cmd.name(), serviceParams(e, cmd, c.syntax())));
                 if (cmd.dtoName() != null) m.append("        BeanValidation.validate(command);\n");
@@ -190,18 +231,42 @@ public class DddCommandRules implements CodeRules, io.elasticore.base.model.pub.
                 if (io.elasticore.base.model.pub.rules.base.ServiceAccessRules.guarded(e)) {
                     m.append(String.format("        accessWrite(entity, \"%s\");%n", cmd.name()));
                 }
-                m.append(String.format("        %s;%n", call));
-                if (DddDeriveRules.derives(e)) m.append(String.format("        %s%n", DddDeriveRules.call(c)));
-                m.append("")
-                 .append(String.format("        return %s.toDTO(%s%s.save(entity)%s);%n", mapper, open, repo, close))
-                 .append("    }");
+                // The html fields as read, so the cleaning after the command runs only where it changed one.
+                if (c.varValue("htmlBeforeCommand") != null)
+                    m.append(String.format("        %s%n", c.varValue("htmlBeforeCommand")));
+                if (rethrow != null) m.append("        try {\n");
+                m.append(String.format("%s%s;%n", in, call));
+                // An html field the command changed is cleaned right after it, as after a request's mapping.
+                if (c.varValue("htmlAfterCommand") != null)
+                    m.append(String.format("%s%s%n", in, indented(c.varValue("htmlAfterCommand"), in)));
+                if (DddDeriveRules.derives(e)) m.append(String.format("%s%s%n", in, DddDeriveRules.call(c)));
+                // @count: a command that moves the state touches the counts it is counted in.
+                if (c.varValue("countsAfterCommand") != null)
+                    m.append(String.format("%s%s%n", in, c.varValue("countsAfterCommand")));
+                m.append(String.format("%sreturn %s;%n", in, answer));
+                if (rethrow != null) {
+                    m.append(String.format(
+                                    "        %s%n",
+                                    io.elasticore.base.model.pub.rules.base.RefusedWrites.catchClause(c)))
+                            .append(String.format("            %s%n", rethrow))
+                            .append("        }\n");
+                }
+                m.append("    }");
             }
             c.addMethod(m.toString().replace("\r\n", "\n"));
         }
     }
 
+    /** A statement of several lines (joined at the method's indentation), each line at {@code in}. */
+    private static String indented(String lines, String in) {
+        return lines.replace("\n        ", "\n" + in);
+    }
+
+    /** The rule that writes the command endpoints. */
+    public static final String CONTROL_RULE = "ddd-command-control";
+
     /** One endpoint per command: POST /{id}/ship. After the method filter (20). */
-    @Rule(value = "ddd-command-control", target = "control", order = 30)
+    @Rule(value = CONTROL_RULE, target = "control", order = 30)
     void control(EntitySpec e) {
         if (!applies(e)) return;
         SourceCode c = ctx(e);
@@ -233,6 +298,49 @@ public class DddCommandRules implements CodeRules, io.elasticore.base.model.pub.
             }
             c.addMethod(m.toString().replace("\r\n", "\n"));
         }
+    }
+
+    /**
+     * One GraphQL mutation per command, named for the command and the entity -
+     * shipOrder(id, command) - calling what the REST endpoint calls. The
+     * GraphQL file rule (order 90) places them after the entity's own.
+     */
+    @Rule(value = "ddd-command-graphql", target = "graphql", order = 30)
+    void graphql(EntitySpec e) {
+        if (!applies(e)) return;
+        SourceCode c = ctx(e);
+        boolean kotlin = c.syntax() == Syntax.KOTLIN;
+        FieldSpec pk = e.pkFields().get(0);
+        String dto = String.format("%sDTO", e.getName());
+        String pkType = kotlin ? c.syntax().typeName(pk.typeName()) : pk.typeName();
+        StringBuilder all = new StringBuilder();
+        for (CommandSpec cmd : e.commands()) {
+            String op = cmd.name() + e.getName();
+            boolean body = cmd.dtoName() != null;
+            if (body) c.addImport("%s.%s", e.pkg("dto"), cmd.dtoName());
+            if (all.length() > 0) all.append("\n\n");
+            all.append(String.format("    @MutationMapping(\"%s\")%n", op));
+            if (kotlin) {
+                String params = String.format("@Argument(\"%s\") @NotNull %s: %s", pk.name(), pk.name(), pkType);
+                if (body)
+                    params += String.format(", @Argument(\"command\") @Valid @NotNull command: %s", cmd.dtoName());
+                all.append(String.format(
+                        "    fun %s(%s): %s? = service.%s(%s%s)",
+                        op, params, dto, cmd.name(), pk.name(), body ? ", command" : ""));
+            } else {
+                String params = String.format("@Argument(\"%s\") @NotNull %s %s", pk.name(), pkType, pk.name());
+                if (body) params += String.format(", @Argument(\"command\") @Valid @NotNull %s command", cmd.dtoName());
+                all.append(String.format(
+                        "    public %s %s(%s) {%n        return service.%s(%s%s);%n    }",
+                        dto, op, params, cmd.name(), pk.name(), body ? ", command" : ""));
+            }
+        }
+        if (all.length() > 0) c.var("graphqlCommands", all.toString().replace("\r\n", "\n"));
+    }
+
+    @Rule(value = "ddd-command-no-update-graphql", target = "graphql", order = 21)
+    void noUpdateGraphQl(EntitySpec e) {
+        if (nothingEditable(e)) ctx(e).excludeMethod("update");
     }
 
     // ---- a root with nothing a request may edit ---------------------------
@@ -358,7 +466,7 @@ public class DddCommandRules implements CodeRules, io.elasticore.base.model.pub.
     }
 
     /** shipPartially -> ship-partially, the way a path segment is spelled. */
-    static String kebab(String name) {
+    public static String kebab(String name) {
         return name.replaceAll("([a-z0-9])([A-Z])", "$1-$2").toLowerCase();
     }
 

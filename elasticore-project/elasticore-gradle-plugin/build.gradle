@@ -1,6 +1,8 @@
 plugins {
     id 'java-gradle-plugin'
     id 'maven-publish'
+    // The SBOM (../../gradle/publishing.gradle applies it); the same version as the root build's.
+    id 'org.cyclonedx.bom' version '3.6.1' apply false
 }
 
 // Its own build now, so the values the root used to supply are set here.
@@ -42,7 +44,7 @@ publishing {
     }
 }
 
-// Gradle 8.8 runs the plugin on the daemon's JVM, which is 17 here. The
+// Gradle 8.14 runs the plugin on the daemon's JVM, which is 17 here. The
 // framework it launches still targets 8; that is the launched process, not
 // this one, so the two do not have to agree.
 java {

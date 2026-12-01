@@ -30,14 +30,72 @@ import static io.elasticore.base.model.pub.rules.Ctx.ctx;
  * isListOutput/isPageOutput branches exist for entities that get a service
  * without either meta, which v3 never does.
  *
- * Not ported: the JOIN FETCH auto-optimization (withJoinFetches(), the
- * needJoinProcess/allRelationshipFetches machinery) and the custom
- * cb.construct(...) projection overloads (isCustomListOutput/
- * isCustomPageOutput). Both are query-shape optimizations layered on top of
- * the same public method surface, not API a caller depends on - deferred
- * rather than silently dropped.
+ * The JOIN FETCH of 2.x (withJoinFetches(), for @fetchjoin and
+ * table.autoJoin) is written for an entity that asks for it (joinFetchVars).
+ * Not ported: the custom cb.construct(...) projection overloads
+ * (isCustomListOutput/isCustomPageOutput), a query-shape optimization layered
+ * on top of the same public method surface.
  */
 public class JpaServiceFileRules implements CodeRules {
+
+    /**
+     * The relations fetched with the root - @fetchjoin, or every relation to
+     * an entity under table.autoJoin - chosen by the rule 2.x's CoreService
+     * uses (JpaServiceCompatFileRules.fetchedRelations), and fetched where 2.x
+     * fetches them: the paged search, findBySearch.
+     *
+     * Until 3.0.261028-rc3 this service had no JOIN FETCH: each listed
+     * row loaded those relations with a query of its own (N+1), and an
+     * extension service calling withJoinFetches() did not compile. The method
+     * is written only for an entity that asks for a fetch, so every other
+     * service is unchanged.
+     */
+    private void joinFetchVars(SourceCode c, EntitySpec e) {
+        c.slot("joinFetchMethod");
+        List<FieldSpec> fetched = JpaServiceCompatFileRules.fetchedRelations(e);
+        if (fetched.isEmpty()) {
+            c.var("fetchSpec", "");
+            return;
+        }
+        c.var("fetchSpec", ".and(withJoinFetches())");
+        String joinType = "jakarta.persistence.criteria.JoinType.LEFT";
+        boolean kotlin = c.syntax() == Syntax.KOTLIN;
+        StringBuilder names = new StringBuilder();
+        for (FieldSpec f : fetched) {
+            if (names.length() > 0) names.append(", ");
+            names.append(f.name());
+        }
+        c.varLine("joinFetchMethod", "")
+         .varLine("joinFetchMethod", "/**")
+         .varLine("joinFetchMethod", " * Fetches %s with each %s in one query, rather than a query per row;",
+                 names, e.getName())
+         .varLine("joinFetchMethod", " * not for the count query a page also runs.")
+         .varLine("joinFetchMethod", " */");
+        if (kotlin) {
+            c.varLine("joinFetchMethod", "protected fun withJoinFetches(): Specification<%s> = Specification { root, query, _ ->",
+                    e.getName())
+             .varLine("joinFetchMethod", "    if (query != null && query.resultType != Long::class.javaObjectType) {");
+            for (FieldSpec f : fetched) {
+                c.varLine("joinFetchMethod", "        root.fetch<%s, Any>(\"%s\", %s)", e.getName(), f.name(), joinType);
+            }
+            c.varLine("joinFetchMethod", "        query.distinct(true)")
+             .varLine("joinFetchMethod", "    }")
+             .varLine("joinFetchMethod", "    null")
+             .varLine("joinFetchMethod", "}");
+        } else {
+            c.varLine("joinFetchMethod", "protected Specification<%s> withJoinFetches() {", e.getName())
+             .varLine("joinFetchMethod", "    return (root, query, cb) -> {")
+             .varLine("joinFetchMethod", "        if (query != null && !Long.class.equals(query.getResultType())) {");
+            for (FieldSpec f : fetched) {
+                c.varLine("joinFetchMethod", "            root.fetch(\"%s\", %s);", f.name(), joinType);
+            }
+            c.varLine("joinFetchMethod", "            query.distinct(true);")
+             .varLine("joinFetchMethod", "        }")
+             .varLine("joinFetchMethod", "        return null;")
+             .varLine("joinFetchMethod", "    };")
+             .varLine("joinFetchMethod", "}");
+        }
+    }
 
     @Rule(value = "v3-service-vars", target = "service", order = 10)
     void vars(EntitySpec e) {
@@ -47,6 +105,7 @@ public class JpaServiceFileRules implements CodeRules {
         // (ServiceAccessRules), and an empty paragraph takes its line with it.
         for (String slot : io.elasticore.base.model.pub.rules.base.ServiceAccessRules.SLOTS) c.slot(slot);
         c.slot("deriveBeforeSave");
+        for (String slot : io.elasticore.base.model.pub.rules.base.HtmlRules.SLOTS) c.slot(slot);
         for (String inline : io.elasticore.base.model.pub.rules.base.ServiceAccessRules.INLINE) c.var(inline, "");
 
         // A dedicated search-result DTO takes precedence over the plain one,
@@ -62,29 +121,39 @@ public class JpaServiceFileRules implements CodeRules {
         boolean isSkipNull = !"false".equals(e.metaValue("dynamicupdate"));
 
         c.var("packageName", e.pkg("service"))
-         .var("entityPackageName", e.pkg("entity"))
-         .var("dtoPackageName", e.pkg("dto"))
-         .var("repositoryPackageName", e.pkg("repository"))
-         .var("j2eePkgName", "jakarta")
-         .var("entityClassName", e.getName())
-         .var("className", "%sCoreService", e.getName())
-         .var("domainName", e.domainClassName())
-         .var("mapperName", "%sMapper", e.domainClassName())
-         .var("dtoClassName", "%sDTO", e.getName())
-         .var("keyDtoClassName", "%sKeyDTO", e.getName())
-         .var("searchDTOClassName", e.searchDtoClassName())
-         .var("searchResultDTOClassName", searchResultDto)
-         .var("toSearchListMappingName", toSearchListMappingName)
-         .var("isSkipNull", String.valueOf(isSkipNull))
-         // The helper holds its repositories as fields with generated
-         // accessors in Java and as properties in Kotlin, so how the service
-         // reaches one is the language's business.
-         .var("repositoryRef", c.syntax().getter("helper",
-                 io.elasticore.base.model.pub.rules.base.RuleText.uncapital(e.getName())));
+                .var("entityPackageName", e.pkg("entity"))
+                .var("dtoPackageName", e.pkg("dto"))
+                .var("repositoryPackageName", e.pkg("repository"))
+                .var("j2eePkgName", "jakarta")
+                .var("entityClassName", e.getName())
+                .var("isAbstractEntity", String.valueOf(e.isAbstractEntity()))
+                .var("className", "%sCoreService", e.getName())
+                .var("domainName", e.domainClassName())
+                .var("mapperName", "%sMapper", e.domainClassName())
+                .var("dtoClassName", "%sDTO", e.getName())
+                .var("keyDtoClassName", "%sKeyDTO", e.getName())
+                .var("searchDTOClassName", e.searchDtoClassName())
+                .var("searchResultDTOClassName", searchResultDto)
+                .var("toSearchListMappingName", toSearchListMappingName)
+                .var("isSkipNull", String.valueOf(isSkipNull))
+                // The helper holds its repositories as fields with generated
+                // accessors in Java and as properties in Kotlin, so how the service
+                // reaches one is the language's business.
+                .var(
+                        "repositoryRef",
+                        c.syntax()
+                                .getter(
+                                        "helper",
+                                        io.elasticore.base.model.pub.rules.base.RuleText.uncapital(e.getName())));
 
         String pkFromDto = pkVars(c, e);
         dependencyVars(c, e);
+        joinFetchVars(c, e);
         writeGuardVars(c, e, isSkipNull, pkFromDto);
+        // A masked field sent back unchanged keeps its stored value (MaskedFields); nothing without one.
+        c.var(
+                "maskKeep",
+                io.elasticore.base.model.pub.rules.base.MaskedFields.keepStatements(c.syntax(), e, "        "));
     }
 
     /**

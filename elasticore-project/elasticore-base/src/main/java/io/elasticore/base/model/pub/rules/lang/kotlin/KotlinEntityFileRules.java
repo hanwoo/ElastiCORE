@@ -1,5 +1,6 @@
 package io.elasticore.base.model.pub.rules.lang.kotlin;
 
+import io.elasticore.base.model.pub.rules.base.JpaEntityAnnotationRules;
 import io.elasticore.base.model.pub.rules.base.RuleText;
 import io.elasticore.base.model.pub.rules.CodeRules;
 import io.elasticore.base.model.pub.rules.EntitySpec;
@@ -55,18 +56,14 @@ public class KotlinEntityFileRules implements CodeRules {
         for (FieldSpec f : e.fields()) {
             RuleText.registerFieldTypeImport(c, e, f, e.pkg("entity"));
         }
-        if (e.parentName() != null) {
-            String parentPkg = RuleText.componentPackage(e.parentName());
-            if (parentPkg != null && !parentPkg.equals(e.pkg("entity"))) {
-                c.addImport("%s.%s", parentPkg, e.parentName());
-            }
-        }
+        RuleText.registerParentImport(c, e.parentName(), e.pkg("entity"));
 
         c.var("packageName", e.pkg("entity"))
          .var("className", e.getName())
          .var("classAnnotationList", c.renderClassAnnotations())
          .var("classDeclaration", classDeclaration(e))
-         .var("importList", RuleText.stripTrailing(c.renderImports()))
+         .var("importList", RuleText.stripTrailing(
+                 c.renderImports() + JpaEntityAnnotationRules.nativeLineImports(e, c.syntax())))
          .varLines("fieldList", RuleText.linesOf(RuleText.stripTrailing(c.renderFieldBlock())));
     }
 

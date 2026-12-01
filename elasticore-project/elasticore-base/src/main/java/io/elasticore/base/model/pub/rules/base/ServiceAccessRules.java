@@ -47,13 +47,31 @@ public class ServiceAccessRules implements CodeRules {
             "accessFindAll", "accessDeleteBySearch", "accessSearch", "accessFindById",
             "accessCreate", "accessUpdate", "accessDelete", "accessUpdateAll"};
 
-    /** The template's inline slots around a search's specification, empty by default. */
-    public static final String[] INLINE = {"accessSpecOpen", "accessSpecClose"};
+    /**
+     * The template's inline slots around a search's specification and around
+     * what create and update answer (carriedRows), and after the rows a delete by search found (deleteFound, the
+     * lifecycle's delete guard - ServiceStateRules), empty by default.
+     */
+    public static final List<String> INLINE = java.util.Collections.unmodifiableList(java.util.Arrays.asList(
+            "accessSpecOpen",
+            "accessSpecClose",
+            "deleteEachOpen",
+            "deleteEachClose",
+            "answerOpen",
+            "answerClose",
+            "deleteFound"));
 
     private static final String RT = "io.elasticore.springboot3.security.";
     private static final java.util.regex.Pattern ENTRY =
-            java.util.regex.Pattern.compile("^\\s*([\\w*]+)\\s*=\\s*(public|user|owner|admin|none)\\s*$",
-                    java.util.regex.Pattern.CASE_INSENSITIVE);
+            java.util.regex.Pattern.compile("^\\s*([\\w*]+)\\s*=\\s*(\\S.*?)\\s*$");
+
+    /** An entry's operation and its level expression (AccessExpression), or null when it is not one. */
+    private static String[] entry(String part) {
+        java.util.regex.Matcher m = ENTRY.matcher(part.replace("'", "").replace("\"", ""));
+        if (!m.matches()) return null;
+        AccessExpression level = AccessExpression.parse(m.group(2));
+        return level == null ? null : new String[] {m.group(1), level.text()};
+    }
 
     /** Whether the entity's service has anything to check or hash. */
     public static boolean guarded(EntitySpec e) {
@@ -70,7 +88,7 @@ public class ServiceAccessRules implements CodeRules {
     }
 
     /** Whether the key is generated - a sequence, @genid, or a raw @jpa:GeneratedValue - rather than sent. */
-    static boolean keyGenerated(FieldSpec pk) {
+    public static boolean keyGenerated(FieldSpec pk) {
         if (pk.generationType() != null
                 || pk.hasDslAny("sequence", "genid", "generated", "identity", "autoincrement")) return true;
         for (String line : pk.nativeAnnotationLines()) {
@@ -90,17 +108,19 @@ public class ServiceAccessRules implements CodeRules {
         if (declared == null || declared.trim().isEmpty()) return out;
         for (String part : declared.split(",")) {
             if (part.trim().isEmpty()) continue;
-            java.util.regex.Matcher m = ENTRY.matcher(part.replace("'", "").replace("\"", ""));
-            if (!m.matches()) {
+            String[] entry = entry(part);
+            if (entry == null) {
                 if (warn) {
-                    io.elasticore.base.util.ConsoleLog.storeLog("DSL_WARN", String.format(
-                            "[%s] %s @access: '%s' is not operation=level (public, user, owner, admin, none);"
-                                    + " the application would refuse to start.",
-                            e.domainClassName(), e.getName(), part.trim()));
+                    io.elasticore.base.util.ConsoleLog.storeLog(
+                            "DSL_WARN",
+                            String.format(
+                                    "[%s] %s @access: '%s' is not operation=level (public, user, owner, admin, none);"
+                                            + " the application would refuse to start.",
+                                    e.domainClassName(), e.getName(), part.trim()));
                 }
                 continue;
             }
-            out.put(m.group(1), m.group(2).toLowerCase(java.util.Locale.ROOT));
+            out.put(entry[0], entry[1]);
         }
         return out;
     }
@@ -110,18 +130,27 @@ public class ServiceAccessRules implements CodeRules {
         if (declaration == null || declaration.trim().isEmpty()) return "public";
         String star = null;
         for (String part : declaration.split(",")) {
-            java.util.regex.Matcher m = ENTRY.matcher(part.replace("'", "").replace("\"", ""));
-            if (!m.matches()) continue;
-            if ("read".equals(m.group(1))) return m.group(2).toLowerCase(java.util.Locale.ROOT);
-            if ("*".equals(m.group(1))) star = m.group(2).toLowerCase(java.util.Locale.ROOT);
+            String[] entry = entry(part);
+            if (entry == null) continue;
+            if ("read".equals(entry[0])) return entry[1];
+            if ("*".equals(entry[0])) star = entry[1];
         }
         return star != null ? star : "admin";
     }
 
-    /** A DTO field carrying a whole row of an entity not every reader may see. */
-    public static boolean nestsGuarded(EntitySpec e, FieldSpec f) {
+    /**
+     * May it be written: whether a DTO field carrying a whole row of another
+     * entity is left out of the DTO -> entity mapping - when that entity is
+     * not anyone's to read (read=public|MANAGER is anyone's). A row sent in a
+     * create or update never writes the referenced one, cascade included;
+     * its key still points the relation. Not whether it is shown: that is
+     * nestedIsVisible.
+     */
+    public static boolean nestedNotWritten(EntitySpec e, FieldSpec f) {
         String level = nestedReadLevel(e, f);
-        return level != null && !"public".equals(level);
+        if (level == null) return false;
+        AccessExpression read = AccessExpression.parse(level);
+        return read == null || !read.isPublic();
     }
 
     /** The read level of the entity a DTO field carries a whole row of - as the entity or as its DTO - or null. */
@@ -137,18 +166,29 @@ public class ServiceAccessRules implements CodeRules {
     }
 
     /**
-     * A row of another entity travels in a DTO only if anyone may read it:
-     * a ticket must not hand its readers the agent behind it when only that
-     * agent may read the agent. The identity stays; the row does not.
+     * A row of another entity travels in a DTO only if everyone who may read
+     * the holder may read it too (nestedIsVisible) - or, under config:
+     * nestedRows: public, only if anyone may read it: a ticket must not hand its
+     * readers the agent behind it when only that agent may read the agent,
+     * while a coverage read at user carries a product read at user. The
+     * identity stays; the row does not. Where a row travels for the holder's
+     * readers, it does so in what a read answers; what a write answers leaves
+     * it out (carriedRows).
      */
     @Rule(value = "access-dto-nested", target = "dto", order = 0)
     void nested(EntitySpec e, FieldSpec f) {
-        if (!nestsGuarded(e, f)) return;
+        if (nestedIsVisible(e, f)) return;
         ctx(e).removeField(f);
+        // Under public, a row the default would carry says which setting keeps it out.
+        String level = nestedReadLevel(e, f);
+        String hint = !readersCarry(e) && readImplies(e.readLevelOf(e.getName()), level)
+                ? " Every reader of " + e.getName() + " may read it: config: " + NESTED_ROWS
+                        + ": public in env.yml keeps it out (readers, the default, carries it)."
+                : "";
         io.elasticore.base.model.pub.rules.SourceCode.dslWarnOnce(String.format(
                 "[%s] %s.%s is left out: %s is read under @access(read=%s), and a DTO carrying it would show it"
-                        + " to whoever reads %s. Its identity stays.",
-                e.domainClassName(), e.getName(), f.name(), simple(f.typeName()), nestedReadLevel(e, f), e.getName()));
+                        + " to whoever reads %s. Its identity stays.%s",
+                e.domainClassName(), e.getName(), f.name(), simple(f.typeName()), level, e.getName(), hint));
     }
 
     /**
@@ -344,7 +384,10 @@ public class ServiceAccessRules implements CodeRules {
         ctx(e).field(f).noInitial().removeAnnotation("lombok.Builder");
     }
 
-    @Rule(value = "service-access", target = "service", order = 40)
+    /** The rule that writes the service's checks. */
+    public static final String SERVICE_RULE = "service-access";
+
+    @Rule(value = SERVICE_RULE, target = "service", order = 40)
     void access(EntitySpec e) {
         if (!guarded(e)) return;
         SourceCode c = ctx(e);
@@ -362,11 +405,16 @@ public class ServiceAccessRules implements CodeRules {
                             + " operations are the administrator's.", e.domainClassName(), entity, owner.name(), owner.typeName()));
             owner = null;
         }
-        if (owner == null && levels.containsValue("owner")) {
-            io.elasticore.base.util.ConsoleLog.storeLog("DSL_WARN", String.format(
-                    "[%s] %s @access has owner-level operations but no @owner field resolves%s - they are the"
-                            + " administrator's alone until @owner names the identity that holds the owner.",
-                    e.domainClassName(), entity, e.metaValue("owner") == null ? "" : " (@owner(" + e.metaValue("owner") + "))"));
+        if (owner == null && mentionsOwner(levels)) {
+            io.elasticore.base.util.ConsoleLog.storeLog(
+                    "DSL_WARN",
+                    String.format(
+                            "[%s] %s @access has owner-level operations but no @owner field resolves%s - they are the"
+                                    + " administrator's alone until @owner names the identity that holds the owner.%s",
+                            e.domainClassName(),
+                            entity,
+                            e.metaValue("owner") == null ? "" : " (@owner(" + e.metaValue("owner") + "))",
+                            ownerThroughReference(e)));
         }
         FieldSpec pk = e.pkField();
         boolean ownerIsKey = owner != null && pk != null && owner.name().equals(pk.name());
@@ -386,15 +434,18 @@ public class ServiceAccessRules implements CodeRules {
          .varLine("accessCreate", stmt(kt, "accessCreate(dto)"))
          .varLine("accessUpdate", stmt(kt, "accessUpdate(entity, dto)"))
          .varLine("accessUpdateAll", stmt(kt, "accessUpdateAll(dto)"));
-        c.var("accessSpecOpen", "ownedOnly(").var("accessSpecClose", ")");
+        // A MyBatis service hands the owner to the mapper, whose XML compares it;
+        // a MongoDB one to the repository's Criteria.
+        boolean mybatis = "mybatis".equals(c.varValue("persistence")) || "mongo".equals(c.varValue("persistence"));
+        if (mybatis) c.var("ownerArg", "ownedOnly()");
+        else c.var("accessSpecOpen", "ownedOnly(").var("accessSpecClose", ")");
         String repo = orDefault(c.varValue("cmdRef"), "repository");
         String id = orDefault(c.varValue("pkDtoInfo2"), pk == null ? "id" : pk.name());
         c.varLine("accessDelete", kt
                 ? String.format("%s.findById(%s).ifPresent { accessWrite(it, \"delete\") }", repo, id)
                 : String.format("%s.findById(%s).ifPresent(e -> accessWrite(e, \"delete\"));", repo, id));
 
-        String declaration = e.metaText("access");
-        String adminRole = orDefault(e.config("adminRole"), "ADMIN");
+        String policy = policyArguments(e).literal();
         String ownerRead = owner == null ? "null" : getter(kt, "entity", owner.name());
 
         Lines m = new Lines(kt);
@@ -410,15 +461,19 @@ public class ServiceAccessRules implements CodeRules {
             }
         } else {
             m.add("/** @access of the DSL. */")
-             .add("protected static final %sAccessPolicy ACCESS =", RT)
-             .add("        %sAccessPolicy.parse(\"%s\", %s, \"%s\");", RT, entity, quoted(declaration), adminRole).add("")
-             .add("/** Who is asking: a visitor unless signed in, the application itself inside CurrentUser.runAsSystem. */")
-             .add("protected %sCurrentUser currentUser = new %sSessionCurrentUser();", RT, RT).add("")
-             .add("/** The application's CurrentUser bean, when it has one - Spring Security's, say. */")
-             .add("@org.springframework.beans.factory.annotation.Autowired(required = false)")
-             .add("public void setCurrentUser(%sCurrentUser currentUser) {", RT)
-             .add("    this.currentUser = currentUser;")
-             .add("}").add("");
+                    .add("protected static final %sAccessPolicy ACCESS =", RT)
+                    .add("        %sAccessPolicy.parse(%s);", RT, policy)
+                    .add("")
+                    .add(
+                            "/** Who is asking: a visitor unless signed in, the application itself inside CurrentUser.runAsSystem. */")
+                    .add("protected %sCurrentUser currentUser = new %sSessionCurrentUser();", RT, RT)
+                    .add("")
+                    .add("/** The application's CurrentUser bean, when it has one - Spring Security's, say. */")
+                    .add("@org.springframework.beans.factory.annotation.Autowired(required = false)")
+                    .add("public void setCurrentUser(%sCurrentUser currentUser) {", RT)
+                    .add("    this.currentUser = currentUser;")
+                    .add("}")
+                    .add("");
             if (!passwords.isEmpty()) {
                 m.add("/** How a password is kept: PBKDF2 unless the application has a PasswordHasher bean. */")
                  .add("protected %sPasswordHasher passwordHasher = %sPasswordHasher.standard();", RT, RT).add("")
@@ -439,14 +494,38 @@ public class ServiceAccessRules implements CodeRules {
 
         // ---- a search narrowed to the caller's own rows, by an equality on the owner
         m.add("/** A search narrowed to the caller's own rows where read is the owner's: an equality, whatever the field searches by. */");
-        if (kt) {
+        if (kt && mybatis) {
+            m.add("private fun ownedOnly(): Any? {");
+            if (owner != null) {
+                m.add("    val owner = ACCESS.ownerFilter(currentUser, \"read\") ?: return null")
+                        .add("    return %sAccessPolicy.`as`(owner, %s::class.javaObjectType)", RT, ktId(ownerType));
+            } else {
+                m.add("    ACCESS.ownerFilter(currentUser, \"read\") ?: return null")
+                        .add(
+                                "    throw %sForbiddenException(\"%s is read by its owner, and names none (@owner)\")",
+                                RT, entity);
+            }
+            m.add("}").add("");
+        } else if (kt) {
             m.add("private fun ownedOnly(spec: Specification<%s>): Specification<%s> {", entity, entity)
              .add("    val owner = ACCESS.ownerFilter(currentUser, \"read\") ?: return spec");
             if (owner != null) {
-                m.add("    val id = %sAccessPolicy.`as`(owner, %s::class.javaObjectType)", RT, ownerType)
-                 .add("    return spec.and(Specification<%s> { r, _, cb -> cb.equal(r.get<Any>(\"%s\"), id) })", entity, owner.name());
+                m.add("    val id = %sAccessPolicy.`as`(owner, %s::class.javaObjectType)", RT, ktId(ownerType))
+                        .add(
+                                "    return spec.and(Specification<%s> { r, _, cb -> cb.equal(r.get<Any>(\"%s\"), id) })",
+                                entity, owner.name());
             } else {
                 m.add("    throw %sForbiddenException(\"%s is read by its owner, and names none (@owner)\")", RT, entity);
+            }
+            m.add("}").add("");
+        } else if (mybatis) {
+            m.add("private Object ownedOnly() {")
+             .add("    Object owner = ACCESS.ownerFilter(currentUser, \"read\");")
+             .add("    if (owner == null) return null;");
+            if (owner != null) {
+                m.add("    return %sAccessPolicy.as(owner, %s.class);", RT, ownerType);
+            } else {
+                m.add("    throw new %sForbiddenException(\"%s is read by its owner, and names none (@owner)\");", RT, entity);
             }
             m.add("}").add("");
         } else {
@@ -472,10 +551,14 @@ public class ServiceAccessRules implements CodeRules {
          .stmt("ACCESS.require(currentUser, operation)");
         if (kt) {
             m.add("    if (!ACCESS.owns(currentUser, operation, %s))", ownerRead)
-             .add("        throw EntityNotFoundException(\"%s not found\")", entity);
+                    .add(
+                            "        throw %s(\"%s not found\")",
+                            orDefault(c.varValue("notFoundException"), "EntityNotFoundException"), entity);
         } else {
             m.add("    if (!ACCESS.owns(currentUser, operation, %s))", ownerRead)
-             .add("        throw new EntityNotFoundException(\"%s not found\");", entity);
+                    .add(
+                            "        throw new %s(\"%s not found\");",
+                            orDefault(c.varValue("notFoundException"), "EntityNotFoundException"), entity);
         }
         m.end();
 
@@ -485,7 +568,8 @@ public class ServiceAccessRules implements CodeRules {
         FieldSpec claimed = owner == null ? null : (!ownerIsKey || !keyGenerated) ? owner : null;
         if (claimed != null) {
             String idOf = kt
-                    ? String.format("%sAccessPolicy.`as`(currentUser.id(), %s::class.javaObjectType)", RT, ownerType)
+                    ? String.format(
+                            "%sAccessPolicy.`as`(currentUser.id(), %s::class.javaObjectType)", RT, ktId(ownerType))
                     : String.format("%sAccessPolicy.as(currentUser.id(), %s.class)", RT, ownerType);
             if (claimed == pk) {
                 // Keyed by its owner: a visitor has no identity to key it by.
@@ -520,7 +604,7 @@ public class ServiceAccessRules implements CodeRules {
             String target = io.elasticore.base.model.pub.rules.ddd.DddBehaviorRules.sealed(e, claimed)
                     ? "entity.creation()" : "entity";
             String value = kt
-                    ? String.format("%sAccessPolicy.`as`(id, %s::class.javaObjectType)", RT, ownerType)
+                    ? String.format("%sAccessPolicy.`as`(id, %s::class.javaObjectType)", RT, ktId(ownerType))
                     : String.format("%sAccessPolicy.as(id, %s.class)", RT, ownerType);
             m.add("/** A @readonly owner is the server's: whoever is signed in owns what they create. */");
             if (kt) {
@@ -553,7 +637,20 @@ public class ServiceAccessRules implements CodeRules {
             }
             m.add("    }");
         }
-        m.stmt("hashPasswords(dto)").end();
+        m.stmt("hashPasswords(dto)");
+        if (refreshesWithPassword(e) && pk != null && passwords.size() == 1) {
+            // @signin(refresh=password): the session that changes its own password keeps going, with the new stamp.
+            String password = passwords.get(0).name();
+            String key = getter(kt, "entity", pk.name());
+            if (kt) {
+                m.add("    dto.%s?.let { %sPasswordRefreshFilter.written(%s, it) }", password, RT, key);
+            } else {
+                m.add(
+                        "    if (dto.%s() != null) %sPasswordRefreshFilter.written(%s, dto.%s());",
+                        getterName(password), RT, key, getterName(password));
+            }
+        }
+        m.end();
 
         // ---- update by condition: merged skipping nulls, so leaving them out is enough
         m.fun("accessUpdateAll", "dto: " + dto, dto + " dto")
@@ -575,13 +672,13 @@ public class ServiceAccessRules implements CodeRules {
                 m.add("    dto.%s?.let { dto.%s = passwordHasher.hash(it) }", f.name(), f.name());
             }
             m.add("}")
-             .add("")
-             .add("companion object {")
-             .add("    /** @access of the DSL. */")
-             .add("    @JvmStatic")
-             .add("    protected val ACCESS: %sAccessPolicy =", RT)
-             .add("        %sAccessPolicy.parse(\"%s\", %s, \"%s\")", RT, entity, quoted(declaration), adminRole)
-             .add("}");
+                    .add("")
+                    .add("companion object {")
+                    .add("    /** @access of the DSL. */")
+                    .add("    @JvmStatic")
+                    .add("    protected val ACCESS: %sAccessPolicy =", RT)
+                    .add("        %sAccessPolicy.parse(%s)", RT, policy)
+                    .add("}");
         } else {
             m.add("private void hashPasswords(%s dto) {", dto);
             for (FieldSpec f : passwords) {
@@ -591,6 +688,7 @@ public class ServiceAccessRules implements CodeRules {
             m.add("}");
         }
         c.addMethod(m.text());
+        carriedOut(e, c, kt, dto);
 
         authenticate(e, c, kt, passwords);
     }
@@ -610,33 +708,70 @@ public class ServiceAccessRules implements CodeRules {
         String query = orDefault(c.varValue("qryRef"), "repository");
         String mapper = orDefault(c.varValue("mapperName"), e.domainClassName() + "Mapper");
 
+        // @deleted: a deleted row signs in no more (the MyBatis findAllByLogin says the same).
+        FieldSpec deleted = SoftDelete.field(e);
+        boolean kept = SoftDelete.applies(e);
         StringBuilder m = new StringBuilder();
         m.append("    /** The ").append(entity).append(" this ").append(loginName).append(" and password belong to, or empty. */\n");
         if (kt) {
-            m.append("    open fun authenticate(").append(loginName).append(": String?, password: String?): Optional<").append(dto).append("> {\n")
-             .append("        if (").append(loginName).append(" == null || password == null) return Optional.empty()\n")
-             .append("        val found = ").append(query).append(".findAll(Specification<").append(entity).append("> { r, _, cb -> cb.equal(r.get<Any>(\"")
-             .append(loginName).append("\"), ").append(loginName).append(") })\n")
-             .append("        if (found.size != 1) {\n")
-             .append("            passwordHasher.hash(password)\n")
-             .append("            return Optional.empty()\n")
-             .append("        }\n")
-             .append("        if (!passwordHasher.matches(password, found[0].").append(password.name()).append(")) return Optional.empty()\n")
-             .append("        return Optional.ofNullable(").append(mapper).append(".toDTO(found[0]))\n")
-             .append("    }");
+            String byLogin = "cb.equal(r.get<Any>(\"" + loginName + "\"), " + loginName + ")";
+            if (kept) byLogin = "cb.and(" + byLogin + ", cb.isNull(r.get<Any>(\"" + deleted.name() + "\")))";
+            m.append("    open fun authenticate(")
+                    .append(loginName)
+                    .append(": String?, password: String?): Optional<")
+                    .append(dto)
+                    .append("> {\n")
+                    .append("        if (")
+                    .append(loginName)
+                    .append(" == null || password == null) return Optional.empty()\n")
+                    .append("        val found = ")
+                    .append(query);
+            if ("mybatis".equals(c.varValue("persistence")) || "mongo".equals(c.varValue("persistence"))) {
+                m.append(".findAllByLogin(").append(loginName).append(")\n");
+            } else {
+                m.append(".findAll(Specification<")
+                        .append(entity)
+                        .append("> { r, _, cb -> ")
+                        .append(byLogin)
+                        .append(" })\n");
+            }
+            m.append("        if (found.size != 1) {\n")
+                    .append("            passwordHasher.hash(password)\n")
+                    .append("            return Optional.empty()\n")
+                    .append("        }\n")
+                    .append("        if (!passwordHasher.matches(password, found[0].")
+                    .append(password.name())
+                    .append(")) return Optional.empty()\n")
+                    .append("        return Optional.ofNullable(")
+                    .append(answered(e, mapper + ".toDTO(found[0])"))
+                    .append(")\n")
+                    .append("    }");
         } else {
             m.append("    public Optional<").append(dto).append("> authenticate(String ").append(loginName).append(", String password) {\n")
              .append("        if (").append(loginName).append(" == null || password == null) return Optional.empty();\n")
-             .append("        List<").append(entity).append("> found = ").append(query)
-             .append(".findAll((Specification<").append(entity).append(">) (r, q, cb) -> cb.equal(r.get(\"")
-             .append(loginName).append("\"), ").append(loginName).append("));\n")
-             .append("        if (found.size() != 1) {\n")
-             .append("            passwordHasher.hash(password);\n")
-             .append("            return Optional.empty();\n")
-             .append("        }\n")
-             .append("        if (!passwordHasher.matches(password, found.get(0).").append(getterName(password.name())).append("())) return Optional.empty();\n")
-             .append("        return Optional.of(").append(mapper).append(".toDTO(found.get(0)));\n")
-             .append("    }");
+             .append("        List<").append(entity).append("> found = ").append(query);
+            if ("mybatis".equals(c.varValue("persistence")) || "mongo".equals(c.varValue("persistence"))) {
+                m.append(".findAllByLogin(").append(loginName).append(");\n");
+            } else {
+                String byLogin = "cb.equal(r.get(\"" + loginName + "\"), " + loginName + ")";
+                if (kept) byLogin = "cb.and(" + byLogin + ", cb.isNull(r.get(\"" + deleted.name() + "\")))";
+                m.append(".findAll((Specification<")
+                        .append(entity)
+                        .append(">) (r, q, cb) -> ")
+                        .append(byLogin)
+                        .append(");\n");
+            }
+            m.append("        if (found.size() != 1) {\n")
+                    .append("            passwordHasher.hash(password);\n")
+                    .append("            return Optional.empty();\n")
+                    .append("        }\n")
+                    .append("        if (!passwordHasher.matches(password, found.get(0).")
+                    .append(getterName(password.name()))
+                    .append("())) return Optional.empty();\n")
+                    .append("        return Optional.of(")
+                    .append(answered(e, mapper + ".toDTO(found.get(0))"))
+                    .append(");\n")
+                    .append("    }");
         }
         c.addMethod(m.toString());
         me(e, c, kt);
@@ -657,21 +792,118 @@ public class ServiceAccessRules implements CodeRules {
         String dto = entity + "DTO";
         String repo = orDefault(c.varValue("cmdRef"), "repository");
         String mapper = orDefault(c.varValue("mapperName"), e.domainClassName() + "Mapper");
+        // MongoDB: a document kept under @deleted is no one's session (the reads of the service leave it out too).
+        String live = orDefault(c.varValue("liveFilter"), "");
         StringBuilder m = new StringBuilder();
         m.append("    /** The ").append(entity).append(" signed in now - the row the session's identity names - or empty for a visitor. */\n");
         if (kt) {
-            m.append("    open fun me(): Optional<").append(dto).append("> {\n")
-             .append("        val id = currentUser.id() ?: return Optional.empty()\n")
-             .append("        return ").append(repo).append(".findById(").append(RT).append("AccessPolicy.`as`(id, ")
-             .append(keyType).append("::class.javaObjectType)).map { ").append(mapper).append(".toDTO(it) }\n")
-             .append("    }");
+            m.append("    open fun me(): Optional<")
+                    .append(dto)
+                    .append("> {\n")
+                    .append("        val id = currentUser.id() ?: return Optional.empty()\n")
+                    .append("        return ")
+                    .append(repo)
+                    .append(".findById(")
+                    .append(RT)
+                    .append("AccessPolicy.`as`(id, ")
+                    .append(ktId(keyType))
+                    .append("::class.javaObjectType))")
+                    .append(live)
+                    .append(".map { ")
+                    .append(answered(e, mapper + ".toDTO(it)"))
+                    .append(" }\n")
+                    .append("    }");
         } else {
-            m.append("    public Optional<").append(dto).append("> me() {\n")
-             .append("        Object id = currentUser.id();\n")
-             .append("        if (id == null) return Optional.empty();\n")
-             .append("        return ").append(repo).append(".findById(").append(RT).append("AccessPolicy.as(id, ")
-             .append(keyType).append(".class)).map(row -> ").append(mapper).append(".toDTO(row));\n")
-             .append("    }");
+            m.append("    public Optional<")
+                    .append(dto)
+                    .append("> me() {\n")
+                    .append("        Object id = currentUser.id();\n")
+                    .append("        if (id == null) return Optional.empty();\n")
+                    .append("        return ")
+                    .append(repo)
+                    .append(".findById(")
+                    .append(RT)
+                    .append("AccessPolicy.as(id, ")
+                    .append(keyType)
+                    .append(".class))")
+                    .append(live)
+                    .append(".map(row -> ")
+                    .append(answered(e, mapper + ".toDTO(row)"))
+                    .append(");\n")
+                    .append("    }");
+        }
+        c.addMethod(m.toString());
+        if (refreshesWithPassword(e)) signedInRow(e, c, kt, repo, keyType, live);
+    }
+
+    /**
+     * {@code @signin(refresh=password)}: what the session refresh reads, in the
+     * one read me() makes - the row's roles, and its password hash, which the
+     * runtime only stamps. The entity, not the DTO: no DTO carries the hash.
+     */
+    private void signedInRow(EntitySpec e, SourceCode c, boolean kt, String repo, String keyType, String live) {
+        String password = null;
+        for (FieldSpec f : e.fields()) {
+            if (f.hasDsl("password")) password = f.name();
+        }
+        String role = roleText(e, kt, kt ? "it" : "row");
+        String rowType = RT + "PasswordRefreshFilter.Row";
+        StringBuilder m = new StringBuilder();
+        m.append("    /** The ")
+                .append(e.getName())
+                .append(" signed in now as the session refresh reads it - its roles and")
+                .append(" the stamp of its password - or empty when the row is gone (@signin(refresh=password)). */\n");
+        if (kt) {
+            m.append("    open fun signedInRow(): Optional<")
+                    .append(rowType)
+                    .append("> {\n")
+                    .append("        val id = currentUser.id() ?: return Optional.empty()\n")
+                    .append("        return ")
+                    .append(repo)
+                    .append(".findById(")
+                    .append(RT)
+                    .append("AccessPolicy.`as`(id, ")
+                    .append(ktId(keyType))
+                    .append("::class.javaObjectType))")
+                    .append(live)
+                    .append(".map {\n")
+                    .append("            ")
+                    .append(RT)
+                    .append("PasswordRefreshFilter.row(")
+                    .append(RT)
+                    .append("SessionRefreshFilter.roles(")
+                    .append(role == null ? "" : role)
+                    .append("), it.")
+                    .append(password)
+                    .append(")\n")
+                    .append("        }\n")
+                    .append("    }");
+        } else {
+            m.append("    public Optional<")
+                    .append(rowType)
+                    .append("> signedInRow() {\n")
+                    .append("        Object id = currentUser.id();\n")
+                    .append("        if (id == null) return Optional.empty();\n")
+                    .append("        return ")
+                    .append(repo)
+                    .append(".findById(")
+                    .append(RT)
+                    .append("AccessPolicy.as(id, ")
+                    .append(keyType)
+                    .append(".class))")
+                    .append(live)
+                    .append("\n")
+                    .append("                .map(row -> ")
+                    .append(RT)
+                    .append("PasswordRefreshFilter.row(\n")
+                    .append("                        ")
+                    .append(RT)
+                    .append("SessionRefreshFilter.roles(")
+                    .append(role == null ? "" : role)
+                    .append("), row.")
+                    .append(getterName(password))
+                    .append("()));\n")
+                    .append("    }");
         }
         c.addMethod(m.toString());
     }
@@ -700,9 +932,22 @@ public class ServiceAccessRules implements CodeRules {
      */
     static boolean keyReusable(EntitySpec e) {
         if (e.pkFields().size() != 1 || keyGenerated(e.pkFields().get(0))) return false;
-        String level = level(e, "delete");
-        if ("admin".equals(level) || "none".equals(level)) return false;
-        return !("owner".equals(level) && ownerIsTheKey(e));
+        return !ownerOrAdminOnly(e, level(e, "delete"));
+    }
+
+    /** Whether a level (an AccessExpression's text) lets in only the administrator, or the row's own user. */
+    private static boolean ownerOrAdminOnly(EntitySpec e, String level) {
+        AccessExpression read = AccessExpression.parse(level);
+        return read != null && read.ownerOrAdminOnly(ownerIsTheKey(e));
+    }
+
+    /** Whether an entry of @access names the owner: read=owner, read=owner|MANAGER. */
+    private static boolean mentionsOwner(Map<String, String> levels) {
+        for (String level : levels.values()) {
+            AccessExpression read = AccessExpression.parse(level);
+            if (read != null && read.mentions("owner")) return true;
+        }
+        return false;
     }
 
     /** Why an entity that says @signin gets no sign-in endpoints; null when it gets them or does not ask. */
@@ -737,7 +982,7 @@ public class ServiceAccessRules implements CodeRules {
     }
 
     /** The level an operation is at, as AccessPolicy reads it: its own entry, else "*", else admin; public with no @access. */
-    static String level(EntitySpec e, String operation) {
+    public static String level(EntitySpec e, String operation) {
         String declared = e.metaText("access");
         if (declared == null || declared.trim().isEmpty()) return "public";
         Map<String, String> levels = levels(e, false);
@@ -753,9 +998,7 @@ public class ServiceAccessRules implements CodeRules {
      * someone else set the administrator's password and sign in as them.
      */
     static boolean credentialsGuarded(EntitySpec e) {
-        String level = updateLevel(e);
-        if ("admin".equals(level) || "none".equals(level)) return true;
-        return "owner".equals(level) && ownerIsTheKey(e);
+        return ownerOrAdminOnly(e, updateLevel(e));
     }
 
     private static boolean ownerIsTheKey(EntitySpec e) {
@@ -774,10 +1017,18 @@ public class ServiceAccessRules implements CodeRules {
         for (FieldSpec f : e.fields()) {
             if (f.hasDsl("password")) password = f.name();
         }
-        String who = "owner".equals(level)
-                ? "update is owner, but @owner" + (e.metaValue("owner") == null ? " is not given" : "(" + trim(e.metaValue("owner"))
-                        + ") is not the key " + key) + ", so the row's owner is not the one who signs in with it"
-                : "update is " + level + source + ", so " + ("user".equals(level) ? "anyone signed in" : "anyone")
+        // Owner in every term (owner, REP&owner): it would hold were the owner the key.
+        AccessExpression update = AccessExpression.parse(level);
+        String who = update != null && update.ownerOrAdminOnly(true)
+                ? "update is " + level + ", but @owner"
+                        + (e.metaValue("owner") == null
+                                ? " is not given"
+                                : "(" + trim(e.metaValue("owner")) + ") is not the key " + key)
+                        + ", so the row's owner is not the one who signs in with it"
+                : "update is " + level + source + ", so "
+                        + ("user".equals(level)
+                                ? "anyone signed in"
+                                : "public".equals(level) ? "anyone" : "someone other than the row's own user")
                         + " may change another row's " + password + " and " + loginField(e);
         String fix = declared == null || declared.trim().isEmpty()
                 ? "@owner(" + key + ") @access(read=owner, create=public, update=owner) - an operation @access does not"
@@ -832,8 +1083,10 @@ public class ServiceAccessRules implements CodeRules {
      */
     @Rule(value = "access-signin-check", target = "entity", order = 0)
     void signInCheck(EntitySpec e) {
+        checkRoles(e);
         String why = whyNoSignIn(e);
         if (why != null) warnSignIn(e, "@signin generates no sign-in: " + why);
+        for (String problem : signInOptionProblems(e)) warnSignIn(e, problem);
         String login = loginField(e);
         boolean serviced = e.hasMeta("expose") || e.hasMeta("service");
         if (login != null && serviced && !e.hasMeta("signin") && !loginUnique(e)) {
@@ -842,6 +1095,13 @@ public class ServiceAccessRules implements CodeRules {
                     + " locks them out.");
         }
         if (!signsIn(e)) return;
+        if (SoftDelete.applies(e) && !refreshesPerRequest(e)) {
+            warnSignIn(
+                    e,
+                    "a member deleted (@deleted) signs in no more, but a session it already has keeps working"
+                            + " - an administrator's role included - until it expires. Say @signin(refresh=request) to end it"
+                            + " with its next request.");
+        }
         FieldSpec candidate = roleCandidate(e);
         if (candidate != null && !roleIsSafe(e, candidate)) {
             warnSignIn(e, candidate.name() + " is not put in the session as a role: only a field an administrator alone"
@@ -868,6 +1128,104 @@ public class ServiceAccessRules implements CodeRules {
                     e.getName(), String.join(", ", others), one ? "has" : "have", other, e.getName(),
                     one ? other : "them", one ? "its" : "their", e.getName()));
         }
+    }
+
+    /** Words of @access that a role enum constant cannot be named by: they are levels (admin is the administrator's). */
+    private static final List<String> LEVEL_NAMES = java.util.Arrays.asList("public", "user", "owner", "none");
+
+    /**
+     * The role names of @access (issue 269), checked where the domain has a
+     * role enum to check them by: the @signin entity's role field, of this
+     * domain or another of the application. A name that is neither a level
+     * nor one of its constants stops the build - a misspelt MANAGER would let
+     * nobody in. Without one (no @signin, a string role) a name is not
+     * checked. Said too: a constant that a level's word hides, and an &amp;
+     * that adds nothing (public, user) or lets nobody in (none).
+     */
+    static void checkRoles(EntitySpec e) {
+        String declared = e.metaText("access");
+        if (declared == null || declared.trim().isEmpty()) return;
+        String roleEnum = e.roleEnum();
+        List<String> constants = e.roleConstants();
+        if (roleEnum != null && constants != null) {
+            List<String> hidden = new ArrayList<String>();
+            for (String c : constants) {
+                if (LEVEL_NAMES.contains(c.toLowerCase(java.util.Locale.ROOT))) hidden.add(c);
+            }
+            // Said where it may mislead: the entity names a role, or writes a hidden constant's word as the
+            // constant is written (read=USER) - a model that names no role is not told about its enum.
+            if (!hidden.isEmpty() && !namesRoles(declared, hidden)) hidden.clear();
+            if (!hidden.isEmpty()) {
+                io.elasticore.base.model.pub.rules.SourceCode.dslWarnOnce(String.format(
+                        "[%s] %s.%s cannot be named in @access: %s is a level there (any case), so a rule for the"
+                                + " role alone needs a role named otherwise.",
+                        e.domainClassName(),
+                        roleEnum,
+                        String.join(", ", hidden),
+                        hidden.size() == 1 ? "the word" : "each word"));
+            }
+        }
+        for (String part : declared.split(",", -1)) {
+            java.util.regex.Matcher m = ENTRY.matcher(part.replace("'", "").replace("\"", ""));
+            if (!m.matches()) continue;
+            String operation = m.group(1);
+            String text = m.group(2);
+            for (String term : text.split("\\|", -1)) {
+                String[] words = term.split("&", -1);
+                for (String raw : words) {
+                    String word = raw.trim();
+                    String lower = word.toLowerCase(java.util.Locale.ROOT);
+                    if (AccessExpression.LEVELS.contains(lower)) {
+                        if (words.length > 1 && !"owner".equals(lower) && !"admin".equals(lower)) {
+                            String why = "none".equals(lower)
+                                    ? "none with & lets nobody in: it contradicts every other word"
+                                    : "user".equals(lower)
+                                            ? "user with & adds nothing: the other words let in only someone signed in"
+                                            : "public with & adds nothing: anyone passes it, so the other words alone"
+                                                    + " decide";
+                            io.elasticore.base.model.pub.rules.SourceCode.dslWarnOnce(String.format(
+                                    "[%s] %s @access(%s=%s): %s.",
+                                    e.domainClassName(), e.getName(), operation, text, why));
+                        }
+                        continue;
+                    }
+                    // Only a word that can be a role name (a capital first) is checked against the enum: any
+                    // other word that is no level (read=owners) stays the warning levels() says, as it was.
+                    if (roleEnum == null
+                            || constants == null
+                            || !word.matches("[A-Z]\\w*")
+                            || constants.contains(word)) {
+                        continue;
+                    }
+                    io.elasticore.base.model.pub.rules.ModelCheck.fail(String.format(
+                            "[%s] %s @access(%s=%s): %s is neither a level (public, user, owner, admin, none) nor a"
+                                    + " constant of the role enum %s (%s).",
+                            e.domainClassName(),
+                            e.getName(),
+                            operation,
+                            text,
+                            word,
+                            roleEnum,
+                            String.join(", ", constants)));
+                }
+            }
+        }
+    }
+
+    /** Whether an entry of the declaration names a role, or writes one of these constants exactly as it is written. */
+    private static boolean namesRoles(String declared, List<String> hidden) {
+        for (String part : declared.split(",", -1)) {
+            java.util.regex.Matcher m = ENTRY.matcher(part.replace("'", "").replace("\"", ""));
+            if (!m.matches()) continue;
+            for (String word : m.group(2).split("[|&]", -1)) {
+                String w = word.trim();
+                if (hidden.contains(w)) return true;
+                if (!AccessExpression.LEVELS.contains(w.toLowerCase(java.util.Locale.ROOT)) && w.matches("\\w+")) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /**
@@ -935,16 +1293,14 @@ public class ServiceAccessRules implements CodeRules {
             if (f.hasDsl("password")) password = f.name();
         }
         FieldSpec pk = e.pkFields().get(0);
-        FieldSpec role = roleField(e);
+        String role = roleText(e, kt, "signedIn");
+        String roles = role == null ? "" : ", " + role;
         String body = entity + "SignIn";
         String req = "jakarta.servlet.http.HttpServletRequest";
         String session = RT + "SessionCurrentUser";
         String refused = RT + "NotSignedInException";
         StringBuilder m = new StringBuilder();
         if (kt) {
-            String roles = role == null ? ""
-                    : e.isKnownEnum(simple(role.typeName())) ? ", signedIn." + role.name() + "?.name"
-                    : ", signedIn." + role.name() + "?.toString()";
             m.append("    /** What signin is sent: the ").append(login).append(" and the password. */\n")
              .append("    class ").append(body).append("(var ").append(login).append(": String? = null, var ")
              .append(password).append(": String? = null)\n\n")
@@ -969,10 +1325,6 @@ public class ServiceAccessRules implements CodeRules {
              .append("    fun me(): ").append(dto).append(" =\n")
              .append("        ").append(service).append(".me().orElseThrow { ").append(refused).append("(\"Sign in first\") }");
         } else {
-            String roles = role == null ? ""
-                    : e.isKnownEnum(simple(role.typeName()))
-                    ? String.format(", signedIn.%s() == null ? null : signedIn.%s().name()", getterName(role.name()), getterName(role.name()))
-                    : String.format(", signedIn.%s() == null ? null : String.valueOf(signedIn.%s())", getterName(role.name()), getterName(role.name()));
             m.append("    /** What signin is sent: the ").append(login).append(" and the password. */\n")
              .append("    public record ").append(body).append("(String ").append(login).append(", String ").append(password).append(") {\n")
              .append("    }\n\n")
@@ -1001,6 +1353,68 @@ public class ServiceAccessRules implements CodeRules {
         c.addMethod(m.toString());
     }
 
+    /**
+     * The role a row holds, as text for the session: the @role field's value
+     * (an enum's name, or the string), or null. Null when there is no such
+     * field, which means the session holds no role. The sign-in and
+     * {@code @signin(refresh=request)} read it the same way.
+     */
+    static String roleText(EntitySpec e, boolean kt, String row) {
+        FieldSpec role = roleField(e);
+        if (role == null) return null;
+        boolean isEnum = e.isKnownEnum(simple(role.typeName()));
+        if (kt) return row + "." + role.name() + (isEnum ? "?.name" : "?.toString()");
+        String get = row + "." + getterName(role.name()) + "()";
+        return isEnum
+                ? get + " == null ? null : " + get + ".name()"
+                : get + " == null ? null : String.valueOf(" + get + ")";
+    }
+
+    /**
+     * Whether a signed-in session is brought up to date with its row on each
+     * request: @signin(refresh=request) on the entity that signs in. A
+     * generated filter reads the row again through me(). When the row is
+     * gone, the session ends; when the role has changed, the session takes
+     * the new one. @signin(refresh=password) does the same, and more
+     * (refreshesWithPassword).
+     */
+    public static boolean refreshesPerRequest(EntitySpec e) {
+        String refresh = trim(e.metaProperty("signin", "refresh"));
+        return signsIn(e) && ("request".equals(refresh) || "password".equals(refresh));
+    }
+
+    /**
+     * Whether a session opened before a password change ends:
+     * {@code @signin(refresh=password)}, which does what refresh=request does too. The session holds a stamp of the
+     * hash, read in the same one read of the row (signedInRow).
+     */
+    public static boolean refreshesWithPassword(EntitySpec e) {
+        return signsIn(e) && "password".equals(trim(e.metaProperty("signin", "refresh")));
+    }
+
+    /** What @signin is given that it does not take, one sentence each. */
+    static List<String> signInOptionProblems(EntitySpec e) {
+        List<String> out = new ArrayList<String>();
+        if (!e.hasMeta("signin")) return out;
+        String bare = trim(e.metaValue("signin"));
+        String takes = "@signin takes refresh=request or refresh=password; ";
+        if (bare != null && !bare.isEmpty()) {
+            out.add("@signin(" + bare + "): " + takes + bare + " is ignored.");
+        }
+        for (Map.Entry<String, String> p : e.metaProperties("signin").entrySet()) {
+            String key = p.getKey();
+            String value = trim(p.getValue());
+            if (!"refresh".equals(key)) {
+                out.add("@signin(" + key + "=...): " + takes + key + " is ignored.");
+            } else if (!"request".equals(value) && !"password".equals(value)) {
+                out.add("@signin(refresh=" + value + "): refresh takes request (the row read again on each"
+                        + " request) or password (the same, and a session opened before a password change ends);"
+                        + " the session keeps what the sign-in put in it.");
+            }
+        }
+        return out;
+    }
+
     /** The @login field's name when the entity also has exactly one @password, else null. */
     public static String loginField(EntitySpec e) {
         if (e.hasMeta("readonly")) return null;
@@ -1017,7 +1431,7 @@ public class ServiceAccessRules implements CodeRules {
      * The field @owner names - or, when it names a relation (@owner(customer)),
      * the identity that holds it (customerId). Null when nothing resolves.
      */
-    static FieldSpec ownerField(EntitySpec e) {
+    public static FieldSpec ownerField(EntitySpec e) {
         String name = trim(e.metaValue("owner"));
         if (name == null || name.isEmpty()) return null;
         for (FieldSpec f : e.fields()) {
@@ -1031,6 +1445,48 @@ public class ServiceAccessRules implements CodeRules {
         return null;
     }
 
+    /**
+     * What to write when @owner names the identity of a to-one reference the entity holds as an object -
+     * customerId of customer: Customer @ManyToOne in layered, where only ddd and hexagonal hold the
+     * identity as a field: declare it on the relation's join column and join the relation by it. Empty
+     * when @owner names nothing of the kind.
+     */
+    static String ownerThroughReference(EntitySpec e) {
+        String name = trim(e.metaValue("owner"));
+        if (name == null || name.isEmpty()) return "";
+        for (FieldSpec ref : e.fields()) {
+            if (ref.isList() || !ref.isEntityRef()) continue;
+            if (ref.dslValueAny("joinby", "joinfield") != null) continue;
+            io.elasticore.base.model.entity.Entity target = entityNamed(ref.typeName());
+            io.elasticore.base.model.entity.PkField key = target == null ? null : target.getPkField();
+            io.elasticore.base.model.entity.Field pk =
+                    key == null || key.isMultiple() ? null : key.getItems().get(0);
+            if (pk == null || !pk.getTypeInfo().isBaseType()) continue;
+            String type = pk.getTypeInfo().getDefaultTypeName();
+            String dsl = "Long".equals(type) || "long".equals(type)
+                    ? "long"
+                    : "Integer".equals(type) || "int".equals(type) ? "int" : "String".equals(type) ? "string" : null;
+            if (dsl == null) continue;
+            String declared = ref.dslValueAny("column", "col", "db");
+            String column = declared != null && !declared.isEmpty()
+                    ? declared
+                    : io.elasticore.base.util.StringUtils.camelToSnake(ref.name()) + "_" + pk.getDbColumnName();
+            // The identity as ddd/hexagonal name it: customerId for customer and the key customerId.
+            String owner = pk.getName().startsWith(ref.name())
+                    ? pk.getName()
+                    : ref.name()
+                            + Character.toUpperCase(pk.getName().charAt(0))
+                            + pk.getName().substring(1);
+            if (!name.equals(ref.name()) && !name.equals(owner)) continue;
+            return String.format(
+                    " %s is the identity of %s: %s, which only architecture = 'ddd' and 'hexagonal' hold as a field."
+                            + " Here, declare it on the column the relation joins on - %s: %s @db(%s) - and join the"
+                            + " relation by it: %s: %s @ManyToOne @joinBy(%s); then @owner(%s).",
+                    owner, ref.name(), ref.typeName(), owner, dsl, column, ref.name(), ref.typeName(), owner, owner);
+        }
+        return "";
+    }
+
     /** The owner's identity type as both languages name it, or null for one that is not an identity. */
     private static String idType(String type) {
         String t = simple(type);
@@ -1039,6 +1495,14 @@ public class ServiceAccessRules implements CodeRules {
         if ("String".equals(t)) return "String";
         if ("UUID".equals(t)) return "java.util.UUID";
         return null;
+    }
+
+    /**
+     * An identity type as Kotlin names it: Int rather than java.lang.Integer,
+     * whose class literal gives an Integer that an Int property does not take.
+     */
+    private static String ktId(String idType) {
+        return io.elasticore.base.model.pub.rules.Syntax.KOTLIN.typeName(idType);
     }
 
     /** Method text written once and read as Java or Kotlin. */
@@ -1107,9 +1571,71 @@ public class ServiceAccessRules implements CodeRules {
         return dot >= 0 ? t.substring(dot + 1) : t;
     }
 
-    private static String quoted(String declaration) {
-        if (declaration == null) return "null";
-        return "\"" + declaration.trim().replace("\\", "\\\\").replace("\"", "'") + "\"";
+    /**
+     * What the service's {@code ACCESS = AccessPolicy.parse(entity, declaration, adminRole)} is given,
+     * in Java and Kotlin alike: one place, so that whatever else states an entity's access - the
+     * schema answer of issue 373 - states the policy the service enforces.
+     */
+    public static PolicyArguments policyArguments(EntitySpec e) {
+        String declared = e.metaText("access");
+        return new PolicyArguments(
+                e.getName(),
+                declared == null ? null : declared.trim().replace("\"", "'"),
+                orDefault(e.config("adminRole"), "ADMIN"));
+    }
+
+    /**
+     * The @owner identity the service compares a row's owner by (ACCESS.owns, ownerFilter): the field @owner
+     * names, when it is a long, int, string or UUID identity. Null otherwise - the service then compares nothing,
+     * and owner-level operations are the administrator's alone (access() says so).
+     */
+    public static FieldSpec comparedOwner(EntitySpec e) {
+        FieldSpec owner = ownerField(e);
+        return owner != null && idType(owner.typeName()) != null ? owner : null;
+    }
+
+    /**
+     * Whether create refuses a visitor who is not the administrator: the row is keyed by its owner, by a key the
+     * request gives (@owner on a key that is not generated) - a visitor has no identity to key it by.
+     */
+    public static boolean createNeedsSignIn(EntitySpec e) {
+        FieldSpec owner = comparedOwner(e);
+        FieldSpec pk = e.pkField();
+        return owner != null && pk != null && owner.name().equals(pk.name()) && !keyGenerated(pk);
+    }
+
+    /** The three arguments of AccessPolicy.parse, as the policy receives them. */
+    public static final class PolicyArguments {
+        private final String entity;
+        private final String declaration;
+        private final String adminRole;
+
+        PolicyArguments(String entity, String declaration, String adminRole) {
+            this.entity = entity;
+            this.declaration = declaration;
+            this.adminRole = adminRole;
+        }
+
+        /** The entity's name: what a refusal names. */
+        public String entity() {
+            return entity;
+        }
+
+        /** The @access declaration, trimmed, its double quotes made single; null when the entity has none. */
+        public String declaration() {
+            return declaration;
+        }
+
+        /** The role that is the administrator: env.yml adminRole, ADMIN when not set. */
+        public String adminRole() {
+            return adminRole;
+        }
+
+        /** The three as the generated source passes them: {@code "Order", "read=owner", "ADMIN"}. */
+        public String literal() {
+            String decl = declaration == null ? "null" : "\"" + declaration.replace("\\", "\\\\") + "\"";
+            return String.format("\"%s\", %s, \"%s\"", entity, decl, adminRole);
+        }
     }
 
     private static String orDefault(String value, String fallback) {
@@ -1118,5 +1644,122 @@ public class ServiceAccessRules implements CodeRules {
 
     private static String trim(String s) {
         return s == null ? null : s.trim();
+    }
+
+    /**
+     * May it be shown: whether a DTO field carrying a whole row of another
+     * entity is carried at all - when everyone who passes the holder's read
+     * also passes the referenced entity's, or, under config: nestedRows:
+     * public, when anyone may read that entity. A field that carries no such row
+     * is always shown. The DTO (access-dto-nested), the entity -> DTO pass
+     * of the mapper and the sortable paths ask this.
+     */
+    public static boolean nestedIsVisible(EntitySpec e, FieldSpec f) {
+        String referencedLevel = nestedReadLevel(e, f);
+        if (referencedLevel == null) return true;
+        if (!readersCarry(e)) return !nestedNotWritten(e, f);
+        return readImplies(e.readLevelOf(e.getName()), referencedLevel);
+    }
+
+    /**
+     * The env.yml setting, domain-wide: config: nestedRows. "readers" (the
+     * default from 3.1; 3.0's opt-in) carries a whole row of another entity
+     * for whoever may read the holder (issue 321): readImplies, left out of
+     * what a write answers (carriedRows), never written inbound. "public"
+     * keeps 3.0's default: a row only when anyone may read it.
+     */
+    public static final String NESTED_ROWS = "nestedRows";
+
+    /** Whether the domain carries rows for the holder's readers: unless it says config: nestedRows: public. */
+    public static boolean readersCarry(EntitySpec e) {
+        return readersCarry(e.config(NESTED_ROWS));
+    }
+
+    /** The same, from a domain's config value (SortablePaths reads the model, not a spec). */
+    public static boolean readersCarry(String nestedRows) {
+        return !"public".equalsIgnoreCase(trim(nestedRows));
+    }
+
+    /**
+     * Whether every caller who passes the holder's read level (null: no
+     * {@literal @}access, public) passes the referenced one too - read=user
+     * carries read=user, read=MANAGER carries read=user, nothing carries
+     * read=owner (the owner of one row is not the owner of the other).
+     */
+    public static boolean readImplies(String holderLevel, String referencedLevel) {
+        AccessExpression holderRead = AccessExpression.parse(holderLevel == null ? "public" : holderLevel);
+        AccessExpression referencedRead = AccessExpression.parse(referencedLevel);
+        return holderRead != null && referencedRead != null && holderRead.implies(referencedRead);
+    }
+
+    /**
+     * The rows the DTO carries only for those who passed the holder's read:
+     * shown (nestedIsVisible), and of an entity not everyone may read. They
+     * are cleared from what a write answers - create, update, a command,
+     * me() and sign-in check create, update or nothing, never read - so a
+     * caller who may create a Coverage does not get the MANAGER-only
+     * Product back through it. Empty for a model that carries no such row,
+     * whose service is then what it was.
+     */
+    public static List<FieldSpec> carriedRows(EntitySpec e) {
+        List<FieldSpec> out = new ArrayList<FieldSpec>();
+        for (FieldSpec f : e.dtoFields()) {
+            if (nestedNotWritten(e, f) && nestedIsVisible(e, f)) out.add(f);
+        }
+        return out;
+    }
+
+    /** An answer of a write, without the carried rows (carriedRows): the expression as it was when there are none. */
+    public static String answered(EntitySpec e, String expression) {
+        return carriedRows(e).isEmpty() ? expression : CARRIED_OUT + "(" + expression + ")";
+    }
+
+    /** The service's method that clears the carried rows from a DTO it answers a write with. */
+    static final String CARRIED_OUT = "withoutCarriedRows";
+
+    /** withoutCarriedRows(dto), when the DTO carries a row only a reader of the holder may see; nothing otherwise. */
+    private static void carriedOut(EntitySpec e, SourceCode c, boolean kt, String dto) {
+        List<FieldSpec> carried = carriedRows(e);
+        if (carried.isEmpty()) return;
+        c.var("answerOpen", CARRIED_OUT + "(").var("answerClose", ")");
+        StringBuilder names = new StringBuilder();
+        for (FieldSpec f : carried)
+            names.append(names.length() == 0 ? "" : ", ").append(f.name());
+        StringBuilder m = new StringBuilder();
+        m.append("    /**\n")
+                .append("     * What a write answers, without the rows the DTO carries only for those who\n")
+                .append("     * passed the read of ")
+                .append(e.getName())
+                .append(" (")
+                .append(names)
+                .append("): create, update, a command\n")
+                .append("     * and me() check other levels. Their identity fields stay.\n")
+                .append("     */\n");
+        if (kt) {
+            m.append("    protected fun ")
+                    .append(CARRIED_OUT)
+                    .append("(dto: ")
+                    .append(dto)
+                    .append("?): ")
+                    .append(dto)
+                    .append("? {\n");
+            for (FieldSpec f : carried)
+                m.append("        dto?.").append(f.name()).append(" = null\n");
+            m.append("        return dto\n");
+        } else {
+            m.append("    protected ")
+                    .append(dto)
+                    .append(' ')
+                    .append(CARRIED_OUT)
+                    .append('(')
+                    .append(dto)
+                    .append(" dto) {\n")
+                    .append("        if (dto == null) return null;\n");
+            for (FieldSpec f : carried)
+                m.append("        dto.").append(setterName(f.name())).append("(null);\n");
+            m.append("        return dto;\n");
+        }
+        m.append("    }");
+        c.addMethod(m.toString());
     }
 }

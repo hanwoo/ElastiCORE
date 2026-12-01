@@ -1,6 +1,7 @@
 package io.elasticore.gradle;
 
 import org.gradle.api.provider.ListProperty;
+import org.gradle.api.provider.MapProperty;
 import org.gradle.api.provider.Property;
 
 /**
@@ -13,11 +14,11 @@ import org.gradle.api.provider.Property;
  * }
  * </pre>
  *
- * <strong>Declaring nothing keeps 2.x behaviour.</strong> That is the point of
- * the defaults being absent rather than set: with no block, the plugin passes
- * no rule properties at all and the generator takes the path it has always
- * taken. A default written as {@code layered} would look the same and would
- * not be - it would send a value down a channel that was previously silent.
+ * <strong>Declaring nothing generates the 3.0 code</strong> - the layered
+ * Java of the rule engine's v3 bundle - since 3.0.261028-rc3. A project that keeps
+ * the code 2.x generated says so: {@code output = 'v2'}. One that has 2.x's
+ * code and says neither is stopped by the generator with that choice to make,
+ * rather than having its sources rewritten by an upgrade (RulesGenRunner).
  *
  * The two are not independently spellable on purpose. A bundle name decides
  * which rules run and a system property decides which tree and extension they
@@ -34,6 +35,17 @@ public abstract class ElastiCoreExtension {
 
     /** {@code java} (default), {@code kotlin}, or {@code typescript}. */
     public abstract Property<String> getLanguage();
+
+    /**
+     * Which generation's code: {@code v3} (the default) or {@code v2}, the code
+     * the 2.x generator writes, unchanged - for a project that keeps it.
+     *
+     * Written here once rather than as -Pv2 on a command line, because the
+     * command line is forgotten: one build run without the switch would
+     * rewrite a 2.x project's sources. -Pv2 and -Pv3 still decide a single
+     * run of elcore3.
+     */
+    public abstract Property<String> getOutput();
 
     /**
      * The Spring Boot generation the generated code runs on: {@code 3} or
@@ -72,6 +84,40 @@ public abstract class ElastiCoreExtension {
     public abstract ListProperty<String> getSuppress();
 
     /**
+     * The name of the Apache Ossie semantic model the {@code ossie-export}
+     * rule set writes. Normally left unset: the model is then named after its
+     * domains joined, which a project of many domains may not want a BI or AI
+     * tool to list it by.
+     */
+    public abstract Property<String> getOssieName();
+
+    /**
+     * The ElastiCORE runtime's package prefixes, rewritten in the generated
+     * code to packages the project owns - so it compiles and runs against the
+     * project's own copy of those classes, with no ElastiCORE jar:
+     *
+     * <pre>
+     * runtimePackages = [
+     *     'io.elasticore.springboot3': 'com.acme.springboot',
+     *     'io.elasticore.runtime'    : 'com.acme.runtime',
+     *     'io.elasticore.base.util'  : 'com.acme.util',
+     * ]
+     * </pre>
+     *
+     * Only the prefix changes, whole package segments, the longest key first.
+     * For the 3.0 code only: with {@code output = 'v2'} it is ignored, with a
+     * warning. Unset, the generated code is what it always was.
+     */
+    public abstract MapProperty<String, String> getRuntimePackages();
+
+    /**
+     * The language of the guides every generation copies into the blueprint
+     * directory: {@code en} (the default) or {@code ko}. The file names are the
+     * same in both.
+     */
+    public abstract Property<String> getGuides();
+
+    /**
      * Whether compilation waits for generation. Default true.
      *
      * Off by default would reproduce a failure this project has hit: Gradle is
@@ -90,4 +136,26 @@ public abstract class ElastiCoreExtension {
      * Set, {@code elcore3ts} runs right after {@code elcore3}, before compile.
      */
     public abstract Property<Boolean> getTypescriptClient();
+
+    /**
+     * Whether a generated file the developer edited is merged with what the
+     * DSL now generates, rather than skipped. On by default for the 3.0 code;
+     * off for the code 2.x generates ({@code output = 'v2'}).
+     *
+     * What was generated last is kept in {@code .elasticore/generated-base.zip}
+     * (once {@code .elasticore/cache}, renamed by the first build that writes),
+     * committed with the project; a file is merged against it line by line, as git
+     * merges, and the lines both sides changed are marked as a conflict that
+     * stops the build. Every generated file but the Java and Kotlin sources,
+     * which keep their //ecd: line.
+     */
+    public abstract Property<Boolean> getMerge();
+
+    /** The project's DDL (see {@link DdlSpec}); none unless said. */
+    @org.gradle.api.tasks.Nested
+    public abstract DdlSpec getDdl();
+
+    public void ddl(org.gradle.api.Action<? super DdlSpec> action) {
+        action.execute(getDdl());
+    }
 }

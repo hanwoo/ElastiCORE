@@ -7,18 +7,17 @@ This repository holds the 3.x line. The 2.x line (2.2) is maintained outside it;
 | Branch | Line | What goes in |
 |---|---|---|
 | `main` | 3.x mainline | Features and fixes through pull requests whose CI passes |
-| `release/3.0` | 3.0 maintenance | Cut from `main` at the first stable 3.0 release (no `-alpha`, `-beta` or `-rc`). Bug and security fixes only; tags `v3.0.YYMMDD` |
-| `feature/*`, `fix/*` | - | Branched from the line they change; a 3.0 fix branches from `release/3.0` once it exists, from `main` before that |
+| `release/3.0` | 3.0 maintenance | Cut from `main` at the first stable 3.0 release, 3.0.261119. Bug and security fixes, and from 3.0.261121 the features too: a change goes to both lines; tags `v3.0.YYMMDD` |
+| `feature/*`, `fix/*` | - | Branched from the line they change; a 3.0 fix branches from `release/3.0` |
 | `version/*` | - | One release's version commit, or the next `-SNAPSHOT`, merged into the line it is for (`RELEASING.md`) |
 
 ## Support
 
-**3.0 is supported for three years from its first stable release**: bug and security fixes to `elasticore-base`,
+**3.0 is supported for three years from its first stable release, 3.0.261119: until 2029-11-19**: bug and security fixes to `elasticore-base`,
 the Gradle plugin (`io.elasticore`), `elasticore-springboot3` and `elasticore-springboot4`, released from
 `release/3.0` as `3.0.YYMMDD` versions. A fix is built and tested on a Spring Boot 4 version the Spring team
 still supports as open source when the fix is made, and `elasticore-springboot3` on 3.5.16 - the last open-source
-Spring Boot 3 release, since open-source support for 3.5 ended on 2026-06-30. The end date is written here when that
-release is out. Until then, fixes come in the next pre-release from `main`. Supported versions and how to report a
+Spring Boot 3 release, since open-source support for 3.5 ended on 2026-06-30. Supported versions and how to report a
 vulnerability: [SECURITY.md](SECURITY.md).
 
 ## Rules

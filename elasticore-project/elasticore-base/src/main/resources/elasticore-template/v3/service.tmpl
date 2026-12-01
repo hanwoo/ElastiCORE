@@ -1,6 +1,7 @@
 package ${packageName};
 
 import ${entityPackageName}.*;
+import ${entityPackageName}.${entityClassName};
 import ${dtoPackageName}.*;
 ${dependencyImportList}
 import io.elasticore.springboot3.mapper.MappingContext;
@@ -36,6 +37,7 @@ import java.util.stream.Collectors;
 public class ${className} {
 
     ${dependencyList}
+    ${joinFetchMethod}
 
     /**
      * Returns every ${entityClassName} as ${dtoClassName}.
@@ -67,9 +69,9 @@ public class ${className} {
     public long delete(${searchDTOClassName} searchDTO) {
         ${accessDeleteBySearch}
         Specification<${entityClassName}> specification = ${accessSpecOpen}${mapperName}.toSpec(searchDTO)${accessSpecClose};
-        List<${entityClassName}> found = ${qryRef}.findAll(specification);
+        List<${entityClassName}> found = ${qryRef}.findAll(specification);${deleteFound}
         for (${entityClassName} each : found) {
-            ${cmdRef}.delete(each);
+            ${cmdRef}.delete(${deleteEachOpen}each${deleteEachClose});
         }
         return found.size();
     }
@@ -94,7 +96,7 @@ public class ${className} {
      */
     public Page<${searchResultDTOClassName}> findBySearch(${searchDTOClassName} searchDTO) {
         ${accessSearch}
-        Specification<${entityClassName}> specification = ${accessSpecOpen}${mapperName}.toSpec(searchDTO)${accessSpecClose};
+        Specification<${entityClassName}> specification = ${accessSpecOpen}${mapperName}.toSpec(searchDTO)${accessSpecClose}${fetchSpec};
         Pageable pageable = searchDTO.getPageable();
         return ${qryRef}.findAll(specification, pageable)
                 .map(${mapperName}::${toSearchListMappingName});
@@ -140,10 +142,11 @@ public class ${className} {
         if (${pkPresent} && ${cmdRef}.existsById(${pkDtoInfo}))
             throw new DuplicateKeyException("${entityClassName} " + ${pkDtoInfo} + " already exists; update it instead");
         ${entityClassName} entity = ${mapperName}.toEntity(dto, ${emRef});${createVersionReset}${createIdReset}
+        ${htmlCleanCreate}
         ${deriveBeforeSave}
         beforeSave(entity, dto);
         ${entityClassName} result = ${readBackOpen}${cmdRef}.save(entity)${readBackClose};
-        return ${mapperName}.toDTO(result);
+        return ${answerOpen}${mapperName}.toDTO(result)${answerClose};
     }
 
     /**
@@ -176,11 +179,18 @@ public class ${className} {
         ${entityClassName} entity = ${cmdRef}.findById(${pkDtoInfo}).orElse(null);
         ${accessUpdate}
         if (entity == null)
-            throw new EntityNotFoundException("Invalid ${dtoClassName} ID");${versionCheck}
-        ${mapperName}.mapping(dto, entity, ${isSkipNull}, ${emRef});
-        ${deriveBeforeSave}
-        beforeSave(entity, dto);
-        return ${mapperName}.toDTO(${readBackOpen}${cmdRef}.save(entity)${readBackClose});
+            throw new EntityNotFoundException("Invalid ${dtoClassName} ID");${versionCheck}${maskKeep}
+        ${htmlBefore}
+        try {
+            ${mapperName}.mapping(dto, entity, ${isSkipNull}, ${emRef});
+            ${htmlClean}
+            ${deriveBeforeSave}
+            beforeSave(entity, dto);
+            return ${answerOpen}${mapperName}.toDTO(${readBackOpen}${cmdRef}.save(entity)${readBackClose})${answerClose};
+        } catch (RuntimeException refused) {
+            // Refused: the row is read again, so the transaction does not read the refused change.
+            throw io.elasticore.springboot3.entity.RefusedWrite.discard(${emRef}, entity, refused);
+        }
     }
 
     /**
@@ -253,10 +263,16 @@ public class ${className} {
 
         List<${entityClassName}> targets = ${qryRef}.findAll(spec);
         for (${entityClassName} entity : targets) {
-            ${mapperName}.mapping(dto, entity, true, em);
-            ${deriveBeforeSave}
-            beforeSave(entity, dto);
-            ${cmdRef}.save(entity);
+            ${htmlBefore}
+            try {
+                ${mapperName}.mapping(dto, entity, true, em);
+                ${htmlClean}
+                ${deriveBeforeSave}
+                beforeSave(entity, dto);
+                ${cmdRef}.save(entity);
+            } catch (RuntimeException refused) {
+                throw io.elasticore.springboot3.entity.RefusedWrite.discard(em, entity, refused);
+            }
         }
         return targets.size();
     }

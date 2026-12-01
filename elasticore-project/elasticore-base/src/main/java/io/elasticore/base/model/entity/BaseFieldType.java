@@ -56,6 +56,13 @@ public enum BaseFieldType {
     INSTANT("Instant", null, "java.time.Instant", null, true),
     BYTES("byte[]", null, "byte[]", "bytes", true),
 
+    // Arrays beside int[] (3.0 rule engine): long[] was an unresolved type,
+    // and the field left out of the DTO. Wrapped, as int[] is: a value sent
+    // in JSON may be null.
+    LONGARRAY("long[]", null, "Long[]", null, true),
+    DOUBLEARRAY("double[]", null, "Double[]", null, true),
+    BOOLEANARRAY("boolean[]", null, "Boolean[]", null, true),
+
     UNKNOWN("unknown", null, null, null);
 
 
@@ -109,6 +116,37 @@ public enum BaseFieldType {
 
     public String getWarpperClassName() {
         return wrapperClassName;
+    }
+
+    /**
+     * What the DSL writes for a type name it does not have but a developer
+     * reaches for - uuid, short, char - or null. Such a name is written into
+     * the class as it is, and either does not compile or is not what was
+     * meant, so the unresolved-type warning says what to write instead.
+     */
+    public static String insteadOf(String typeName) {
+        if (typeName == null) return null;
+        switch (typeName.toLowerCase(java.util.Locale.ROOT)) {
+            case "uuid":
+                return "string(36), or string @id @genid for a generated key";
+            case "short":
+            case "byte":
+                return "int";
+            case "char":
+            case "character":
+                return "string(1)";
+            case "offsetdatetime":
+            case "zoneddatetime":
+                return "timestamp";
+            default:
+                return null;
+        }
+    }
+
+    /** The unresolved-type warning's ending: what to write instead, or nothing. */
+    public static String insteadOfSuffix(String typeName) {
+        String instead = insteadOf(typeName);
+        return instead == null ? "" : " - write " + instead + " instead";
     }
 
     public static BaseFieldType findByName(String name) {

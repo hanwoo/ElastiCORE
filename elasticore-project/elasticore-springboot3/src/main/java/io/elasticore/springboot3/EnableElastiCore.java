@@ -17,10 +17,19 @@ import io.elasticore.springboot3.bean.*;
  * components for the application, including:</p>
  * <ul>
  *   <li>{@link PortServiceRegistrar} - Registers port services for dependency injection</li>
- *   <li>{@link DbTransactionGateway} - Provides database transaction and query execution capabilities</li>
+ *   <li>{@link DbTransactionGateway} - Provides database transaction and query execution capabilities
+ *       ({@link JdbcDbmsGateway} where the application has no JPA)</li>
  *   <li>{@link ApplicationContextProvider} - Enables static access to the Spring ApplicationContext</li>
  * </ul>
  * 
+ * <p>Since 3.0.261027-rc2 a Spring Boot application does not need it: the runtime
+ * library's auto-configuration ({@code ElastiCoreAutoConfiguration}) sets up
+ * the same pieces, looking for ports in the application's packages. The
+ * annotation still works, alone or together with the auto-configuration - each
+ * port is registered once - and is what an application that switches the
+ * auto-configuration off ({@code elasticore.autoconfigure.enabled=false}) or a
+ * plain Spring context without Spring Boot uses.</p>
+ *
  * <p>Usage example:</p>
  * <pre>
  * {@code
@@ -40,6 +49,6 @@ import io.elasticore.springboot3.bean.*;
 @Target(ElementType.TYPE)
 @Retention(RetentionPolicy.RUNTIME)
 @Documented
-@Import({PortServiceRegistrar.class, DbTransactionGateway.class, ApplicationContextProvider.class, ElastiCoreBannerPrinter.class})
+@Import({PortServiceRegistrar.class, DbmsGatewayRegistrar.class, ApplicationContextProvider.class, ElastiCoreBannerPrinter.class})
 public @interface EnableElastiCore {
 }

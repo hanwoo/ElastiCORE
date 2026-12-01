@@ -149,16 +149,24 @@ public class MapperSpecTest {
     public void likeIgnoresCase_v3() {
         SourceCode.TemplateSet v3 = SourceCode.TemplateSet.V3;
         String like = renderIn(v3, "string(30) @search(like)");
-        assertTrue(like.contains("c.like(c.lower(r.get(\"f\")),\"%\" +trim(f).toLowerCase(java.util.Locale.ROOT)+ \"%\")"), like);
+        assertTrue(
+                like.contains(
+                        "c.like(c.lower(r.get(\"f\")),\"%\" +likeText(trim(f).toLowerCase(java.util.Locale.ROOT))+ \"%\",'!')"),
+                like);
         assertEquals(like, renderIn(v3, "string(30) @search(%__%)"));
         String keeps = renderIn(v3, "string(30) @search(%_%)");
-        assertTrue(keeps.contains("c.like(r.get(\"f\"),\"%\" +trim(f)+ \"%\")"), keeps);
+        assertTrue(keeps.contains("c.like(r.get(\"f\"),\"%\" +likeText(trim(f))+ \"%\",'!')"), keeps);
         String number = renderIn(v3, "long @search(like)");
-        assertTrue(number.contains("c.like(r.get(\"f\"),\"%\" +trim(f)+ \"%\")"), number);
+        assertTrue(number.contains("c.like(r.get(\"f\"),\"%\" +likeText(trim(f))+ \"%\",'!')"), number);
         String eq = renderIn(v3, "string(30) @search(__=)");
         assertTrue(eq.contains("c.equal(c.lower(r.get(\"f\")),f.toLowerCase(java.util.Locale.ROOT))"), eq);
         String prefix = renderIn(v3, "string(30) @search(__%)");
-        assertTrue(prefix.contains("c.like(c.lower(r.get(\"f\")),trim(f).toLowerCase(java.util.Locale.ROOT)+ \"%\")"), prefix);
+        assertTrue(
+                prefix.contains(
+                        "c.like(c.lower(r.get(\"f\")),likeText(trim(f).toLowerCase(java.util.Locale.ROOT))+ \"%\",'!')"),
+                prefix);
+        String startsWith = renderIn(v3, "string(30) @search(_%)");
+        assertTrue(startsWith.contains("c.like(r.get(\"f\"),likeText(trim(f))+ \"%\",'!')"), startsWith);
         String through = renderIn(v3, "string(30) @search(like) @ref(a.b)");
         assertTrue(through.contains("c.like(c.lower(r.get(\"a\").get(\"b\")),"), through);
     }
@@ -172,7 +180,7 @@ public class MapperSpecTest {
             assertTrue(!out.contains("toLowerCase"), op + ": " + out);
         }
         String like = renderIn(SourceCode.TemplateSet.KOTLIN, "string(30) @search(like)");
-        assertTrue(like.contains("\"%\" +trim(f)!!.lowercase()+ \"%\""), like);
+        assertTrue(like.contains("\"%\" +likeText(trim(f)!!.lowercase())+ \"%\",'!')"), like);
     }
 
     /** An operator nobody reads is an equality - said in the clean output, as the 2.x output always did it. */
@@ -196,13 +204,48 @@ public class MapperSpecTest {
         SourceCode.resetWarnings();
     }
 
+    /** The comparison symbols, as a field line carries them through the DSL parser. */
+    @Test
+    public void comparisonSymbolsReachTheCriteria() {
+        SourceCode.TemplateSet v3 = SourceCode.TemplateSet.V3;
+        assertTrue(renderIn(v3, "int @search(>=)").contains("c.greaterThanOrEqualTo(r.get(\"f\"),f)"));
+        assertTrue(renderIn(v3, "int @search(<=)").contains("c.lessThanOrEqualTo(r.get(\"f\"),f)"));
+        assertTrue(renderIn(v3, "int @search(>)").contains("c.greaterThan(r.get(\"f\"),f)"));
+        assertTrue(renderIn(v3, "int @search(<)").contains("c.lessThan(r.get(\"f\"),f)"));
+        assertTrue(renderIn(v3, "int @search(!=)").contains("c.notEqual(r.get(\"f\"),f)"));
+    }
+
+    /**
+     * The keywords say what the symbols say in the clean output, where they
+     * were an equality with a warning; the 2.x output keeps its equality.
+     */
+    @Test
+    public void comparisonKeywordsAreTheSymbols() {
+        io.elasticore.base.util.ConsoleLog.clearKey("DSL_WARN");
+        SourceCode.resetWarnings();
+        String[][] pairs = {{"gt", ">"}, {"gte", ">="}, {"ge", ">="}, {"lt", "<"}, {"lte", "<="}, {"le", "<="},
+                {"ne", "!="}, {"neq", "!="}, {"GTE", ">="}};
+        for (SourceCode.TemplateSet set : new SourceCode.TemplateSet[]{SourceCode.TemplateSet.V3,
+                SourceCode.TemplateSet.KOTLIN}) {
+            for (String[] pair : pairs) {
+                assertEquals(renderIn(set, "int @search(" + pair[1] + ")"),
+                        renderIn(set, "int @search(" + pair[0] + ")"), set + " " + pair[0]);
+            }
+        }
+        assertEquals(0, io.elasticore.base.util.ConsoleLog.countStoredLogkey("DSL_WARN"));
+        String old = renderIn(SourceCode.TemplateSet.COMPATIBLE, "int @search(gte)");
+        assertTrue(old.contains("c.equal(r.get(\"f\"),f)"), old);
+        assertFalse(renderIn(SourceCode.TemplateSet.COMPATIBLE, "int @search(!=)").contains("notEqual"));
+        SourceCode.resetWarnings();
+    }
+
     /** A lone % searches by the end of the value, and the warning says so - not "by equality". */
     @Test
     public void aLonePercentIsSaidAsTheEndsWithItIs() throws Exception {
         io.elasticore.base.util.ConsoleLog.clearKey("DSL_WARN");
         SourceCode.resetWarnings();
         String out = renderIn(SourceCode.TemplateSet.V3, "string(30) @search(%)");
-        assertTrue(out.contains("c.like(r.get(\"f\"),\"%\" +trim(f))"), out);
+        assertTrue(out.contains("c.like(r.get(\"f\"),\"%\" +likeText(trim(f)),'!')"), out);
         assertEquals(1, io.elasticore.base.util.ConsoleLog.countStoredLogkey("DSL_WARN"));
         java.io.PrintStream saved = System.out;
         java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
@@ -232,8 +275,42 @@ public class MapperSpecTest {
                 .addField(loader.parse("tags", "List<Tag> @search(in)"));
 
         String out = render(e);
+        assertTrue(out.contains("sp = sp.and((root, query, criteriaBuilder) -> {"), out);
         assertTrue(out.contains("Join<Article, Tag> join = root.join(\"tags\");"), out);
         assertTrue(out.contains("return join.in(tags);"), out);
+    }
+
+    /** A list of values against one column of the entity - an enum - is that column's in(), not a join. */
+    @Test
+    public void inCondition_onAListOfValuesSearchesTheColumn() {
+        EntitySpec e = new EntitySpec("PurchaseOrder")
+                .addField(loader.parse("status", "List<OrderStatus> @search(in)"))
+                .addAllField(loader.parse("orderId", "long @id"))
+                .addAllField(loader.parse("status", "OrderStatus"));
+
+        String out = render(e);
+        assertTrue(out.contains("sp = sp.and((r, q, c) -> r.get(\"status\").in(status));"), out);
+        assertFalse(out.contains("join"), out);
+    }
+
+    /** A collection the entity holds still joins when the entity's fields are known. */
+    @Test
+    public void inCondition_onTheEntitysCollectionStillJoins() {
+        EntitySpec e = new EntitySpec("Article")
+                .addField(loader.parse("tags", "List<Tag> @search(in)"))
+                .addAllField(loader.parse("tags", "List<Tag> @OneToMany"));
+
+        assertTrue(render(e).contains("Join<Article, Tag> join = root.join(\"tags\");"), render(e));
+    }
+
+    /** An entity without a field of that name - the DTO names another - leaves the join as it was. */
+    @Test
+    public void inCondition_withNoEntityFieldOfThatNameKeepsTheJoin() {
+        EntitySpec e = new EntitySpec("Article")
+                .addField(loader.parse("tags", "List<Tag> @search(in)"))
+                .addAllField(loader.parse("articleId", "long @id"));
+
+        assertTrue(render(e).contains("Join<Article, Tag> join = root.join(\"tags\");"), render(e));
     }
 
     /** A collection field with eq joins on a single item instead. */
@@ -244,6 +321,7 @@ public class MapperSpecTest {
 
         String out = render(e);
         assertTrue(out.contains("Tag tagsItem = searchDTO.getTagsItem();"), out);
+        assertTrue(out.contains("sp = sp.and((root, query, criteriaBuilder) -> {"), out);
         assertTrue(out.contains("Join<Article, Tag> join = root.join(\"tags\");"), out);
         assertTrue(out.contains("return criteriaBuilder.equal(join, tagsItem);"), out);
     }

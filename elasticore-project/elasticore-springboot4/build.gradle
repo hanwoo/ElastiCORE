@@ -25,7 +25,7 @@ sourceSets {
         // The shared tests, and this module's own on a web layer switched
         // back to Jackson 2 (src/jackson2test/java - not springboot3's
         // folder of the same name, whose tests need Jackson 2 throughout).
-        java.srcDirs = ["$shared/src/test/java", "src/jackson2test/java"]
+        java.srcDirs = ["$shared/src/test/java", "src/jackson2test/java", "src/jackson3test/java"]
         resources.srcDirs = ["$shared/src/test/resources"]
     }
 }
@@ -47,8 +47,8 @@ repositories {
 }
 
 dependencies {
-    implementation platform('org.springframework.boot:spring-boot-dependencies:4.0.8')
-    testImplementation platform('org.springframework.boot:spring-boot-dependencies:4.0.8')
+    implementation platform('org.springframework.boot:spring-boot-dependencies:4.0.10')
+    testImplementation platform('org.springframework.boot:spring-boot-dependencies:4.0.10')
 
     implementation project(':elasticore-project:elasticore-base')
 
@@ -56,18 +56,44 @@ dependencies {
     api 'org.springframework:spring-beans'
     api 'org.springframework:spring-web'
 
-    implementation 'org.springframework.boot:spring-boot-starter-data-jpa'
+    // Only compiled against; see elasticore-springboot3.
+    compileOnly 'org.springframework.boot:spring-boot-starter-data-jpa'
+    testImplementation 'org.springframework.boot:spring-boot-starter-data-jpa'
     implementation 'org.springframework.boot:spring-boot-starter-webflux'
-    implementation 'jakarta.persistence:jakarta.persistence-api'
+    // Part of this library's own API (NotFoundException); see elasticore-springboot3.
+    api 'jakarta.persistence:jakarta.persistence-api'
+    // Only compiled against: the generated MyBatis mappers' enum handler and database id.
+    compileOnly 'org.mybatis:mybatis:3.5.19'
+    testImplementation 'org.mybatis:mybatis:3.5.19'
+    // Only compiled against: a refused write clears the transaction's MyBatis session cache.
+    compileOnly 'org.mybatis:mybatis-spring:4.0.0'
+    testImplementation 'org.mybatis:mybatis-spring:4.0.0'
+    // Only compiled against: the generated MongoDB code's sequences and value converter.
+    compileOnly 'org.springframework.data:spring-data-mongodb'
+    testImplementation 'org.springframework.data:spring-data-mongodb'
+    testImplementation 'org.mongodb:mongodb-driver-sync'
+    // Only compiled against: the html field's cleaning (jsoup), where the application has it.
+    compileOnly 'org.jsoup:jsoup:1.23.2'
+    testImplementation 'org.jsoup:jsoup:1.23.2'
+    // Only compiled against: an .xlsx export, where the application has Apache POI; see elasticore-springboot3.
+    compileOnly 'org.apache.poi:poi-ooxml:5.5.1'
+    testImplementation 'org.apache.poi:poi-ooxml:5.5.1'
     compileOnly 'jakarta.validation:jakarta.validation-api'
     // Only compiled against: the session-based CurrentUser signs in through the
     // request, and an application without a servlet container never calls it.
     compileOnly 'jakarta.servlet:jakarta.servlet-api'
+    // Only compiled against: SpringSecurityCurrentUser; see elasticore-springboot3.
+    compileOnly 'org.springframework.security:spring-security-core'
+    testImplementation 'org.springframework.security:spring-security-core'
     // Only compiled against, as in elasticore-springboot3: Spring MVC's
     // exceptions and locale resolver, which a servlet application brings.
     compileOnly 'org.springframework:spring-webmvc'
     // RunAsSystemExtension, for the generated service tests; a project has JUnit on its test path.
     compileOnly 'org.junit.jupiter:junit-jupiter-api'
+    // Only compiled against; see elasticore-springboot3.
+    compileOnly 'org.springframework.graphql:spring-graphql'
+    testImplementation 'org.springframework.graphql:spring-graphql'
+    testImplementation 'org.springframework.graphql:spring-graphql-test'
     testImplementation 'jakarta.servlet:jakarta.servlet-api'
     testImplementation 'org.springframework:spring-webmvc'
     testImplementation 'jakarta.validation:jakarta.validation-api'

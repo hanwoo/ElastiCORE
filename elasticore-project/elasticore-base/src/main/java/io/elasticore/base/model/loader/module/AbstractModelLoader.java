@@ -61,21 +61,58 @@ public class AbstractModelLoader implements ConstantParam {
         Items<Field> items = Items.create(Field.class);
 
         fieldInfo.forEach((fieldNm, fieldPropery) -> {
-            Field f = parseFieldLine(fieldNm, fieldPropery ,metaInfo);
+            Field f = parseFieldLine(fieldNm, fieldPropery, metaInfo);
 
-            if(entityName!= null && !isValidFieldName(f.getName())) {
-                ConsoleLog.storeLog("FIELD_NM_ERR" , entityName+"."+fieldNm);
+            if (entityName != null && !isValidFieldName(f.getName())) {
+                ConsoleLog.storeLog("FIELD_NM_ERR", entityName + "." + fieldNm);
             }
 
             // DSL validation: check for common field definition mistakes
             if (entityName != null && fieldPropery != null) {
                 validateFieldDsl(entityName, fieldNm, fieldPropery, f);
+                checkAnnotationWords(
+                        annotationWordsCommand == null
+                                ? entityName + "." + fieldNm
+                                : entityName + "." + annotationWordsCommand + "(" + fieldNm + ")",
+                        fieldPropery);
             }
 
             items.addItem(f);
         });
 
         return items;
+    }
+
+    /** Set while a load reads lines another load has checked already (a command's parameters as its DTO). */
+    protected boolean annotationWordsChecked;
+
+    /** The command whose parameters are being read, so a warning names it: Order.ship(reason). */
+    protected String annotationWordsCommand;
+
+    /**
+     * A word after '@' on a field or meta: line that ElastiCORE does not read is
+     * said (issue 399): a typo such as @serch(like) was dropped without a word.
+     * Said by the 3.0 rule engine only, as the length warning above: the 2.x
+     * annotation processor and extractor fail the build on any DSL warning, and
+     * this DSL built there. Said once, however many loaders read the line.
+     *
+     * @param where the entity or DTO and the field ("Category.name"), or "Category meta"
+     * @param line  the line as written
+     */
+    protected void checkAnnotationWords(String where, Object line) {
+        if (annotationWordsChecked || where == null || !(line instanceof String)) return;
+        if (!io.elasticore.base.model.entity.BaseFieldType.ruleEngineTypes()) return;
+        Map<String, Object> config = modelLoaderContext == null ? null : modelLoaderContext.getConfigMap();
+        if (AnnotationWords.teamRules(config)) return;
+        String domain = modelLoaderContext == null ? null : modelLoaderContext.getDomainId();
+        List<String> stored = null;
+        for (String warning :
+                AnnotationWords.warnings(domain, where, (String) line, AnnotationWords.declared(config))) {
+            if (stored == null) stored = ConsoleLog.storedLogs("DSL_WARN");
+            if (stored.contains(warning)) continue;
+            ConsoleLog.storeLog("DSL_WARN", warning);
+            stored.add(warning);
+        }
     }
 
     /**
@@ -124,6 +161,29 @@ public class AbstractModelLoader implements ConstantParam {
                     String.format("%s.%s: @pattern has %s, which a string literal does not read as a backslash. Write it doubled (\\%s) or use a class such as [0-9].",
                         entityName, fieldNm, escape, escape));
             }
+        }
+
+        // An html field is cleaned before it is saved by the 3.0 code only. The
+        // 2.x generator would store what a request sends - a script among it -
+        // so it stops there: it fails the build on any DSL warning.
+        if (!io.elasticore.base.model.entity.BaseFieldType.ruleEngineTypes() && f.hasAnnotation("html")) {
+            ConsoleLog.storeLog(
+                    "DSL_WARN",
+                    String.format(
+                            "%s.%s: an html field is cleaned before it is saved by the 3.0 code only (elcore3);"
+                                    + " the 2.x generator would store what a request sends. Generate it with elcore3, or declare it text.",
+                            entityName, fieldNm));
+        }
+
+        // An @encrypt field is kept encrypted by the 3.0 code only; the 2.x
+        // generator would store it as sent, so it stops there as for html.
+        if (!io.elasticore.base.model.entity.BaseFieldType.ruleEngineTypes() && f.hasAnnotation("encrypt")) {
+            ConsoleLog.storeLog(
+                    "DSL_WARN",
+                    String.format(
+                            "%s.%s: an @encrypt field is kept encrypted by the 3.0 code only (elcore3);"
+                                    + " the 2.x generator would store it as sent. Generate it with elcore3.",
+                            entityName, fieldNm));
         }
 
         // Check for relationship annotations used with primitive types
@@ -179,13 +239,69 @@ public class AbstractModelLoader implements ConstantParam {
         return s.charAt(s.length() - 1) == q && s.indexOf(q, 1) == s.length() - 1;
     }
 
+    /** The annotations that hold a condition, where ==, &gt;= and &lt;= are comparisons. */
+    private static final java.util.Set<String> CONDITIONS = java.util.Collections.unmodifiableSet(
+            new java.util.HashSet<String>(java.util.Arrays.asList("count", "invariant", "specification")));
+
+    /**
+     * Whether an '=' outside quotes assigns (key=value) rather than compares:
+     * one that is part of ==, &gt;=, &lt;= or != does not.
+     */
+    static boolean hasAssignment(String parameters) {
+        char quote = 0;
+        for (int i = 0; i < parameters.length(); i++) {
+            char ch = parameters.charAt(i);
+            if (quote != 0) {
+                if (ch == quote) quote = 0;
+                continue;
+            }
+            if (ch == '"' || ch == '\'') {
+                quote = ch;
+                continue;
+            }
+            if (ch != '=') continue;
+            char before = i > 0 ? parameters.charAt(i - 1) : ' ';
+            char after = i + 1 < parameters.length() ? parameters.charAt(i + 1) : ' ';
+            if (after == '=') {
+                i++;
+                continue;
+            }
+            if (before == '<' || before == '>' || before == '!') continue;
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Whether an '=' stands outside every quoted string. A quote opens a string
+     * only when it is closed later, so an apostrophe in a word (Owner's) is a letter.
+     */
+    static boolean equalsOutsideQuotes(String parameters) {
+        for (int i = 0; i < parameters.length(); i++) {
+            char ch = parameters.charAt(i);
+            if (ch == '"' || ch == '\'') {
+                int close = parameters.indexOf(ch, i + 1);
+                if (close > 0) {
+                    i = close;
+                    continue;
+                }
+            }
+            if (ch == '=') return true;
+        }
+        return false;
+    }
+
     /** key=value, key="value" or a single value - the 2.x reading of annotation parameters. */
     private static final Pattern KV =
             Pattern.compile("(\\w+)\\s*=\\s*(?:\"([^\"]*)\"|([^,\\s]+))|([^,\\s]+)");
 
-    /** The same for @access, whose key may also be '*', the default level. */
+    /**
+     * The same for @access, whose key may also be '*', the default level, and
+     * whose value may join words with | and &amp;, spaced or not:
+     * read=owner | MANAGER is one value.
+     */
     private static final Pattern KV_ACCESS =
-            Pattern.compile("(\\w+|\\*)\\s*=\\s*(?:\"([^\"]*)\"|([^,\\s]+))|([^,\\s]+)");
+            Pattern.compile("(\\w+|\\*)\\s*=\\s*(?:\"([^\"]*)\"|((?:[^,\\s]|\\s+(?=[|&])|(?<=[|&])\\s+)+))|([^,\\s]+)");
 
     /**
      * Parses annotation parameters from a string representation.
@@ -201,20 +317,30 @@ public class AbstractModelLoader implements ConstantParam {
 
         if(parameters.indexOf("=")<0) {
             singleValue = parameters;
+        } else if (CONDITIONS.contains(annotationName) && !hasAssignment(parameters)) {
+            // A condition annotation whose only '=' are comparisons (==, >=, <=)
+            // is one value: @count(Comment.post, status == PUBLISHED).
+            singleValue = parameters;
         }else if(isOneQuotedValue(parameters)) {
             // One quoted string is one value, whatever it contains: an SQL
             // expression such as @formula("(select ... where u.id = created_by)")
             // must not be split into key=value pairs at its '='. Trimmed, so
             // the quotes are the ends of the value and are stripped as usual.
             singleValue = parameters.trim();
+        } else if (!equalsOutsideQuotes(parameters)) {
+            // Every '=' is inside a quoted string: @pattern('^(?=.*[0-9]).+$', 'needs a digit')
+            // is a value and its message, not key=value pairs (issue 267: the lookahead's
+            // '=' split it, and the regular expression became "digit'").
+            singleValue = parameters;
         }else {
-            //Pattern kvPattern = Pattern.compile("(\\w+)\\s*=\\s*([^,]+)|([^,\\s]+)");
-            //Pattern kvPattern = Pattern.compile("(\\w+)\\s*=\\s*\"([^\"]*)\"|(\\w+)\\s*=\\s*([^,\\s]+)");
+            // Pattern kvPattern = Pattern.compile("(\\w+)\\s*=\\s*([^,]+)|([^,\\s]+)");
+            // Pattern kvPattern = Pattern.compile("(\\w+)\\s*=\\s*\"([^\"]*)\"|(\\w+)\\s*=\\s*([^,\\s]+)");
             // A key is a word - or, in @access only, '*' alone:
             // @access(create=public, *=owner) lost its default to the
             // single-value branch, which another entry then discarded. Every
-            // other annotation, a "--" comment's @label included, keeps the
-            // 2.x pattern, so what 2.x reads is parsed as it always was.
+            // other annotation keeps the 2.x pattern, so what 2.x reads is
+            // parsed as it always was. (A "--" comment never comes here: its
+            // text is the label as written.)
             Matcher kvMatcher = ("access".equals(annotationName) ? KV_ACCESS : KV).matcher(parameters);
 
             /*
@@ -231,14 +357,25 @@ public class AbstractModelLoader implements ConstantParam {
             }
              */
 
+            // The pairs in their order and the values without '=' among them, kept
+            // beside the 2.x reading (which keeps neither) for a team's own marker:
+            // @ui(menu=sales, order=30, staff) lost staff (issue 273).
+            java.util.Map<String, String> pairs = new java.util.LinkedHashMap<String, String>();
+            java.util.List<String> bare = new java.util.ArrayList<String>();
             while (kvMatcher.find()) {
                 if (kvMatcher.group(1) != null) {
                     String key = kvMatcher.group(1);
                     String value = kvMatcher.group(2) != null ? kvMatcher.group(2) : kvMatcher.group(3);
                     properties.setProperty(key, value);
+                    pairs.put(key, value);
                 } else if (kvMatcher.group(4) != null) {
                     singleValue = kvMatcher.group(4);
+                    bare.add(kvMatcher.group(4));
                 }
+            }
+            if (!properties.isEmpty()) {
+                return Annotation.create(annotationName, singleValue, properties)
+                        .asWritten(pairs, bare);
             }
         }
 
@@ -367,6 +504,12 @@ public class AbstractModelLoader implements ConstantParam {
         fieldLine = replaceEnvVariables(fieldLine);
 
         boolean chk = false;
+        // The "--" text, as written: the label and, after " | ", the description.
+        // They are never parsed as annotation parameters - "-- sum = price * qty"
+        // or "-- months (1 = the same day, or the last)" is the label whatever
+        // it holds, not key=value pairs (issue 345).
+        String commentLabel = null;
+        String commentDesc = null;
         int p0 = fieldLine.indexOf(" --");
         if(p0<0) {
             p0 = fieldLine.indexOf("--");
@@ -395,33 +538,24 @@ public class AbstractModelLoader implements ConstantParam {
                         desc = items[1];
                     }
                 }
-                fieldLine = fieldLine +" @label("+label+")";
-                if(desc!=null)
-                    fieldLine = fieldLine +" @desc("+desc+")";
+                commentLabel = label;
+                commentDesc = desc;
             }
         }
 
-        //Pattern pattern = Pattern.compile("@(\\w+)(?:\\((.*?)\\))?");
-        //Pattern pattern = Pattern.compile("@(\\w+(?::\\w+)?)(?:\\((.*?)\\))?");
-        //Pattern pattern = Pattern.compile("@(\\w+(?::\\w+)?)(?:\\('([^']*?)'\\))?");
-        //Pattern pattern = Pattern.compile("@(\\w+(?::\\w+)?)(?:\\(('([^']*?)'|[^()]*?)\\))?");
-        //Pattern pattern = Pattern.compile("@(\\w+(?::\\w+)?)(?:\\(([^()]*(?:\\([^)]*\\))?[^()]*)\\))?");
+        // Pattern pattern = Pattern.compile("@(\\w+)(?:\\((.*?)\\))?");
+        // Pattern pattern = Pattern.compile("@(\\w+(?::\\w+)?)(?:\\((.*?)\\))?");
+        // Pattern pattern = Pattern.compile("@(\\w+(?::\\w+)?)(?:\\('([^']*?)'\\))?");
+        // Pattern pattern = Pattern.compile("@(\\w+(?::\\w+)?)(?:\\(('([^']*?)'|[^()]*?)\\))?");
+        // Pattern pattern = Pattern.compile("@(\\w+(?::\\w+)?)(?:\\(([^()]*(?:\\([^)]*\\))?[^()]*)\\))?");
 
-        //Pattern pattern = Pattern.compile("@([\\w:.]+(?::\\w+)?)(?:\\(([^()]*(?:\\([^)]*\\))?[^()]*)\\))?");
-        //Pattern pattern = Pattern.compile("@([\\w:.]+)\\s*\\((.*)\\)", Pattern.DOTALL);
+        // Pattern pattern = Pattern.compile("@([\\w:.]+(?::\\w+)?)(?:\\(([^()]*(?:\\([^)]*\\))?[^()]*)\\))?");
+        // Pattern pattern = Pattern.compile("@([\\w:.]+)\\s*\\((.*)\\)", Pattern.DOTALL);
 
-        //Pattern pattern = Pattern.compile("@([\\w:.]+(?:[:]\\w+)?)(?:\\((([^()]|\"[^\"]*\")*?)\\))?",Pattern.DOTALL);
-        Pattern pattern = Pattern.compile("@([\\w:.]+(?:[:]\\w+)?)(?:\\((([^()]*|\\([^()]*\\)|\"[^\"]*\")*?)\\))?", Pattern.DOTALL);
-
-
-
-
-
-
-
-
-
-        Matcher matcher = pattern.matcher(fieldLine);
+        // Pattern pattern = Pattern.compile("@([\\w:.]+(?:[:]\\w+)?)(?:\\((([^()]|\"[^\"]*\")*?)\\))?",Pattern.DOTALL);
+        // Parentheses inside the value nest two deep: a regular expression's
+        // group in a group, '^((a|b)c)$', is part of it (issue 267).
+        Matcher matcher = AnnotationWords.ANNOTATION.matcher(fieldLine);
 
         Map<String, Annotation> annotationMap = Annotation.createAnnotationMap();
         while (matcher.find()) {
@@ -443,7 +577,22 @@ public class AbstractModelLoader implements ConstantParam {
                 annotation = Annotation.create(annotationName, annotationFullTxt, null);
             }
             else if (attributeParameters != null && !attributeParameters.isEmpty()) {
-                annotation = parseParameters(annotationName, attributeParameters);
+                // @label(en="Unit cost", ja=...) the developer wrote: the label in
+                // other languages. The "--" text is not on the line any more, so
+                // every @label here is one the developer wrote.
+                if ("label".equals(annotationName)) {
+                    annotation =
+                            io.elasticore.base.model.core.LabelTranslations.parse(annotationName, attributeParameters);
+                    if (annotation == null && attributeParameters.indexOf('=') >= 0) {
+                        ConsoleLog.storeLog(
+                                "DSL_WARN",
+                                String.format(
+                                        "@label(%s): a key=value key is not a language tag (en, ja, pt-BR), so no part of it"
+                                                + " is a translation and it is read as before",
+                                        attributeParameters));
+                    }
+                }
+                if (annotation == null) annotation = parseParameters(annotationName, attributeParameters);
             } else {
                 annotation = Annotation.create(annotationName);
 
@@ -456,7 +605,27 @@ public class AbstractModelLoader implements ConstantParam {
             }
 
         }
+        // The "--" text after the annotations written on the line, as the @label
+        // and @desc built from it always came: one value each, the whole text.
+        addCommentAnnotation(annotationMap, "label", commentLabel);
+        addCommentAnnotation(annotationMap, "desc", commentDesc);
+        // "@label(en=Unit cost) -- Stueckpreis": the "--" text is the label, the
+        // explicit @label its translations - one label, not two.
+        Annotation merged = io.elasticore.base.model.core.LabelTranslations.merged(annotationMap.get("label"));
+        if (merged != null) annotationMap.put("label", merged);
         return annotationMap;
+    }
+
+    /** One annotation of the "--" text: a sibling when the line already has one of that name. */
+    private static void addCommentAnnotation(Map<String, Annotation> annotationMap, String name, String text) {
+        if (text == null || text.isEmpty()) return;
+        Annotation annotation = Annotation.create(name, text, null);
+        Annotation preAnnot = annotationMap.get(name);
+        if (preAnnot != null) {
+            preAnnot.getSiblings().add(annotation);
+        } else {
+            annotationMap.put(name, annotation);
+        }
     }
 
     /**
@@ -536,8 +705,14 @@ public class AbstractModelLoader implements ConstantParam {
             type="string";
             fieldLine = "@text "+fieldLine;
         }
+        // Markup from a rich-text editor: a long text, cleaned before it is
+        // saved (@safe) - the 3.0 code's HtmlRules (issue 183).
+        else if ("html".equals(type)) {
+            type = "string";
+            fieldLine = "@text @html " + fieldLine;
+        }
         // Large objects and JSON: a string or bytes, with what the column is.
-        else if("clob".equals(type)) {
+        else if ("clob".equals(type)) {
             type="string";
             fieldLine = "@lob "+fieldLine;
         }

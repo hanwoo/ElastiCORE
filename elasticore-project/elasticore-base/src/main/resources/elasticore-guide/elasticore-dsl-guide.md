@@ -1,192 +1,320 @@
 # ElastiCORE YAML DSL Guide
 
-## 1. YAML DSL 개요
+## 1. YAML DSL Overview
 
-ElastiCORE DSL은 YAML 기반의 도메인 모델 정의 언어입니다.
-Entity, DTO, Enumeration, Repository, Transaction Port, Domain Service를 선언적으로
-정의하면 빌드 시 Java 또는 Kotlin 코드가 자동 생성됩니다.
+The ElastiCORE DSL is a YAML-based domain model definition language.
+You declare Entity, DTO, Enumeration, Repository and Transaction Port,
+and Java or Kotlin code is generated at build time.
+A section marked **Works in:** works only there; **Not in:** says what happens elsewhere - the build stops, a warning, or nothing is generated.
 
-| 최상위 키 | 뜻 | 이 문서의 장 |
+| Top-level key | Meaning | Chapter in this document |
 |---|---|---|
-| `entity:` | 엔티티 | 2장 |
-| `dto:` | DTO | 4장 |
-| `enumeration:` | 열거형 | 5장 |
-| `repository:` | 리포지터리 쿼리 | 6장 |
-| `port:` | 트랜잭션 포트 | 7장 |
-| `domainService:` | 어느 애그리거트에도 속하지 않는 연산 | **8장** |
-| `processManager:` | 이벤트를 받아 다음 단계를 진행 (다른 컨텍스트의 이벤트 포함) | 8장 |
-| `metrics:` | 업무 지표 (매출 = 취소 제외 합계 ...) | 2장 "업무 지표" |
+| `entity:` | Entity | Chapter 2 |
+| `dto:` | DTO | Chapter 4 |
+| `enumeration:` | Enum | Chapter 5 |
+| `repository:` | Repository query | Chapter 6 |
+| `port:` | Transaction port | Chapter 7 |
+| `domainService:` | Removed in 3.1 - a `@Service` of your own | Chapter 8 |
+| `processManager:` | Removed in 3.1 - a listener of your own | Chapter 8 |
+| `metrics:` | Business metrics (revenue = total excluding cancelled ...) | Chapter 2, "Business metrics" |
 
-엔티티 안에서는 `fields:` 외에 `commands:` (업무 명령), `states:` (생명주기) 가 같은 들여쓰기로 옵니다 (2장).
+Inside an entity, `commands:` (business commands) and `states:` (lifecycle) sit at the same indentation as `fields:` (Chapter 2).
 
-### 1.1 문법은 여섯 가지 원칙이 전부입니다
+### 1.1 The syntax is six principles, and nothing else
 
-개발자가 손으로 쓰고 리뷰어가 읽는 형식입니다. 새 기능이 생겨도 아래 원칙 밖의 모양은 만들지 않습니다.
+It is a format that developers write by hand and reviewers read. When a new feature arrives, no shape outside the principles below is introduced.
 
-| # | 원칙 | 예 |
+| # | Principle | Example |
 |---|---|---|
-| 1 | **한 줄이 한 필드** — 저장·검증·검색·노출을 그 줄이 정합니다 | `name: string(30)! @search(like)` |
-| 2 | **흔한 것은 타입 옆 기호** | `(30)` 길이, `!` 필수, `(10.2)` 정밀도 |
-| 3 | **엔티티 단위 규칙은 `meta:` 한 줄** | `meta: entity @root @editable @expose(20) @access(read=public)` |
-| 4 | **기본값이 있다** — 다른 것만 적습니다 | `@expose(20)` 만 적어도 생성·조회·검색·페이지·REST (수정은 DDD 번들에서 `@editable` 루트·필드에만) |
-| 5 | **YAML 섹션이 개념** | `entity`, `dto`, `enumeration`, `states`, `metrics`, `port` |
-| 6 | **`--` 뒤는 설명** — 모델이 곧 문서 | `-- 판매 단위 (Large, Male Puppy ...)` |
+| 1 | **One line is one field** - that line decides storage, validation, search and exposure | `name: string(30)! @search(like)` |
+| 2 | **Common things are symbols next to the type** | `(30)` length, `!` required, `(10.2)` precision |
+| 3 | **Entity-level rules are one `meta:` line** | `meta: entity @root @editable @expose(20) @access(read=public)` |
+| 4 | **There are defaults** - you write only what differs | `@expose(20)` alone gives create, read, search, paging and REST (update only on `@editable` roots and fields in the DDD bundle) |
+| 5 | **A YAML section is a concept** | `entity`, `dto`, `enumeration`, `states`, `metrics`, `port` |
+| 6 | **Text after `--` is a description** - the model is the documentation | `-- Sales unit (Large, Male Puppy ...)` |
 
-한 줄을 뜯어 보면 (pet store 의 `Item`):
+Taking one line apart (`Item` of the pet store):
 
 ```yaml
 unitCost:  money(10.2)!  @min(0.01, 'price must be positive')  @terms(price, 가격)
 ```
 
-| 조각 | 뜻 |
+| Piece | Meaning |
 |---|---|
-| `unitCost` | 이름 |
-| `money(10.2)` | 타입과 정밀도 (전체 10자리, 소수 2자리) |
-| `!` | 필수 |
-| `@min(0.01, 'price must be positive')` | 규칙과 그 메시지 |
-| `@terms(price, 가격)` | 사람들이 이 값을 부르는 말 (BI·AI 가 찾는 동의어) |
+| `unitCost` | Name |
+| `money(10.2)` | Type and precision (10 digits in total, 2 after the decimal point) |
+| `!` | Required |
+| `@min(0.01, 'price must be positive')` | A rule and its message |
+| `@terms(price, 가격)` | The words people use for this value (synonyms that BI and AI look for) |
 
-이 한 줄이 생성한 것 (실제 생성물 그대로):
+What this one line generated (the actual generated output):
 
-| 어디에 | 생성물 |
+| Where | Generated |
 |---|---|
-| JPA 엔티티 | `@Column(name = "unit_cost", nullable = false, precision = 10, scale = 2)` + `Money` 변환기 |
-| 요청 DTO (400 검증) | `@NotNull` `@DecimalMin(value = "0.01", message = "price must be positive")` |
-| TypeScript 검증 | `else if (value.unitCost != null && Number(value.unitCost) < 0.01) errors.unitCost = "price must be positive";` |
-| 의미 모델 (Apache Ossie) | `unit_cost` 필드, `synonyms: ["price", "가격"]` |
+| JPA entity | `@Column(name = "unit_cost", nullable = false, precision = 10, scale = 2)` + `Money` converter |
+| Request DTO (400 validation) | `@NotNull` `@DecimalMin(value = "0.01", message = "price must be positive")` |
+| TypeScript validation | `else if (value.unitCost != null && Number(value.unitCost) < 0.01) errors.unitCost = "price must be positive";` |
+| Semantic model (Apache Ossie) | `unit_cost` field, `synonyms: ["price", "가격"]` |
 
-손으로 쓰면 네 곳에 같은 사실을 네 번 적고, 하나를 빠뜨려도 빌드는 됩니다. 여기서는 한 줄을 고치면 네 곳이 함께 바뀝니다.
+Written by hand, the same fact is written four times in four places, and the build succeeds even if you miss one. Here, changing one line changes all four places together.
 
-**새 기능도 같은 모양입니다.** 배울 문법이 기능마다 늘어나지 않습니다.
+**New features have the same shape.** The syntax you have to learn does not grow with each feature.
 
-| 기능 | 모양 | 예 (pet store) |
+| Feature | Shape | Example (pet store) |
 |---|---|---|
-| 생명주기 | `명령: 시작 -> 도착` 한 줄 | `ship: PLACED -> SHIPPED` |
-| 지울 수 있는 상태 | 같은 `states:` 안의 한 줄 | `delete: CANCELLED` |
-| 업무 지표 | `이름: 식 @표시 -- 설명` 한 줄 | `revenue: sum(PurchaseOrder.total) where status != CANCELLED @terms(sales, 매출액) -- 매출 ...` |
-| 권한·소유 | `meta:` 줄의 표시 | `@owner(customerId) @access(read=owner, create=user, cancel=owner)` |
-| 다른 컨텍스트의 타입·이벤트 | `컨텍스트:이름` | `catalog:Product`, `on: [shop:OrderPlaced]` |
+| Lifecycle | One line `command: from -> to` | `ship: PLACED -> SHIPPED` |
+| A state that can be deleted | One line in the same `states:` | `delete: CANCELLED` |
+| Business metric | One line `name: expression @mark -- description` | `revenue: sum(PurchaseOrder.total) where status != CANCELLED @terms(sales, 매출액) -- Revenue ...` |
+| Access and ownership | A mark on the `meta:` line | `@owner(customerId) @access(read=owner, create=user, cancel=owner)` |
+| Event of another context | `context:RootEvent` | `on: [shop:OrderPlaced]` (a type of another domain is named simply: `Product`) |
 
-DSL 이 잘못되면 생성기가 **한 문장으로** 무엇이 틀렸고 어떻게 고치는지 말합니다
-(`... names SHIPED, which OrderStatus does not have (it has PLACED, SHIPPED, CANCELLED)`). 사람이든 AI 든 그 문장을
-보고 바로 고칩니다.
+When the DSL is wrong, the generator says **in one sentence** what is wrong and how to fix it
+(`... names SHIPED, which OrderStatus does not have (it has PLACED, SHIPPED, CANCELLED)`). A person or an AI reads that sentence
+and fixes it right away.
 
-- 파일 위치: `src/main/resources/blueprint/{domain}/`
-- 파일 확장자: `.yml`
-- 파일 구성: 모델 타입별 분리 권장 (entity.yml, dto.yml 등)
-- 빌드 명령: `./gradlew build` 또는 `./gradlew elcore`
-- 환경설정: `env.yml` (상세는 elasticore-env-guide.md 참조)
+- File location: `src/main/resources/blueprint/{domain}/`
+- File extension: `.yml`
+- File layout: splitting by model type is recommended (entity.yml, dto.yml and so on)
+- Build command: `./gradlew build` or `./gradlew elcore`
+- Settings: `env.yml` (see elasticore-env-guide.md for details)
 
 ---
 
-## 2. Entity 정의
+## 2. Defining an Entity
 
-### 기본 구조
+### Basic structure
 ```yaml
 entity:
   EntityName:
     meta: entity [@annotations]
     fields:
       fieldName: fieldType [@annotations] -- comment
-      fieldName: fieldType [@annotations] -- label | description  # 확장형: "|" 로 label 과 description 분리
+      fieldName: fieldType [@annotations] -- label | description  # extended form: "|" separates label and description
 ```
 
-**`--` 주석 파서 동작**
-- 단순형 (`-- text`) → `@label(text)` 어노테이션 생성
-- 확장형 (`-- label | desc`) → `@label(label)` + `@desc(desc)` 두 어노테이션 생성
+**How the `--` comment parser works**
+- Simple form (`-- text`) -> generates an `@label(text)` annotation
+- Extended form (`-- label | desc`) -> generates two annotations, `@label(label)` + `@desc(desc)`
+- The text is taken as written, whatever it holds: `=`, `,` and parentheses are part of it, never parameters.
+  `-- term in months (1 = to the same day of the next month, or its last day)` is that whole label.
+- **YAML reads the line before the DSL does.** Two things in a label break it unless the whole value is quoted:
+  - `": "` (a colon and a space) starts a mapping: the file does not load - `LOAD ERROR`, `mapping values are not allowed here`,
+    and `the label of versionNo contains ': ' - quote the whole value or reword it`.
+  - `" #"` (a space and a hash) starts a YAML comment: the label ends before it, silently (`-- price #2` is the label `price`).
 
-**런타임에서 주석 문자열 조회**
-- `field.getDescription()` → `--` 주석 텍스트 반환 (label 우선, 없으면 desc 로 폴백). `v2.2.260421-2+` 부터 지원
-- `field.getAnnotationValue("label")`, `field.getAnnotationValue("desc")` → 각 어노테이션 값 직접 조회 (기존 방식, 계속 유효)
+  Quote the whole value, type and marks included: `versionNo: "int -- version: raised when the same kind is uploaded again"`.
+  In single quotes an apostrophe is written twice: `owner: 'string(30)! -- owner''s name: as signed'`.
 
-### Meta 어노테이션
-| 어노테이션 | 설명 |
+**Reading the comment string at runtime**
+- `field.getDescription()` -> returns the `--` comment text (label first, falls back to desc if there is no label). Supported from `v2.2.260421-2+`
+- `field.getAnnotationValue("label")`, `field.getAnnotationValue("desc")` -> read each annotation value directly (the existing way, still valid)
+
+### A label in other languages (`@label(en=...)`)
+
+> **Works in:** every mode, language and architecture the generator writes (JPA, MyBatis, MongoDB; Java, Kotlin) - it is model information.
+> The label bundle is written by the v3 bundles for a domain that has an API (`@expose`); the `labels`, `XxxMeta` and
+> `XxxLabels` of the TypeScript client by `ts-model`; the synonyms by `ossie-export` (an enumeration's codes: below).
+
+The `--` text is the label in the domain's own language. Write the same label in other languages as `language=text`
+in `@label` on the same line - on a field line and on a `meta:` line (entity, DTO, enumeration):
+
+```yaml
+entity:
+  Item:
+    meta: entity @root @expose(50) @label(en=Item for sale, ja=販売単位) -- 판매 단위
+    fields:
+      name:     string(30)!   @label(en=Name) -- 이름
+      unitCost: money(10.2)!  @label(en=Unit cost, ja=単価, zh-TW=單價) -- 단가 | VAT 포함 판매가
+```
+
+- The key is a language tag: `en`, `ja`, `pt-BR`, `zh-TW`. It is read in one form - `pt_BR` and `PT-br` are `pt-BR`,
+  the TypeScript key; the bundle file takes it with `_` (`_pt_BR`), the name a `ResourceBundle` looks for.
+- A value runs to the next comma, spaces and apostrophes included (`en=Owner's name`); quote it when it holds a comma
+  (`en="Cost, per unit"`). Several `@label(...)` on one line are one label.
+- Only a `@label` you write is read this way, never the `--` text: `-- sum = price * qty` is the label
+  `sum = price * qty`. A
+  `@label(...)` with a key that is not a language tag (`@label(en=Unit cost, note=x)`) is read as in 2.x, and the build
+  warns (`DSL_WARN`).
+- Write only the languages you have. A field without `@label(...)` keeps its `--` label in every language.
+- The `--` label and `| description` are read as before; `field.getAnnotationValue("label")` is still `단가`, and
+  `field.getAnnotationValue("label.en")` is `Unit cost`. A rule reads all of them with `FieldSpec.labelTranslations()`
+  and `EntitySpec.labelTranslations()` (language -> text).
+- A domain with no translation generates exactly what it did before.
+
+What it generates:
+
+1. **The label bundle** - beside the message bundle (`i18n/<domain>-messages.properties`):
+   ```properties
+   # src/main/resources/i18n/petstore-labels.properties - every label, as the "--" text says it
+   Item=판매 단위
+   Item.name=이름
+   Item.unitCost=단가
+   # petstore-labels_en.properties, _ja, _zh_TW - the labels written in that language
+   Item=Item for sale
+   Item.name=Name
+   Item.unitCost=Unit cost
+   ```
+   Keys: `Type` for a type's label, `Type.field` for a field's (entities, DTOs; an enumeration's own label),
+   `Enum.CONSTANT` for an enumeration's constants when it has `label_en` columns (below). A label
+   with no translation falls back to the default file, as a `ResourceBundle` does. Both are generated: change the DSL,
+   not the files. Spring reads them as any bundle - add the basename to `spring.messages.basename`
+   (`messages,i18n/petstore-labels`) and ask `MessageSource` for `Item.unitCost` in the request's `Locale`, for example
+   for a server-rendered page or an export's column headers. Set `spring.messages.fallback-to-system-locale: false`
+   too: with Spring Boot's default (`true`), a language with no file of its own gets the file of the server machine's
+   language (English on an English server), not the `--` label.
+2. **The TypeScript client** - each field's entry in `XxxFields` gets `labels`:
+   ```ts
+   unitCost: { label: "단가", labels: { en: "Unit cost", ja: "単価", "zh-TW": "單價" }, required: true },
+   ```
+   A screen shows `ItemFields.unitCost.labels.en`, and `label` for a language the field has no translation in.
+   The type's own label is `XxxMeta` (the same `Xxx` as `XxxFields`), written only when the type has a `meta:` label - a
+   DTO without one of its own takes its entity's; `labels` is `{}` when the label has no translation:
+   ```ts
+   export const ItemMeta: { label: string; labels: Record<string, string> } = { label: "판매 단위", labels: { en: "Item for sale", ja: "販売単位" } };
+   ```
+   It is not written when the file already imports or declares that name (a field of a type called `ItemMeta`).
+3. **The Apache Ossie semantic model** - the translations are the field's (and the dataset's) `ai_context.synonyms`,
+   after the `@terms` words, so a question in that language finds the same field. The `description` stays the `--` label.
+
+Not translated, they stay in the domain's language: Javadoc, `@Schema(description)`, `@Comment`, the database column
+comments and a check's default sentence (`"<label> is not in the expected form"`) - translate a response's sentences with
+the message bundle (`elasticore-rule-guide.md`, "Error codes and languages"), whose lifecycle and invariant refusals name the
+field, entity and state by these labels in the response's language; a screen in its own words reads `validateXxxCodes` (same section).
+
+#### An enumeration's labels in other languages (`label_en` columns)
+
+The constants of an enumeration (`SHIPPED: SHP, Shipped`) take no `@label`: the label in another language is a column
+of the enumeration, named after its label column - `<label column>_<language>`:
+
+```yaml
+enumeration:
+  OrderStatus:
+    meta: enum @db(code) @json(code)
+    fields:
+      code:       string(3) @code
+      name:       string(30)
+      name_en:    string(30)
+      name_zh_TW: string(30)
+    enum:
+      PENDING: PEN, 대기, Pending, 待處理
+      SHIPPED: SHP, 배송, Shipped
+```
+
+- The label column is the one `XxxLabel` of the TypeScript client shows: the field marked `@label` (a `--` comment on
+  an enumeration field is one), else the first named `label`, `name`, `desc`, `description` or `title`.
+- A text column in snake form whose suffix starts with a two-letter ISO 639-1 language: `name_en`, `name_ja`,
+  `name_pt_BR` (`pt-BR`). `nameEn`, `name_kor`, `name_old` and a number column (`name_no: int`) are ordinary columns.
+  A text `name_id` is Indonesian and `name_no` Norwegian - name such a column otherwise. Beside a translation column, a
+  text column whose suffix is not a language (`name_kor` beside `name_en`) is ordinary, and the build warns (`DSL_WARN`).
+- A line that leaves a column out (`SHIPPED` has no `zh-TW` above) has no label in that language: show the label column.
+  The columns stay columns of the enumeration - the Java and Kotlin enums get them as properties.
+- The TypeScript client gets `OrderStatusLabels` beside `OrderStatusLabel`, which is unchanged, by the same keys:
+  ```ts
+  export const OrderStatusLabels: Record<OrderStatus, Record<string, string>> = {
+      [OrderStatus.PENDING]: { en: "Pending", "zh-TW": "待處理" },
+      [OrderStatus.SHIPPED]: { en: "Shipped" },
+  };
+  ```
+- The label bundle gets `OrderStatus.PENDING` - the constant's name, not the stored code `PEN` - with the label column in
+  the default file and each translation in its language's file. Such columns alone are reason to write the bundle.
+- The Apache Ossie export (`ossie-export`) gives each code its labels, in language name order after the label:
+  `ai_context: "Codes: PEN = 대기 (en: Pending, zh-TW: 待處理), SHP = 배송 (en: Shipped)"` (the `instructions` with
+  `@terms`), and beside `codes` in the field's `ELASTICORE` extension, as data:
+  `"code_labels": {"PEN": {"en": "Pending", "zh-TW": "待處理"}, "SHP": {"en": "Shipped"}}`. Its label column is the
+  first field named `label`, `name` or `desc`, as for `codes`.
+- The lifecycle refusals name a state by these columns (`elasticore-rule-guide.md`).
+- An enumeration without such a column generates exactly what it did before.
+
+### Meta annotations
+| Annotation | Description |
 |-----------|------|
-| `@abstract` | 추상 엔티티 (상속 전용, 테이블 생성 안됨) |
-| `@extend(Parent)` | 부모 엔티티 상속 |
-| `@expose(n)` | REST Controller + Service + SearchDTO 생성. n = 페이지 크기 |
-| `@service(n)` | Service + SearchDTO 생성 (Controller 제외). n = 페이지 크기 |
-| `@pageable` | 페이징 지원 |
-| `@audited` | JPA Envers 감사 대상 |
-| `@dto` | DTO 생성 가능 표시 |
-| `@embeddable` | JPA Embeddable 타입 |
-| `@table(name)` | 테이블명 직접 지정 |
-| `@schema(name)` | DB 스키마 지정. `@Table(schema="name")` 생성. Since: 2.1.260409 |
-| `@java(fullClass)` | 생성될 Java 클래스 FQCN 지정 |
-| `@Index(name="idx", columnList="col1,col2")` | 테이블 인덱스 정의 |
+| `@abstract` | Abstract entity (for inheritance only, no table is created) |
+| `@abstract(entity)` | Abstract `@Entity`, the root of a hierarchy: one repository and one service read its subclasses together, with no create |
+| `@extend(Parent)` | Inherits a parent entity |
+| `@expose(n)` | Generates REST Controller + Service + SearchDTO. n = page size |
+| `@service(n)` | Generates Service + SearchDTO (no Controller). n = page size |
+| `@repository` | Generates only the Repository and the domain helper's getter (`helper.getXxx()`), no Service and no API - for a table code of your own reads and writes (3.0 JPA, from 3.0.261113-rc13) |
+| `@pageable` | Paging support |
+| `@audited` | Subject to JPA Envers auditing |
+| `@dto` | Marks that a DTO can be generated |
+| `@embeddable` | JPA Embeddable type |
+| `@table(name)` | Sets the table name directly |
+| `@schema(name)` | Sets the DB schema. Generates `@Table(schema="name")`. Since: 2.1.260409 |
+| `@java(fullClass)` | Sets the FQCN of the generated Java class |
+| `@Index(name="idx", columnList="col1,col2")` | Defines a table index |
 
-#### DDD 룰셋의 meta 어노테이션
+#### Meta annotations of the DDD rule sets
 
-아래는 `ddd-springboot` / `hexagonal-springboot` 계열 번들을 선택한 프로젝트에서만
-동작합니다. 파라미터와 생성물 예시는 `elasticore-annotation-guide.md` 를 보세요.
+The annotations below work only in projects that select a `ddd-springboot` / `hexagonal-springboot` family bundle.
+For parameters and examples of generated output, see `elasticore-annotation-guide.md`.
 
-| 어노테이션 | 한 줄 뜻 |
+| Annotation | One-line meaning |
 |-----------|---------|
-| `@root` | 이 엔티티가 애그리거트 루트다 (다른 루트의 목록에 담기는 루트에만 필수) |
-| `@aggregate(Root)` | 이 엔티티는 그 루트의 멤버다 (보통 불필요 - `@root` 의 `@OneToMany` 목록에서 추론) |
-| `@event(A, B)` | 루트에 일어날 수 있는 일. 이벤트 클래스 + 발생 메서드 생성 |
-| `@invariant(조건, '메시지')` | 루트가 항상 참으로 유지하는 것. 행이 쓰일 때 검사 |
-| `@factory(name)` | 유효한 애그리거트를 만드는 자리 (generate-once) |
-| `@behavior` | 필드에 붙이면 요청으로 보낼 수 없고 업무 메서드로만 바뀜. (루트는 적지 않아도 `XxxBase` + `Xxx` 로 분리됨. 나뉘지 않는 `@editable` 루트·멤버에서는 경고만 - 거기서는 `@readonly`) |
-| `@specification(name, 조건)` | 이름을 가질 만한 도메인 규칙. `Predicate` 로 생성 |
+| `@root` | This entity is an aggregate root (required only on a root that is held in the list of another root) |
+| `@aggregate(Root)` | This entity is a member of that root (usually unnecessary - inferred from the `@OneToMany` list of the `@root`) |
+| `@event(A, B)` | What can happen to the root. Generates the event classes + the methods that raise them |
+| `@invariant(condition, 'message')` | What the root always keeps true. Checked when a row is written |
+| `@factory(name)` | The place that creates a valid aggregate (generate-once) |
+| `@behavior` | On a field, it cannot be sent in a request and changes only through business methods. (A root is split into `XxxBase` + `Xxx` even if you do not write it. On an `@editable` root or member that is not split, it only warns - use `@readonly` there) |
+| `@specification` | Removed in 3.1 - write a static `Predicate` of your own (annotation guide, `@specification`) |
 
-`@invariant` 와 `@specification` 의 조건 문법은 **필드·비교·리터럴**로 제한됩니다
+The condition syntax of `@invariant` is limited to **fields, comparisons and literals**
 (`items.size > 0`, `totalAmount > 100`, `notes notNull`, `items notEmpty`).
-`>=` 와 `:` 는 쓸 수 없습니다 — 빠뜨린 것이 아니라 각각 DSL 애노테이션 파서와
-YAML 이 다르게 읽기 때문입니다. 자세한 이유는 annotation guide 에 있습니다.
+`>=`, `<=`, `==` and `!=` compare; a single `=` and `:` cannot be used - the DSL annotation parser and
+YAML read each of them differently. The annotation guide explains the reasons in detail.
 
-### 필드 어노테이션
-| 어노테이션 | 설명 |
+### Field annotations
+| Annotation | Description |
 |-----------|------|
-| `@id` | 기본키 |
-| `@sequence` | 자동 증가 시퀀스 |
-| `@genid` | 사용자 정의 ID 생성기 |
-| `@GeneratedValue` | JPA 자동 생성값 |
-| `@length(n)` | 문자열 최대 길이 |
-| `@default(value)` | 기본값 |
-| `@search(like\|eq\|between\|in\|isnull)` | 검색 조건 (annotation-guide 참조). `isnull` 은 비어 있는지 검색 - 검색 속성 `<필드>Empty: Boolean` (v3 번들) |
-| `@updatable(false)` | 수정 불가 필드 |
-| `@readonly` / `@noinput` | 서버가 정하는 필드: 응답에는 나가고 요청으로는 받지 않음. v3 번들은 매퍼도 DTO -> 엔티티로 쓰지 않고 DTO 의 `@NotNull`·`@NotBlank` 를 뺌 (annotation-guide §2.2) |
-| `@ref(path)` | 다른 필드 참조 |
-| `@dtype(type)` | DTO 변환 타입 지정 |
-| `@cascade(ALL\|PERSIST\|MERGE\|REMOVE)` | 연관관계 cascade |
-| `@relation(mappedBy="field")` | 연관관계 매핑 |
-| `@fetchjoin` | JOIN FETCH 자동 적용 (N+1 방지) |
-| `@notaudited` | 감사 제외 |
-| `@Column(name="col", length=n)` | JPA 컬럼 매핑 |
-| `@env:annotationName` | env.yml 정의 어노테이션 참조 |
+| `@id` | Primary key |
+| `@sequence` | Auto-increment sequence |
+| `@genid` | Custom ID generator |
+| `@GeneratedValue` | JPA generated value |
+| `@length(n)` | Maximum string length |
+| `@default(value)` | Default value |
+| `@search(like\|eq\|between\|in\|isnull)` | Search condition (see annotation-guide). `isnull` searches for empty values - search property `<field>Empty: Boolean` (v3 bundles). `words:a, b.c` (no space after the colon) - one search box over several fields (annotation-guide 4.2.2) |
+| `@updatable(false)` | Field that cannot be updated |
+| `@readonly` / `@noinput` | Field decided by the server: it goes out in the response and is not accepted from the request. v3 bundles also do not write it from DTO -> entity in the mapper and drop `@NotNull`/`@NotBlank` from the DTO (annotation-guide §2.2) |
+| `@ref(path)` | Refers to another field |
+| `@dtype(type)` | Sets the DTO conversion type |
+| `@cascade(ALL\|PERSIST\|MERGE\|REMOVE)` | Relation cascade |
+| `@OneToMany(mappedBy="field")` | The other side's field that holds the key. schema.yml shows it as `@relation(mappedBy="field")`, which the DSL does not read |
+| `@fetchjoin` | Applies JOIN FETCH automatically (prevents N+1) |
+| `@notaudited` | Excluded from auditing |
+| `@Column(name="col", length=n)` | JPA column mapping |
+| `@env:annotationName` | Refers to an annotation defined in env.yml |
 
-### 관계 어노테이션
+### Relation annotations
 
-Entity 타입 필드는 **기본적으로 `@ManyToOne`이 자동 적용**됩니다. `@OneToOne`, `@ManyToMany`를 사용하는 경우에만 명시적으로 지정하면 됩니다.
+A field of an Entity type gets **`@ManyToOne` applied automatically by default**. You specify `@OneToOne` and `@ManyToMany` explicitly only when you use them.
 
 ```yaml
 fields:
-  parent: ParentEntity                          # @ManyToOne 자동 적용 (생략 가능)
-  parent: ParentEntity @ManyToOne               # 위와 동일 (명시적 지정)
+  parent: ParentEntity                          # @ManyToOne applied automatically (can be omitted)
+  parent: ParentEntity @ManyToOne               # same as above (explicit)
   children: List<Child> @OneToMany(mappedBy="parent")
   profile: Profile @OneToOne
   tags: List<Tag> @ManyToMany
 ```
 
-#### FK 컬럼명 지정
+#### Setting the FK column name
 
-Entity 참조 필드에 `@column` (또는 `@col`)을 사용하면 `@JoinColumn(name=...)`이 생성됩니다. 미지정시 JPA 기본 규칙(필드명 + `_id`)이 적용됩니다.
+Using `@column` (or `@col`) on an entity reference field generates `@JoinColumn(name=...)`. If you do not set it, the JPA default rule (field name + `_id`) applies.
 
 ```yaml
 fields:
-  comment: Comment                              # JPA 기본: comment_id
+  comment: Comment                              # JPA default: comment_id
   comment: Comment @column(parent_comment_id)   # @JoinColumn(name="parent_comment_id")
   comment: Comment! @col(parent_comment_id)     # @JoinColumn(name="parent_comment_id", nullable=false)
 ```
 
-`!`가 붙은 관계는 자동 생성 DTO(`@expose`/`@service`)에서 **FK id 필드가 필수**입니다. 저장 요청은 이 필드를 보냅니다.
-이름은 `필드명 + 대상 @id` (`post: Post!`, 키 `postId` -> `postPostId`; 키가 `id`이면 `topic: Topic!` -> `topicId`).
-응답용 중첩 DTO(`post`)는 요청에서 선택입니다. v3 · Kotlin · TypeScript 생성 기준(3.0.261022-rc1부터)이고, 2.x와
-`jpa-springboot` 호환 출력은 이전처럼 중첩 DTO에 `@NotNull`이 붙습니다 -
-`elasticore-annotation-guide.md` "필수 관계 (`!`): 저장 요청은 FK id 필드를 보낸다".
+For a relation marked `!`, the **FK id field is required** in the automatically generated DTOs (`@expose`/`@service`). A save request sends this field.
+The name is `field name + target @id` (`post: Post!`, key `postId` -> `postPostId`; if the key is `id`, `topic: Topic!` -> `topicId`).
+The nested DTO for responses (`post`) is optional in the request. This applies to v3, Kotlin and TypeScript output (from 3.0.261022-rc1); 2.x and
+the `jpa-springboot` compatible output still put `@NotNull` on the nested DTO as before -
+`elasticore-annotation-guide.md` "Required relation (`!`): a save request sends the FK id field".
 
-### Entity 예시
+### Entity example
 ```yaml
 entity:
   AuditEntity:
@@ -212,13 +340,14 @@ entity:
       title: string(200)! @search(like) -- Title
       content: text -- Body
       price: bigdecimal(10.2) @search(between) -- Price (precision 10, scale 2)
-      board: Board @fetchjoin -- Parent board (@ManyToOne 자동 적용)
+      board: Board @fetchjoin -- Parent board (@ManyToOne applied automatically)
 ```
 
-### 업무 명령 (`commands:`) - DDD 번들
+### Business commands (`commands:`) - DDD bundle
+> **Works in:** ddd, hexagonal · **Not in:** layered (warning, not generated)
 
-CRUD 는 "이 필드들을 바꿔라" 이고, 도메인은 "이 수주를 확정해라" 라고 요청받습니다. 엔티티에
-`commands:` 를 쓰면 명령 하나가 **엔드포인트부터 규칙까지 한 길**로 생성됩니다.
+CRUD is "change these fields"; a domain is asked "confirm this sales order". On an entity,
+if you write `commands:`, each command is generated as **one path, from the endpoint to the rule**.
 
 ```yaml
 SalesOrder:
@@ -227,41 +356,54 @@ SalesOrder:
     orderId: string(36) @id @genid
     status: OrderStatus @behavior
   commands:
-    confirm:                     # 파라미터 없음
-    ship:                        # 파라미터는 필드처럼 쓴다 (검증 어노테이션도 그대로)
+    confirm:                     # no parameters
+    ship:                        # parameters are written like fields (validation annotations too)
       warehouse: string(20)!
     cancel:
 ```
 
-| 생성물 | 내용 | 파일 성격 |
+| Generated | Content | Kind of file |
 |---|---|---|
-| `POST /api/erp/salesOrder/{orderId}/ship` | 컨트롤러 메서드 (camelCase 명령은 kebab-case 경로: `shipPartially` -> `/ship-partially`) | 새 컨트롤러에 생성 |
-| `SalesOrderShipCommand` | 파라미터가 있는 명령의 요청 DTO (`@NotNull`, `@Size` 등) | 재생성 |
-| `SalesOrderUseCase.ship(orderId, command)` | 인바운드 포트 | 재생성 |
-| `SalesOrderCoreService.ship(...)` | 불러오기 -> `entity.ship(warehouse)` -> 저장, 트랜잭션 | 재생성 |
-| `SalesOrderBase`: `abstract void ship(String warehouse)` | 약속 - 행위 클래스가 이미 있으면 규칙을 쓸 때까지 **컴파일 에러** | 재생성 |
-| `SalesOrder.ship(String)` | 규칙 (처음 한 번 예외를 던지는 틀로 생성) | 개발자 소유 |
+| `POST /api/erp/salesOrder/{orderId}/ship` | Controller method (a camelCase command becomes a kebab-case path: `shipPartially` -> `/ship-partially`) | Generated in a new controller |
+| `SalesOrderShipCommand` | Request DTO of a command that has parameters (`@NotNull`, `@Size` and so on) | Regenerated |
+| `SalesOrderUseCase.ship(orderId, command)` | Inbound port | Regenerated |
+| `SalesOrderCoreService.ship(...)` | Load -> `entity.ship(warehouse)` -> save, transaction | Regenerated |
+| `SalesOrderBase`: `abstract void ship(String warehouse)` | The promise, kept by the behavior class | Regenerated |
+| `SalesOrder.ship(String)` | The rule - a skeleton that throws an exception (500) until you write it; a command added later gets one too, merged into an edited class (a class the merge does not reach gets none: a compile error) | Developer-owned |
 
-- 규칙은 생성하지 않습니다. 상태 검사, 값 변경, 이벤트 발생은 `SalesOrder` 에 직접 씁니다.
-- 명령이 애그리거트 밖의 일(재고 차감처럼 도메인 서비스·다른 포트)을 필요로 하면 확장 서비스
-  (`SalesOrderService`)에서 `ship(orderId, command)` 를 override 합니다.
-- 파라미터는 **값**입니다. 다른 애그리거트는 식별자로 받고(`itemCode: string(20)`) 서비스에서 불러옵니다
-  - 엔티티 타입 파라미터는 DSL 경고.
-- 명령은 행위 클래스가 있는 루트(= `@editable` 이 아닌 단일 키 루트)에만 생성됩니다. 그 밖에는 DSL 경고 후 무시.
-- **`@editable` 필드가 하나도 없는 루트**는 PUT(`update`, `batchUpdate`)을 만들지 않습니다: API 는
-  생성·조회·삭제와 명령입니다.
+- The rule is not generated. You write the state check, the value change and the event raising directly in `SalesOrder`.
+- If a command needs something outside the aggregate (a domain service or another port, such as deducting stock), override `ship(orderId, command)` in the extension service
+  (`SalesOrderService`).
+- Parameters are **values**. Take another aggregate by its identifier (`itemCode: string(20)`) and load it in the service
+  - an entity-type parameter is a DSL warning.
+- A command is generated only on a root that has a behavior class (= a single-key root that is not `@editable`). Anywhere else it is ignored after a DSL warning.
+  In layered too, from 3.0.261125 (before, without a word): `... declares commands: (ddd-command), which the selected rules do not enforce ...
+  The commands are not served, and the TypeScript client offers none.` The TypeScript client writes a command's function only where the
+  server serves it (before, a layered or `@editable` root's client called an endpoint that does not exist: 404).
+  Since 3.1 a layered entity's **moves of `states:`** are commands of its CoreService ("Lifecycle", 9. In layered); a command that
+  is no move, or a move `commands:` gives parameters, is still said and not served.
+- A **root with no `@editable` field at all** does not get PUT (`update`, `batchUpdate`): its API is
+  create, read, delete and commands.
 
-### 생명주기 (`states:`) - DDD 번들
+### Lifecycle (`states:`)
+> **Works in:** ddd, hexagonal (in the behavior class); layered since 3.1 (in the CoreService, the moves only - 9.); JPA, MyBatis,
+> MongoDB (layered); Java, Kotlin · **Not in:** an `@editable` root under ddd or hexagonal (warning)
 
-"주문은 접수(PLACED)로 시작해서, 배송하면 SHIPPED, 취소하면 CANCELLED" 처럼 **상태가 어디서 어디로만
-바뀌는 규칙**은 코드 대신 DSL 에 씁니다. 명령 메서드(`ship()`, `cancel()`)의 본문까지 생성되므로
-행위 클래스에 손으로 쓸 것이 없습니다.
+A **rule that a state changes only from
+here to there** - "an order starts as PLACED, becomes SHIPPED when shipped and CANCELLED when cancelled" - is written in the DSL instead of in code. The bodies of the command methods (`ship()`, `cancel()`) are generated too, so
+there is nothing to write by hand in the behavior class.
 
-#### 1. 세 곳이 이렇게 연결됩니다
+In layered (since 3.1) the same `states:` is written in the entity's CoreService rather than in a behavior class: the entity stays
+plain data, and each move is a command with a hook of its own - see 9. Under ddd or hexagonal, a lifecycle on an `@editable` root
+(no behavior class) is said (since 3.0.261125):
+`[Product] Device states.status: the commands approve, reject, revoke are written only for a root with a behaviour class (a root that is
+not @editable, with architecture = 'ddd' or 'hexagonal'); Device gets its initial state only.`
+
+#### 1. How the three places connect
 
 ```yaml
 enumeration:
-  OrderStatus:                         # (1) 상태 목록 = enum 의 상수 이름
+  OrderStatus:                         # (1) list of states = the constant names of the enum
     meta: enum @db(code) @json(code)
     fields:
       code:  string(3) @code
@@ -276,54 +418,54 @@ entity:
     meta: entity @root @expose(20) @event(Placed(total), Shipped, Cancelled)
     fields:
       orderId: string(36) @id @genid
-      status:  OrderStatus             # (2) 상태를 담는 필드. 타입이 (1) 의 enum
+      status:  OrderStatus             # (2) the field that holds the state. Its type is the enum of (1)
     states:
-      status:                          # (3) 키 = (2) 의 "필드 이름"
-        initial: PLACED                #     새 주문의 시작 상태 (예약어 initial)
-        ship:    PLACED -> SHIPPED     #     명령 이름: 시작 상태 -> 도착 상태
+      status:                          # (3) key = the "field name" of (2)
+        initial: PLACED                #     the starting state of a new order (reserved word initial)
+        ship:    PLACED -> SHIPPED     #     command name: start state -> end state
         cancel:  PLACED -> CANCELLED
 ```
 
-- **어느 필드의 생명주기인가**: `states:` 바로 아래의 키(`status`)가 **필드 이름**입니다.
-  타입 이름(`OrderStatus`)이 아닙니다. 그래서 같은 enum 을 쓰는 필드가 둘이어도 헷갈리지 않습니다.
-- **상태 이름은 어디서 오나**: 그 필드의 타입인 enum 의 **상수 이름**(`PLACED`)입니다.
-  DB/JSON 코드값(`PLC`)이 아닙니다. enum 에 없는 이름을 쓰면 빌드 경고가 나고 생명주기 전체가 빠집니다
-  (아래 "빌드 경고" 표).
-- **`initial` 말고 나머지 키는 모두 명령**입니다. `ship:` 이라고 쓰면 `ship()` 명령과
-  `POST /api/.../{id}/ship` 이 생깁니다. `commands:` 에 따로 적지 않아도 됩니다
-  (명령에 파라미터가 필요할 때만 `commands:` 에 같은 이름으로 적습니다).
+- **Which field's lifecycle**: the key directly under `states:` (`status`) is the **field name**.
+  It is not the type name (`OrderStatus`). So there is no confusion even when two fields use the same enum.
+- **Where state names come from**: they are the **constant names** (`PLACED`) of the enum that is the type of that field.
+  They are not the DB/JSON code values (`PLC`). If you use a name the enum does not have, the build warns and the whole lifecycle is dropped
+  (see the "Build warnings" table below).
+- **Every key other than `initial` is a command.** If you write `ship:`, you get a `ship()` command and
+  `POST /api/.../{id}/ship`. You do not need to list it in `commands:`
+  (write the same name in `commands:` only when the command needs parameters).
 
-#### 2. 그림으로 보면
+#### 2. As a picture
 
 ```
           ship
-  PLACED ------> SHIPPED      (끝)
+  PLACED ------> SHIPPED      (end)
      |
      |  cancel
-     +---------> CANCELLED    (끝)
+     +---------> CANCELLED    (end)
 ```
 
-- **화살표가 나가지 않는 상태는 끝(최종) 상태**입니다. 위 예에서 `SHIPPED` 와 `CANCELLED` 에서는
-  어떤 명령도 받지 않습니다. 예를 들어 배송된 주문에 `cancel` 을 보내면 409 (지금 상태와 충돌):
+- **A state with no outgoing arrow is an end (final) state.** In the example above, `SHIPPED` and `CANCELLED` accept
+  no command. For example, sending `cancel` to a shipped order returns 409 (conflict with the current state):
   `PurchaseOrder cannot cancel when status is SHIPPED; it must be [PLACED]` (Kotlin: `... it must be PLACED`)
-- SHIPPED 다음 단계가 필요하면 enum 에 상태를 더하고 명령 한 줄을 더합니다:
+- If you need a step after SHIPPED, add a state to the enum and one more command line:
 
 ```yaml
     enum:
       PLACED:    PLC, Placed
       SHIPPED:   SHP, Shipped
-      DELIVERED: DLV, Delivered      # 추가
+      DELIVERED: DLV, Delivered      # added
       CANCELLED: CAN, Cancelled
   ...
     states:
       status:
         initial: PLACED
         ship:    PLACED -> SHIPPED
-        deliver: SHIPPED -> DELIVERED          # SHIPPED 에서 나가는 길
-        cancel:  PLACED, SHIPPED -> CANCELLED  # 시작 상태가 여럿이면 쉼표
+        deliver: SHIPPED -> DELIVERED          # the way out of SHIPPED
+        cancel:  PLACED, SHIPPED -> CANCELLED  # several start states are separated by commas
 ```
 
-- 생성된 `XxxBase` 클래스의 주석에도 이 그림이 글로 남습니다 (DSL 을 열지 않아도 읽을 수 있게):
+- The comment of the generated `XxxBase` class keeps this picture as text too (so you can read it without opening the DSL):
 
 ```java
 /**
@@ -337,39 +479,39 @@ entity:
  */
 ```
 
-  enum 에 있지만 어떤 명령으로도 갈 수 없는 상태가 있으면 `unused: ... - no command moves a row there`
-  줄이 붙습니다 (데이터 이관 등으로만 들어오는 상태인지 확인하세요).
+  If the enum has a state that no command can reach, an `unused: ... - no command moves a row there`
+  line is added (check whether it is a state that is entered only by, for example, a data migration).
 
-#### 3. 생성되는 것
+#### 3. What is generated
 
-| 생성물 | 내용 |
+| Generated | Content |
 |---|---|
-| `private OrderStatus status = OrderStatus.PLACED` | 시작 상태. `initial` 이 없으면 새 행의 상태는 비어 있고(null), 어떤 명령도 통과하지 못합니다 |
-| `PurchaseOrderBase.ship()` | 지금 상태 확인 -> 이동 -> `raiseShipped()` (도착 상태와 같은 이름의 `@event` 가 있을 때). 시작 상태가 아니면 **409** |
-| `PurchaseOrderBase.canShip()` | 지금 이 명령을 할 수 있는지 (`status == PLACED`) |
-| `commands:` 항목, 엔드포인트, 유스케이스, 서비스 | `commands:` 와 같음 (`POST /{id}/ship`) |
-| TypeScript `PurchaseOrderApi.canShip(dto)` | 화면에서 "배송" 버튼을 보일지 정할 때 |
-| DTO 의 `status` | **읽기 전용**. 생성·수정 요청에 `"status": "SHP"` 를 넣어도 무시됩니다 - 상태는 명령으로만 바뀝니다 |
+| `private OrderStatus status = OrderStatus.PLACED` | The start state. Without `initial`, the state of a new row is empty (null) and no command can pass |
+| `PurchaseOrderBase.ship()` | Check the current state -> move -> `raiseShipped()` (when there is an `@event` with the same name as the end state). If the state is not a start state, **409** |
+| `PurchaseOrderBase.canShip()` | Whether this command can be done now (`status == PLACED`) |
+| `commands:` entry, endpoint, use case, service | Same as `commands:` (`POST /{id}/ship`) |
+| TypeScript `PurchaseOrderApi.canShip(dto)` | To decide whether the screen shows a "Ship" button |
+| `status` of the DTO | **Read-only**. Putting `"status": "SHP"` in a create or update request is ignored - the state changes only through commands |
 
-#### 4. 이동에 일을 더 하고 싶을 때
+#### 4. When the move needs more work
 
-이동 자체는 생성 코드가 하고, 더 할 일(배송 번호 기록 등)은 행위 클래스에서 override 합니다:
+The generated code does the move itself; you override extra work (such as recording a shipping number) in the behavior class. A command parameter named as a field of the entity, of the same type (`reject: rejectReason: string(500)!` beside the field `rejectReason`), is stored by the move itself, from 3.0.261117-rc17; for any other parameter the build warns that the move does not keep it:
 
 ```java
 public class PurchaseOrder extends PurchaseOrderBase {
     @Override
     public void ship() {
-        // 이동 전에 확인할 것이 있으면 여기서
-        super.ship();               // 상태 확인 + 이동 + 이벤트
-        // 이동 후에 할 일
+        // checks to make before the move go here
+        super.ship();               // state check + move + event
+        // work to do after the move
     }
 }
 ```
 
-#### 5. 상태 필드가 여러 개일 때 (한 명령이 여러 생명주기를 바꾸는 경우)
+#### 5. When there are several state fields (one command changes several lifecycles)
 
-주문 상태와 결제 상태처럼 **enum 필드가 둘 이상**이면 `states:` 아래에 필드마다 생명주기를 따로 씁니다.
-각 생명주기는 독립적으로 움직이고, **같은 명령 이름이 두 생명주기에 있으면 그 명령은 둘을 함께 바꿉니다.**
+When there are **two or more enum fields**, such as an order state and a payment state, write a separate lifecycle for each field under `states:`.
+Each lifecycle moves independently, and **if the same command name is in two lifecycles, that command changes both together.**
 
 ```yaml
 enumeration:
@@ -392,53 +534,53 @@ entity:
       status:     ShipmentStatus
       fee:        FeeStatus
     states:
-      status:                       # 생명주기 1: 배송
+      status:                       # lifecycle 1: shipment
         initial: READY
         send:    READY -> SENT
         cancel:  READY -> CANCELLED
-      fee:                          # 생명주기 2: 배송비
+      fee:                          # lifecycle 2: shipping fee
         initial: DUE
         pay:     DUE -> PAID
-        cancel:  PAID -> REFUNDED   # 같은 명령 cancel: 두 생명주기를 함께 바꿈
+        cancel:  PAID -> REFUNDED   # the same command cancel: changes both lifecycles together
 ```
 
-| 명령 | 바꾸는 필드 | 할 수 있는 때 (`canX()`) |
+| Command | Fields it changes | When it can be done (`canX()`) |
 |---|---|---|
-| `send()` | `status` 만 | `status == READY` |
-| `pay()` | `fee` 만 | `fee == DUE` |
-| `cancel()` | `status` **와** `fee` | `status == READY` **이고** `fee == PAID` |
+| `send()` | `status` only | `status == READY` |
+| `pay()` | `fee` only | `fee == DUE` |
+| `cancel()` | `status` **and** `fee` | `status == READY` **and** `fee == PAID` |
 
-생성되는 `cancel()`:
+The generated `cancel()`:
 
 ```java
 public void cancel() {
-    requireStatus("cancel", ShipmentStatus.READY);   // 1) 모든 생명주기를 먼저 확인
+    requireStatus("cancel", ShipmentStatus.READY);   // 1) check all lifecycles first
     requireFee("cancel", FeeStatus.PAID);
-    this.status = ShipmentStatus.CANCELLED;          // 2) 모두 통과해야 함께 이동
+    this.status = ShipmentStatus.CANCELLED;          // 2) move together only if all pass
     this.fee = FeeStatus.REFUNDED;
-    raiseCancelled();                                // 3) 도착 상태마다 같은 이름의 @event 발행
+    raiseCancelled();                                // 3) publish the @event with the same name for each end state
     raiseRefunded();
 }
 ```
 
-- **모두 아니면 아무것도**: 하나라도 시작 상태가 아니면 거부하고(409) **어느 필드도 바뀌지 않습니다.**
-  예) 배송비를 안 낸(`DUE`) 배송을 취소하면 `Shipment cannot cancel when fee is DUE; it must be [PAID]`,
-  `status` 는 `READY` 그대로.
-- TypeScript `ShipmentApi.canCancel(dto)` 도 두 조건을 모두 봅니다.
-- 생성 클래스의 생명주기 주석에 `cancel: READY -> CANCELLED  (with fee)` 처럼 함께 바뀌는 필드가 표시됩니다.
-- 두 생명주기 중 하나라도 잘못되면(enum 에 없는 상태 등) 그 명령은 생성되지 않고 추상 메서드로 남습니다.
+- **All or nothing**: if any one is not in a start state, the command is refused (409) and **no field changes.**
+  Example: cancelling a shipment whose fee is unpaid (`DUE`) gives `Shipment cannot cancel when fee is DUE; it must be [PAID]`,
+  and `status` stays `READY`.
+- TypeScript `ShipmentApi.canCancel(dto)` also checks both conditions.
+- The lifecycle comment of the generated class marks the fields that change together, as in `cancel: READY -> CANCELLED  (with fee)`.
+- If either of the two lifecycles is wrong (for example, a state the enum does not have), that command is not generated and stays an abstract method.
 
-**이 문법으로 안 되는 것** (행위 클래스에서 override 로 씁니다):
-- "배송비를 냈으면 환불, 안 냈으면 그대로 두고 취소" 처럼 **한 생명주기 안에서 상태에 따라 도착 상태가 다른 경우**
-  (`PAID -> REFUNDED` 와 `DUE -> DUE` 를 한 명령에). 이런 때는 `fee` 쪽 `cancel` 을 빼고, `Shipment` 에서
-  `cancel()` 을 override 해서 `super.cancel()` 뒤에 `fee` 를 직접 처리합니다.
-- 다른 애그리거트의 상태를 함께 바꾸는 것 (예: 주문 취소 시 재고 복원) - 애그리거트 하나 안의 규칙만 씁니다.
-  그런 흐름은 도메인 이벤트(`@event`)를 받아 처리합니다.
+**What this syntax cannot do** (write it as an override in the behavior class):
+- A case where **the end state differs by state within one lifecycle**, such as "refund if the fee was paid, leave it as is and cancel if not"
+  (`PAID -> REFUNDED` and `DUE -> DUE` in one command). In this case, remove `cancel` from the `fee` side, override
+  `cancel()` in `Shipment`, and handle `fee` yourself after `super.cancel()`.
+- Changing the state of another aggregate together (for example, restoring stock when an order is cancelled) - you write only the rules inside one aggregate.
+  Handle such flows by receiving the domain event (`@event`).
 
-#### 6. 지울 수 있는 상태 (`delete:`)
+#### 6. Deletable states (`delete:`)
 
-생명주기에 `delete:` 를 적으면 **그 상태일 때만** 행을 지울 수 있습니다. `delete` 는 명령이 아니라 상태 목록입니다
-(`POST /{id}/delete` 같은 엔드포인트는 생기지 않음).
+If you write `delete:` in a lifecycle, a row can be deleted **only in that state**. `delete` is not a command but a list of states
+(no endpoint such as `POST /{id}/delete` is created).
 
 ```yaml
     states:
@@ -446,218 +588,402 @@ public void cancel() {
         initial: PLACED
         ship:    PLACED -> SHIPPED
         cancel:  PLACED -> CANCELLED
-        delete:  CANCELLED          # 취소된 주문만 지울 수 있음 (여러 개면 CANCELLED, LOST 또는 [CANCELLED, LOST])
+        delete:  CANCELLED          # only a cancelled order can be deleted (for several: CANCELLED, LOST or [CANCELLED, LOST])
 ```
 
-| 생성물 | 내용 |
+| Generated | Content |
 |---|---|
-| `PurchaseOrderBase.canDelete()` | 지금 지울 수 있는지 (`status == CANCELLED`) |
-| `PurchaseOrderBase.checkDeletable()` | 다른 상태면 **409** (`state.PurchaseOrder.status.delete`), 행은 그대로. JPA `@PreRemove` 로 불리므로 id 로 삭제·조건 삭제·cascade 등 **모든 삭제 경로**에 걸림 |
-| TypeScript `canDelete(dto)` | 삭제 버튼 표시용, 같은 조건 |
+| `PurchaseOrderBase.canDelete()` | Whether it can be deleted now (`status == CANCELLED`) |
+| `PurchaseOrderBase.checkDeletable()` | In any other state, **409** (`state.PurchaseOrder.status.delete`), and the row stays. It is called by JPA `@PreRemove`, so it applies to **every delete path**: delete by id, conditional delete, cascade and so on |
+| TypeScript `canDelete(dto)` | For showing the delete button, same condition |
 
-Pet Store 에서 (`ShopFlowTest.onlyACancelledOrderIsDeleted`):
+In the Pet Store (`ShopFlowTest.onlyACancelledOrderIsDeleted`):
 
 ```http
-DELETE /api/petstore/purchaseOrder/{배송된 주문}
+DELETE /api/petstore/purchaseOrder/{shipped order}
 HTTP/1.1 409
 { "code": "state.PurchaseOrder.status.delete",
-  "detail": "PurchaseOrder cannot be deleted when status is SHIPPED; it must be [CANCELLED]" }
+  "detail": "PurchaseOrder cannot be deleted when Order status is SHIPPED; it must be [CANCELLED]" }
 ```
 
-- 상태 필드가 여러 개면 **모두** 허용 상태여야 지워집니다 (`canDelete()` 는 AND). 예) 티켓은 `status: CLOSED` 이고
-  `billing: UNBILLED, VOID` 일 때만 (Kotlin 샘플 `ticket.yml`).
-- `delete:` 가 없으면 삭제는 생명주기와 무관합니다 (예전과 같음). `delete: []` 는 어떤 상태에서도 지울 수 없음입니다.
-  누가 지울 수 있는지는 `@access(delete=admin)` 이 정합니다.
-- `delete` 는 이제 생명주기의 예약어입니다 (예전에 `delete: A -> B` 를 명령으로 쓰던 모델은 이름을 바꾸세요 - 경고가 나옴).
-- 행위 클래스가 있는(나뉜) 루트에만 생성됩니다. `@editable` 루트처럼 나뉘지 않으면 DSL 경고 후 검사 없음.
-- JPA 콜백이므로 JPQL 일괄 삭제(`DELETE FROM ...`), 네이티브 SQL, DB 의 `ON DELETE CASCADE` 는 거치지 않습니다.
-- 루트에 불변식(`@invariant`, `@min` 등)이 있으면 JPA 가 클래스당 `@PreRemove` 하나만 허용하므로 검사가
-  불변식 쪽 `markBeingRemoved()` 안에서 먼저 불립니다. 동작은 같습니다.
+- With several state fields, the row is deleted only if **all** of them are in an allowed state (`canDelete()` is an AND). Example: a ticket only when `status: CLOSED` and
+  `billing: UNBILLED, VOID` (Kotlin sample `ticket.yml`).
+- Without `delete:`, deletion is unrelated to the lifecycle (as before). `delete: []` means it cannot be deleted in any state.
+  Who may delete is decided by `@access(delete=admin)`.
+- `delete` is now a reserved word of the lifecycle (a model that used `delete: A -> B` as a command before must rename it - a warning is shown).
+- It is generated on a root that has a behavior class (a split root), and in layered in the CoreService (9.). An `@editable` root
+  under ddd or hexagonal is not split: there is a DSL warning and no check.
+- Because it is a JPA callback, it is not applied to JPQL bulk delete (`DELETE FROM ...`), native SQL or the DB's `ON DELETE CASCADE`.
+- If the root has invariants (`@invariant`, `@min` and so on), JPA allows only one `@PreRemove` per class, so the check is
+  called first inside the invariant side's `markBeingRemoved()`. The behavior is the same.
 
-#### 7. 빌드 경고 (생명주기가 빠지는 경우)
+#### 7. When a state was entered (`@stamp`)
+> **Works in:** ddd, hexagonal; layered since 3.1 (the CoreService's command writes it - 9.) · **Not in:** an `@editable` root
+> under ddd or hexagonal (warning)
 
-| 경고 | 원인 | 결과 |
+"When was it sent?", "when was it cancelled?" - write the state on a time field, and the command that moves the row into that
+state records the time. Since: 3.0 (3.0.261106-rc11)
+
+```yaml
+    fields:
+      status:      ShipmentStatus
+      fee:         FeeStatus
+      sentAt:      timestamp @stamp(SENT)          # send records it
+      cancelledAt: datetime @stamp(CANCELLED)
+      refundedOn:  date @stamp(fee.REFUNDED)       # the lifecycle's field, then the state
+    states:
+      status:
+        initial: READY
+        send:    READY -> SENT
+        cancel:  READY -> CANCELLED
+      fee:
+        initial: DUE
+        pay:     DUE -> PAID
+        cancel:  PAID -> REFUNDED
+```
+
+Generated (`ShipmentBase`, from `elasticore-template-ddd`):
+
+```java
+public void send() {
+    moveStatus("send", ShipmentStatus.SENT, ShipmentStatus.READY);
+    this.sentAt = java.time.Instant.now();
+    raiseSent();
+}
+
+public void cancel() {
+    requireStatus("cancel", ShipmentStatus.READY);
+    requireFee("cancel", FeeStatus.PAID);
+    this.status = ShipmentStatus.CANCELLED;
+    this.cancelledAt = java.time.LocalDateTime.now();
+    this.fee = FeeStatus.REFUNDED;
+    this.refundedOn = java.time.LocalDate.now();
+    raiseCancelled();
+    raiseRefunded();
+}
+```
+
+- **The state, not the command**: whichever command moves the row there records it (a ticket closed by `close` or by `cancel` -
+  Kotlin sample `ticket.yml`). A row that enters the state again gets the new time: the field holds the last entry.
+- **Which lifecycle**: a state name alone is enough when one lifecycle has it. When two have it (both enums have `CANCELLED`),
+  write the field first: `@stamp(status.CANCELLED)`.
+- **Several states**: `@stamp(CANCELLED, LOST)` records whichever of them the row enters.
+- **The type**: `timestamp` -> `Instant.now()`, `datetime` -> `LocalDateTime.now()`, `date` -> `LocalDate.now()`.
+- **Read only**: like the state field, a request cannot write it - `"sentAt": "2000-01-01T00:00:00Z"` in a create or update is ignored,
+  and the TypeScript field metadata says `readOnly: true`.
+- **A refused command records nothing**: the time is written after every check passed, together with the move.
+- JPA and MyBatis alike (`ddd-mybatis-springboot`, `hexagonal-mybatis-springboot`): the line is in the entity's command, and the
+  adapter's UPDATE stores it. Java and Kotlin.
+- The time a row is made is not a stamp: the initial state is entered by no command. Use `createdAt: timestamp @default(now)`.
+- Generated where the rest of the lifecycle is: on a root with a behavior class (a split root), and in layered by the CoreService's
+  command (9.). On an `@editable` root under ddd or hexagonal there is a warning, and the field stays an ordinary writable one.
+- **Inherited fields**: a `@stamp` on an `@abstract` parent is stamped by each split root that `@extend`s it, with that root's lifecycle.
+- **A `@stamp` that cannot be written stops the build** on a split root (the table below), with the reason: the field is the
+  lifecycle's, so left out it would be a column nothing ever writes.
+
+| Use case | YAML |
+|---|---|
+| Shipping and delivery times | `shippedAt: timestamp @stamp(SHIPPED)`, `deliveredAt: timestamp @stamp(DELIVERED)` |
+| Approval date of a document | `approvedOn: date @stamp(APPROVED)` |
+| When a ticket was closed, however it was closed | `closedAt: timestamp @stamp(CLOSED, CANCELLED)` |
+
+#### 8. Build warnings (when a lifecycle is dropped)
+
+| Warning | Cause | Result |
 |---|---|---|
-| `states.status names SHIPED, which OrderStatus does not have (it has PLACED, SHIPPED, CANCELLED)` | enum 에 없는 상태 이름 (오타, 코드값 `SHP` 사용 등) | 생명주기 생략. 명령은 추상 메서드로 남음 |
-| `states names status, which PurchaseOrder has no field for` | `states:` 아래 키가 필드 이름이 아님 (타입 이름을 쓴 경우 등) | 생명주기 생략 |
-| `states names status, which is not an enum of the model` | 필드 타입이 enum 이 아님 (`string` 등) | 생명주기 생략 |
-| `states.status.ship: '...' is not FROM -> TO` | `->` 가 없음 | 그 이동만 생략 |
-| `states.status.delete: '...' is not a list of states` | `delete:` 에 `->` 를 쓰거나 비움 | 삭제 검사 생략 |
-| `has @default and states.status.initial` | 상태 필드에 `@default` 도 있음 | `initial` 이 이김 |
-| `still has the stub that throws` | 예전에 만든 행위 클래스에 예외를 던지는 틀이 남아 이동을 덮음 | 틀을 지우세요 |
+| `states.status names SHIPED, which OrderStatus does not have (it has PLACED, SHIPPED, CANCELLED)` | A state name the enum does not have (a typo, using the code value `SHP` and so on) | Lifecycle omitted. The command stays an abstract method |
+| `states names status, which PurchaseOrder has no field for` | A key under `states:` is not a field name (such as when you wrote the type name) | Lifecycle omitted |
+| `states names status, which is not an enum of the model` | The field type is not an enum (`string` and so on) | Lifecycle omitted |
+| `states.status.ship: '...' is not FROM -> TO` | There is no `->` | Only that move is omitted |
+| `states.status.delete: '...' is not a list of states` | `delete:` has `->` or is empty | Delete check omitted |
+| `has @default and states.status.initial` | The state field also has `@default` | `initial` wins |
+| `still has the stub that throws` | A behavior class made earlier still has the skeleton that throws an exception, and it overrides the move | Delete the skeleton |
+| `@stamp names SENTT, which no lifecycle of Shipment has` | A state no lifecycle of the entity has (a typo, the code value) | **Build fails** |
+| `@stamp names CANCELLED, which status and fee both have` | Two lifecycles have the state | **Build fails** - write `@stamp(status.CANCELLED)` |
+| `@stamp names READY, which no move of states.status enters` | Only the initial state, or a state no command reaches | **Build fails** - for when a row is made, `@default(now)` |
+| `@stamp is String, not a time` | The field is not a `date`, `datetime` or `timestamp` | **Build fails** |
+| `@stamp: written only for a root with a behaviour class` | `@editable` root (ddd, hexagonal) | Not stamped; the field stays writable |
+| `commands: gives it parameters - a command with parameters is written for architecture = 'ddd' or 'hexagonal' only` | Layered: `commands:` gives a move parameters | That move is not written (no endpoint, no check); the others are |
+| `has no service to write them in (@expose or @service)` | Layered: the entity has no CoreService | Initial state only |
+| `is @readonly, and no command changes it` | Layered: a `@readonly` entity | Initial state only |
+| `a command names its row by a single key` | Layered: a composite key | Initial state only |
+| `has no states:; it is stamped only by an entity that extends` | Layered: a `@stamp` on an entity without `states:` | Stamped only by an entity that `@extend`s it and moves into the state |
 
-경고는 `elcore3` 출력 끝의 `[elcore3] DSL validation warnings:` 아래에 모여 나옵니다. 빌드는 멈추지 않으므로
-생성 후 이 목록을 꼭 확인하세요. 생명주기가 빠지면 명령이 추상 메서드로 돌아가서, 행위 클래스에 구현이 없으면
-`PurchaseOrder is not abstract and does not override ship()` 같은 컴파일 오류로 이어집니다.
+Warnings are collected under `[elcore3] DSL validation warnings:` at the end of the `elcore3` output. The build does not stop, so
+be sure to check this list after generation. If a lifecycle is dropped, the command goes back to an abstract method, and the behavior class gets the
+skeleton that throws again (merged into an edited one): the project builds, and the command answers 500 until you fix the lifecycle or write the rule.
+A behavior class the merge does not reach (`KEPT(yours ...)`, `SKIP(user-owned)`, `merge = false`) gets no skeleton, and the compiler names the missing method.
+
+#### 9. In layered: the lifecycle in the CoreService
+> **Works in:** layered since 3.1 - JPA, MyBatis, MongoDB; Java, Kotlin · **Not in:** a move `commands:` gives parameters (warning)
+
+Many teams keep layered on purpose: controller, service, repository, and the entity plain data. The same `states:` is written
+there in the **CoreService**, where such a team looks for the rule - no behavior class, no new DSL word. Declaring `states:`
+is the opt-in: a layered entity without it generates what it did.
+
+```yaml
+Device:
+  meta: entity @root @expose(20) @access(read=user, create=user, update=user, approve=admin)
+  fields:
+    deviceId:   long @id @sequence
+    status:     DeviceStatus
+    approvedAt: timestamp @stamp(APPROVED)
+  states:
+    status:
+      initial: REQUESTED
+      approve: REQUESTED -> APPROVED
+      revoke:  REQUESTED, APPROVED -> REVOKED
+      delete:  REVOKED
+```
+
+| Generated | Content |
+|---|---|
+| `private DeviceStatus status = DeviceStatus.REQUESTED` | The start state, on the entity |
+| `DeviceCoreService.approve(deviceId)` | Load (404) -> `accessWrite(entity, "approve")` -> `requireStatus(...)` (409 `state.Device.status.approve`) -> move -> `@stamp` times -> `onApprove(entity)` -> save, in one transaction |
+| `protected void onApprove(Device entity)` | Empty. Override it in `DeviceService` (yours) for more work: it runs after the move and before the save, and what it throws refuses the command - nothing is saved |
+| `POST /api/{domain}/device/{deviceId}/approve` | The controller method (added to a controller you edited, as any new endpoint is) |
+| `checkDeletable(entity)` | `delete:` - 409 `state.Device.status.delete` before a delete by id, by key (`POST /delete`) and by search: every row a search found is checked before any is deleted |
+| DTO `status`, `approvedAt` | **Read-only**: a create or update that sends them leaves them as they are (`@JsonProperty(READ_ONLY)`, the mapper does not write them), so no update skips a move |
+| TypeScript `canApprove(dto)`, `approve(deviceId)`, `canDelete(dto)` | As for ddd; the stamp and the state are `readOnly: true` in `DeviceFields` |
+| `GET /schema/info` (`schemaInfo: model`) | `actions.operations` lists `approve` and `delete` with `["state"]`, as for ddd |
+
+Generated (`DeviceCoreService`, JPA Java):
+
+```java
+@Transactional
+public DeviceDTO approve(Long deviceId) {
+    Device entity = helper.getDevice().findById(deviceId)
+            .orElseThrow(() -> new EntityNotFoundException("Device " + deviceId + " not found"));
+    accessWrite(entity, "approve");
+    try {
+        requireStatus(entity, "approve", DeviceStatus.REQUESTED);
+        entity.setStatus(DeviceStatus.APPROVED);
+        entity.setApprovedAt(java.time.Instant.now());
+        onApprove(entity);
+        return PetMapper.toDTO(helper.getDevice().save(entity));
+    } catch (RuntimeException refused) {
+        throw io.elasticore.springboot3.entity.RefusedWrite.discard(helper.getEntityManager(), entity, refused);
+    }
+}
+
+/** Called by approve once the Device has moved, before it is saved. Empty; override it in DeviceService. */
+protected void onApprove(Device entity) {
+}
+```
+
+MyBatis saves with the service's `write(entity)` and reads the row back; MongoDB writes the document (no transaction: the hook
+runs before the write, so a refusal leaves the document as it was). Kotlin writes the same as `open fun approve(deviceId: Long)`.
+
+- **Who may give it**: `@access(approve=admin)`; an operation `@access` does not name takes `*`, else the administrator - as in ddd
+  (and as `AccessPolicy` reads every operation). Without `@access` there is no check. The row's owner is compared as for an update (404).
+- **Every form ddd takes**: several start states (`REQUESTED, APPROVED -> REVOKED`), one command of two lifecycles (each is checked
+  before either moves), `@stamp(field.STATE)`, `@stamp(A, B)`, and an inherited `@stamp`, which the entity that extends the parent
+  writes.
+- **Moves only**: a move whose command `commands:` gives parameters is not written - the build says so; drop the parameters, or write
+  the command in `DeviceService`. A command of `commands:` that is no move is said as before ("Business commands").
+- **Said, initial state only**: an entity without a service (`@expose` or `@service`), a `@readonly` one, a composite key (the table
+  in 8.).
+- The update path does not check the state: it cannot change it.
+- Only a plain layered bundle: one with a `ddd-*` or `hex-*` rule set added (`rules = ['ddd-state']`, `[jpa-springboot-kt, ddd-aggregate, ...]`) generates what it did before 3.1 - the initial state only (with `ddd-state`), and the warnings.
+- Under ddd and hexagonal nothing changes: a root's lifecycle stays in its behavior class, and an `@editable` root keeps its warning.
 
 ---
 
-### 업무 지표 (`metrics:`) 와 업무 용어 (`@terms`)
+### Business metrics (`metrics:`) and business terms (`@terms`)
 
-"매출이 무엇인가", "주문 수에 취소도 세나" 는 핵심 도메인 정보인데 코드·SQL·BI 도구마다 따로 정의되면 서로 다른 숫자가
-나옵니다. DSL 에 **한 번** 적고, [Apache Ossie](https://github.com/apache/ossie) 시맨틱 모델(`ossie-export`)의 `metrics` 로
-내보내면 BI·AI 도구가 같은 정의를 씁니다. 애플리케이션 코드는 생성하지 않습니다 (조회 API 없음).
+"What is revenue?" and "Do cancelled orders count in the order count?" are core domain information, but if code, SQL and BI tools each define them separately, you get different
+numbers. You write them in the DSL **once**, and when you export them as the `metrics` of the [Apache Ossie](https://github.com/apache/ossie) semantic model (`ossie-export`),
+BI and AI tools use the same definition. No application code is generated (there is no query API).
 
 ```yaml
-# model/metrics.yml (모델 파일 어디든, 최상위 metrics:)
+# model/metrics.yml (anywhere in the model files, top-level metrics:)
 metrics:
-  revenue:         sum(PurchaseOrder.total) where status != CANCELLED @terms(sales, 매출액) -- 매출 (취소 제외)
-  orderCount:      count(PurchaseOrder) where status != CANCELLED -- 주문 수
-  averageOrder:    revenue / orderCount @terms(AOV, 객단가) -- 주문 1건 평균 금액
-  shippedOrders:   count(PurchaseOrder) where status = SHIPPED -- 배송된 주문 수
-  customerCount:   count(Customer) where role = USER -- 고객 수 (관리자 제외)
+  revenue:         sum(PurchaseOrder.total) where status != CANCELLED @terms(sales, 매출액) -- Revenue (excluding cancelled)
+  orderCount:      count(PurchaseOrder) where status != CANCELLED -- Order count
+  averageOrder:    revenue / orderCount @terms(AOV, 객단가) -- Average amount per order
+  shippedOrders:   count(PurchaseOrder) where status = SHIPPED -- Shipped order count
+  customerCount:   count(Customer) where role = USER -- Customer count (administrators excluded)
+  liveOrders:      count(PurchaseOrder) where status in (PLACED, SHIPPED) -- Orders in a listed status: one added later is not counted until it is listed
+  otherOrders:     count(PurchaseOrder) where status not in (CANCELLED) -- Orders in any other status
+  finishedOrders:  count(PurchaseOrder) where status = SHIPPED or status = CANCELLED -- Finished orders
+  bigFinished:     count(PurchaseOrder) where (status = SHIPPED or status = CANCELLED) and total > 100 -- Finished orders over 100
+  unfinished:      count(PurchaseOrder) where not (status = SHIPPED or status = CANCELLED) -- Orders not finished
+  buyers:          count(distinct PurchaseOrder.customerId) -- Customers who ordered
+  keptBuyers:      count(distinct PurchaseOrder.customerId) where status != CANCELLED -- Customers with an order not cancelled
 ```
 
-| 쓰는 법 | 뜻 | Ossie SQL |
+| How to write | Meaning | Ossie SQL |
 |---|---|---|
-| `sum(엔티티.필드)` / `avg` / `min` / `max` | 한 엔티티의 필드 집계 | `SUM(PurchaseOrder.total)` |
-| `count(엔티티)` / `count(엔티티.필드)` | 행 수 / 값 있는 행 수 | `COUNT(PurchaseOrder.order_id)` (키 컬럼 - BI 도구가 어느 dataset 을 세는지 알도록) / `COUNT(PurchaseOrder.total)` |
-| `… where 필드 != 값 and 필드 >= 값` | 조건 (`=`, `!=`, `<`, `<=`, `>`, `>=`, `and`) | `SUM(CASE WHEN … THEN … END)` |
-| 값 | 숫자, `'글자'`(안의 `'` 는 `''`), `true`/`false`, **enum 상수 이름** (저장된 값으로 바뀜: `@db` 코드 `'CAN'`, `@jpa:Enumerated(STRING)` 면 이름, 둘 다 없으면 순번 `2`) | |
-| `지표A / 지표B` (`+ - * /`) | 앞에서 선언한 지표끼리 계산. 나누기는 0 으로 나누지 않고, 개수 / 개수는 소수로 | `(…) / NULLIF((…), 0)` |
-| `@terms(sales, 매출액)` | 업무 용어·동의어 | `ai_context.synonyms` |
-| `-- 매출` | 설명 | `description` |
+| `sum(Entity.field)` / `avg` / `min` / `max` | Aggregate a field of one entity | `SUM(total)` |
+| `count(Entity)` / `count(Entity.field)` | Number of rows / number of rows with a value | `COUNT(order_id)` (the key column, never null - in a metric of two entities it still says which dataset is counted) / `COUNT(total)` |
+| `count(distinct Entity.field)` | Number of different values, nulls not counted. `distinct` goes only with `count` and needs a field; `sum(distinct …)` is refused | `COUNT(DISTINCT customer_id)`, with `where` `COUNT(DISTINCT CASE WHEN … THEN customer_id END)` |
+| `… where field != value and field >= value` | Conditions (`=`, `!=`, `<`, `<=`, `>`, `>=`), joined with `and` | `SUM(CASE WHEN … THEN … END)` |
+| `… where field in (A, B)` / `not in (A, B)` | A list of values, each read as a single value is | `status IN ('PLC', 'SHP')` |
+| `… where a = 1 or b = 2`, `(a = 1 or b = 2) and c = 3`, `not (a = 1)` | `or`, with `and` binding tighter as in SQL. Parentheses group, and `not` goes before a parenthesis | `(… OR …) AND …`, `NOT (…)` |
+| Value | A number, `'text'` (a `'` inside is `''`), `true`/`false`, **an enum constant name** (converted to the stored value: the `@db` code `'CAN'`, the name if `@jpa:Enumerated(STRING)`, the ordinal `2` if neither) | |
+| `metricA / metricB` (`+ - * /`) | Calculate between metrics declared earlier. Division never divides by 0, and count / count gives a decimal | `(…) / NULLIF((…), 0)` |
+| `@terms(sales, 매출액)` | Business terms and synonyms | `ai_context.synonyms` |
+| `-- Revenue` | Description | `description` |
 
-- 데이터 타입: `count` 는 `Integer`, `sum`·`min`·`max` 는 그 필드의 타입, `avg`·나누기는 `Decimal`(`Float` 필드면 `Float`),
-  `+ - *` 는 둘 다 `Integer` 면 `Integer`, 아니면 `Decimal`. `sum`·`avg` 는 숫자 필드에만.
-- 줄에 ` #` 나 `: ` 가 들어가면 YAML 이 줄을 자르거나 파일을 못 읽으므로 줄 전체를 따옴표로 감쌉니다:
-  `ratio: "shippedOrders / orderCount -- 배송 비율: 배송 / 전체"`.
-- 못 읽는 줄(없는 엔티티·필드, enum 에 없는 상수, 뒤에 선언된 지표, enum 이 아닌 필드에 따옴표 없는 값)은 생성할 때
-  `[ossie] [도메인] metric 이름: … ; it is left out.` 경고 후 빠집니다 - 추측해서 내보내지 않습니다.
-- **한 엔티티 안에서만** 셉니다. "취소되지 않은 주문의 팔린 수량" 처럼 다른 엔티티의 조건(주문 줄 → 주문 상태)이 필요한 지표는
-  아직 쓸 수 없습니다 - 억지로 쓰면 취소분까지 세게 되므로 넣지 마세요.
-- 기간(월별 매출)은 지표에 넣지 않습니다. 시간 축은 BI 도구가 날짜 필드(`orderDate`, Ossie 의 time dimension)로 나눕니다.
+- Data types: `count` is `Integer`, `sum`, `min` and `max` take the type of that field, `avg` and division are `Decimal` (`Float` for a `Float` field),
+  `+ - *` is `Integer` if both are `Integer`, otherwise `Decimal`. `sum` and `avg` work only on numeric fields.
+- As in SQL, `!=`, `not in` and `not (…)` do not count a row whose field is null: where `status` may be null, `unfinished` above is not what `finishedOrders` leaves.
+- If a line contains ` #` or `: `, YAML cuts the line or cannot read the file, so wrap the whole line in quotes:
+  `ratio: "shippedOrders / orderCount -- Shipped ratio: shipped / total"`.
+- A metric over one entity, also arithmetic over that entity's metrics, goes in that entity's dataset and names its columns alone, as the table shows:
+  a BI or AI tool names it `PurchaseOrder.revenue`. Arithmetic over the metrics of two entities (`orderCount / customerCount`) goes in the model's
+  `metrics`, on columns named with their dataset (`PurchaseOrder.order_id`). See "Where a metric goes" in the rule guide.
+- A line that cannot be read (an entity or field that does not exist, a constant the enum does not have, a metric declared later, an unquoted value on a field that is not an enum, parentheses that do not balance, an empty `in ()`, an `or` or `and` with nothing on one side, `sum(distinct …)`) is dropped at generation
+  with the warning `[ossie] [domain] metric name: … ; it is left out.` - it does not guess and export. So is a metric over one entity named like
+  a column of that entity, in any case (`total`, `Status`): rename the metric.
+- It counts **within one entity only**. A metric that needs a condition on another entity, such as "the quantity sold in orders that are not cancelled" (order line -> order status), cannot be
+  written yet - if you force it, cancelled lines would be counted too, so do not add it.
+- A period (monthly revenue) is not put in a metric. The time axis is split by the BI tool on a date field (`orderDate`, the time dimension of Ossie).
 
-`@terms` 는 엔티티 meta·필드·지표에 붙여 업무에서 부르는 이름과 동의어를 적습니다. 코드 생성에는 영향이 없고 Ossie 의
-`ai_context.synonyms` 로 나갑니다 - "지난달 구매 금액" 이라고 물으면 AI 가 `PurchaseOrder` 와 `revenue` 를 찾게:
+`@terms` goes on an entity meta, a field or a metric, and lists the names and synonyms used in the business. It has no effect on code generation and goes out as Ossie's
+`ai_context.synonyms` - so that when asked "last month's purchase amount", the AI finds `PurchaseOrder` and `revenue`:
 
 ```yaml
 PurchaseOrder:
-  meta: entity @root @expose(20) @terms(order, purchase, 구매) -- 주문
+  meta: entity @root @expose(20) @terms(order, purchase, 구매) -- Order
 Item:
-  meta: entity @root @editable @terms(pet, 반려동물) -- 판매 품목
+  meta: entity @root @editable @terms(pet, 반려동물) -- Sales item
   fields:
     unitCost: money(10.2)! @terms(price, 가격)
 ```
 
-검증: Pet Store `MetricsTest` 가 주문을 접수·배송·취소한 뒤, 내보낸 지표 SQL 을 실제 DB 에서 실행한 값과 엔티티로 직접 계산한 값
-(매출·주문 수·객단가·배송·취소·고객 수)이 같은지 확인합니다.
+Verification: the Pet Store `MetricsTest` places, ships and cancels orders, and then checks that the values from running the exported metric SQL on a real DB equal the values calculated directly from the entities
+(revenue, order count, average order, shipped, cancelled, customer count).
 
-### 권한·소유·자격 증명·파생 값 - 어노테이션 요약
+### Access, ownership, credentials and derived values - annotation summary
 
-| 어디에 | 어노테이션 | 뜻 |
+| Where | Annotation | Meaning |
 |---|---|---|
-| 엔티티 meta | `@access(read=owner, create=user, ship=admin)` | 연산별 허용 수준 (public/user/owner/admin/none, 안 적으면 admin) |
-| 엔티티 meta | `@owner(customerId)` | 행의 주인을 담는 필드 |
-| 엔티티 meta | `@signin` | 로그인 API: `me()`, 컨트롤러의 `signin`·`signout`·`me`, TypeScript `signIn`·`signOut`·`me`. `@login`·`@password`·`@expose`, 키 하나, 본인·관리자만 수정(`update=owner` + 키의 `@owner`, 또는 `update=admin`), 요청이 정하는 키면 삭제도 본인·관리자만, 애플리케이션에 하나일 때만 - 아니면 DSL 경고. 로그인 컬럼 unique 는 `@signin` 만으로 (거절되어도) |
-| 필드 | `@access(admin)` | 관리자만 쓰는 필드 |
-| 필드 | `@password` | 해시로만 저장, 응답·검색에 없음 |
-| 필드 | `@login` | `@password` 와 함께 `authenticate(login, password)` 생성. 유일해야 함 (`@signin` 이면 자동, 아니면 `@unique` - 없으면 DSL 경고) |
-| 필드 | `@role` | `@signin` 의 로그인이 세션에 넣는 역할 (없으면 `role` 필드). `@access(admin)` 인 enum·문자열만 - 아니면 역할 없이 로그인하고 DSL 경고 |
-| 필드 | `@snapshot(item.unitCost)` | 참조한 행의 값을 한 번 복사 |
-| 필드 | `@compute(unitCost * quantity)`, `@compute(sum(lines.subTotal))` | 저장할 때마다 계산 |
+| Entity meta | `@access(read=owner, create=user, ship=admin)` | Allowed level per operation (public/user/owner/admin/none, or a role name; `\|` either, `&` both - `read=owner\|MANAGER`; admin if not written) |
+| Entity meta | `@owner(customerId)` | The field that holds the owner of the row |
+| Entity meta | `@signin` | Sign-in API: `me()`, the controller's `signin`, `signout` and `me`, TypeScript `signIn`, `signOut` and `me`. Needs `@login`, `@password` and `@expose`, one key, update by the owner or an administrator only (`update=owner` + `@owner` on the key, or `update=admin`), delete also by the owner or an administrator only if the request decides the key, only when there is one in the application - otherwise a DSL warning. The login column is unique with `@signin` alone (even if rejected) |
+| Entity meta | `@signin(refresh=request)` | The session follows the row: before each signed-in request the row is read again through `me()` - gone (or `@deleted`) ends the session, a changed role is the session's |
+| Entity meta | `@signin(refresh=password)` | All of `refresh=request`, and a session opened before a password change ends: the session holds a stamp of the hash, checked in the same one read. The session that changed its own password keeps going. Not in the 2.x-compatible output (the build stops) |
+| Field | `@access(admin)` | A field only administrators use |
+| Field | `@password` | Stored only as a hash, absent from responses and search |
+| Field | `@safe(basic)` / `@safe(relaxed)` | On an `html` field: the jsoup safelist it is kept to before every write (basic when unsaid) |
+| Field | `@plain(contentText)` | On an `html` field: the long text field that keeps its text without tags; no request writes it |
+| Field | `@encrypt` / `@encrypt(digits)` | A string kept encrypted in its column (AES-256-GCM, `v1:...`), the value in the API; with `@search(eq)` found by a blind index (`phone_bidx`) of the trimmed value - of its digits with `(digits)`. Equality only - like, range and in stop the build. Keys: `elasticore.crypto.*` (annotation guide, env guide). JPA, Kotlin, MyBatis; not MongoDB |
+| Field | `@login` | With `@password`, generates `authenticate(login, password)`. Must be unique (automatic with `@signin`, otherwise `@unique` - a DSL warning if missing) |
+| Field | `@role` | The role that the sign-in of `@signin` puts in the session (the `role` field if absent). Only an enum or string with `@access(admin)` - otherwise it signs in without a role and gives a DSL warning |
+| Field | `@snapshot(item.unitCost)` | Copies the value of the referenced row once |
+| Field | `@compute(unitCost * quantity)`, `@compute(sum(lines.subTotal))` | Calculated on every save |
+| Field | `@stamp(SHIPPED)` | The time the lifecycle last entered that state ("When a state was entered" under `states:`) |
+| Field | `@deleted` | A delete keeps the row and writes the time here; no read finds it again ("@deleted" in `elasticore-annotation-guide.md`) |
+| Reference | `@onDelete(cascade\|restrict\|setNull)` | What becomes of the rows that point to a row when it is deleted through its service: deleted with it, the delete refused (409 `restricted`), the reference cleared ("@onDelete" in `elasticore-annotation-guide.md`) |
+| Field | `@count(Comment.post[, status == VISIBLE])` | A count of the rows of another entity that point to this one, kept by their service at each write ("@count" in `elasticore-annotation-guide.md`) |
 
-상세: `elasticore-annotation-guide.md` 의 "@access / @owner", "@password / @login", "@snapshot / @compute".
+Details: "@access / @owner", "@password / @login" and "@snapshot / @compute" in `elasticore-annotation-guide.md`.
 
-## 3. 필드 타입
+## 3. Field Types
 
-### 값 타입 한눈에 (DSL → Java → JSON → TypeScript → Apache Ossie)
+### Value types at a glance (DSL -> Java -> JSON -> TypeScript -> Apache Ossie)
 
-필드 타입으로 쓸 수 있는 값 타입 전부입니다. 각 타입은 생성되는 Java 필드 타입, 요청·응답 JSON 에서의 모양,
-TypeScript 타입, 그리고 [Apache Ossie](https://github.com/apache/ossie/blob/main/core-spec/spec.md) 시맨틱 모델로
-내보낼 때의 **DataType** 이 정해져 있습니다 (`ossie-export`, 규칙 가이드 참고).
-Ossie 의 DataType 은 10개뿐입니다: `String`, `Integer`, `Decimal`, `Float`, `Boolean`, `Date`, `Time`,
-`DateTime`(시간대 없음), `DateTimeTz`(한 순간 - 시간대/오프셋 포함), `Opaque`(어휘 밖).
+These are all the value types you can use as a field type. For each type, the generated Java field type, the shape in request and response JSON,
+the TypeScript type, and the **DataType** when exporting to the [Apache Ossie](https://github.com/apache/ossie/blob/main/core-spec/spec.md) semantic model are fixed
+(`ossie-export`, see the rule guide).
+Ossie has only 10 DataTypes: `String`, `Integer`, `Decimal`, `Float`, `Boolean`, `Date`, `Time`,
+`DateTime` (no time zone), `DateTimeTz` (one instant - with time zone/offset) and `Opaque` (outside the vocabulary).
 
-| DSL 타입 | Java 타입 | JSON | TS | Ossie DataType | 비고 |
+| DSL type | Java type | JSON | TS | Ossie DataType | Note |
 |---|---|---|---|---|---|
-| `string` / `string(n)` | `String` | `"text"` | `string` | `String` | n = 최대 길이, `!` = NOT NULL |
+| `string` / `string(n)` | `String` | `"text"` | `string` | `String` | n = maximum length, `!` = NOT NULL |
 | `text` / `longtext` | `String` | `"text"` | `string` | `String` | `columnDefinition = "TEXT"` / `"LONGTEXT"` |
-| `clob` | `String` | `"text"` | `string` | `String` | `@Lob` (큰 문자열) |
-| `json` | `String` | `"{...}"` (문자열) | `string` | `Opaque` | `columnDefinition = "json"` + `@JdbcTypeCode(SqlTypes.JSON)` |
+| `clob` | `String` | `"text"` | `string` | `String` | long text in the row (`@JdbcTypeCode(LONG32VARCHAR)`) |
+| `html` | `String` | `"<p>text</p>"` | `string` | `String` | 3.0: a long text (as `text`) kept to an allow-list before every write, `@safe`, `@plain` (annotation guide). TypeScript metadata `html: true` |
+| `json` | `String` | `"{...}"` (string) | `string` | `Opaque` | `columnDefinition = "json"` + `@JdbcTypeCode(SqlTypes.JSON)` |
 | `int` / `Integer` | `Integer` | `42` | `number` | `Integer` | |
 | `long` / `Long` | `Long` | `42` | `number` | `Integer` | |
 | `biginteger` | `BigInteger` | `123456789012345678901` | `number` | `Integer` | |
-| `quantity` | `Quantity` | `5` | `number` | `Integer` | 3.0 값 타입: 음수 없는 개수 (아래) |
-| `decimal` / `decimal(p.s)` | `BigDecimal` | `12.34` | `number` | `Decimal` | `bigdecimal` 와 같음. `(p.s)` = precision, scale |
+| `quantity` | `Quantity` | `5` | `number` | `Integer` | 3.0 value type: a count that is never negative (below) |
+| `decimal` / `decimal(p.s)` | `BigDecimal` | `12.34` | `number` | `Decimal` | Same as `bigdecimal`. `(p.s)` = precision, scale |
 | `bigdecimal` / `bigdecimal(p.s)` | `BigDecimal` | `12.34` | `number` | `Decimal` | |
-| `money` / `money(p.s)` | `Money` | `99.95` | `number` | `Decimal` | 3.0 값 타입: 금액 (아래), 기본 (19,2) |
-| `float` / `double` | `Float` / `Double` | `1.5` | `number` | `Float` | 근사값 - 금액에 쓰지 마세요 |
+| `money` / `money(p.s)` | `Money` | `99.95` | `number` | `Decimal` | 3.0 value type: an amount (below), default (19,2) |
+| `float` / `double` | `Float` / `Double` | `1.5` | `number` | `Float` | Approximate value - do not use for amounts |
 | `boolean` | `Boolean` | `true` | `boolean` | `Boolean` | |
-| `date` / `LocalDate` | `LocalDate` | `"2026-10-03"` | `string` | `Date` | DTO 에 `@JsonFormat("yyyy-MM-dd")` |
+| `date` / `LocalDate` | `LocalDate` | `"2026-10-03"` | `string` | `Date` | `@JsonFormat("yyyy-MM-dd")` on the DTO |
 | `time` / `LocalTime` | `LocalTime` | `"09:30:00"` | `string` | `Time` | |
-| `datetime` / `LocalDateTime` | `LocalDateTime` | `"2026-10-03 09:30:00"` | `string` | `DateTime` | 시간대 없음. DTO 에 `@JsonFormat("yyyy-MM-dd HH:mm:ss")` |
-| `timestamp` | `java.time.Instant` | `"2026-10-03T00:30:00Z"` | `string` | `DateTimeTz` | 한 순간. `+09:00` 을 붙여 보내도 같은 순간으로 저장, UTC 로 돌려줌 |
-| `blob` | `byte[]` | `"AQID/w=="` (base64) | `string` | `Opaque` | `@Lob` |
-| `EnumName` | 그 enum | 코드 (`"PLC"`) | enum | `String` | `@db(code)` 의 값이 저장됨. Ossie 에는 코드와 라벨을 `ai_context` 로 |
-| `EntityName` | 엔티티 참조 | (식별자 필드) | - | 관계 | `@ManyToOne` 자동. Ossie `relationships` 로 |
+| `datetime` / `LocalDateTime` | `LocalDateTime` | `"2026-10-03 09:30:00"` | `string` | `DateTime` | No time zone. `@JsonFormat("yyyy-MM-dd HH:mm:ss")` on the DTO |
+| `timestamp` | `java.time.Instant` | `"2026-10-03T00:30:00Z"` | `string` | `DateTimeTz` | One instant. Even if sent with `+09:00`, it is stored as the same instant and returned in UTC |
+| `blob` | `byte[]` | `"AQID/w=="` (base64) | `string` | `Opaque` | long binary in the row (`@JdbcTypeCode(LONG32VARBINARY)`) |
+| `EnumName` | That enum | Code (`"PLC"`) | enum | `String` | The value of `@db(code)` is stored. In Ossie, the code and the label (and its `label_en` columns) go in `ai_context` |
+| `EntityName` | Entity reference | (identifier field) | - | Relationship | `@ManyToOne` automatically. Goes to Ossie `relationships` |
 
-- **어느 시간 타입을 쓰나**: 사람이 보는 날짜·시각(영업일, 예약 시각)은 `date`·`datetime`, "언제 일어났나"
-  (결제 승인 시각, 이벤트 발생, 감사)는 `timestamp`. 서버·DB 의 시간대가 달라도 `timestamp` 는 같은 순간입니다.
-- `datetime` 의 JSON 은 ISO 형식(`T`)이 아니라 `yyyy-MM-dd HH:mm:ss` 입니다 (ElastiCORE DTO 규약).
-- **표에 없는 타입은 쓰지 않습니다.** 같은 뜻을 이미 표의 타입이 말합니다: `short`·`byte` 는 `int`, `char` 는 `string(1)`,
-  `OffsetDateTime`·`ZonedDateTime` 은 `timestamp`, UUID 키는 `string @id @genid` (길이를 주지 않으면 `UUID.randomUUID()`).
-- 위 표의 모든 타입은 `elasticore-template-ddd` 의 `catalog/model/reading.yml` 에서 생성·저장·HTTP 왕복으로
-  검증됩니다 (`TypeRoundTripTest`). 이전 버전에서는 `timestamp`, `clob`, `json`, `blob`, `decimal`(크기 없이)이
-  엔티티에 DSL 단어 그대로 쓰여(`private timestamp at;`) 컴파일되지 않았습니다 - 3.0.260925 에서 고쳤습니다.
-- 표는 3.0 규칙 엔진(`elcore3`) 기준입니다. 2.x 생성기(`elcore`)의 출력은 바뀌지 않았습니다
-  (`timestamp` 는 2.x 에서도 `Instant`, `@Lob` 은 3.0 만).
+- **Which time type to use**: for dates and times that people look at (business day, reservation time), use `date` and `datetime`; for "when did it happen"
+  (payment approval time, event occurrence, audit), use `timestamp`. Even if the time zones of the server and the DB differ, a `timestamp` is the same instant.
+- The JSON of `datetime` is `yyyy-MM-dd HH:mm:ss`, not the ISO format (`T`) (the ElastiCORE DTO convention).
+- **Do not use types that are not in the table.** A type in the table already says the same thing: `short` and `byte` are `int`, `char` is `string(1)`,
+  `OffsetDateTime` and `ZonedDateTime` are `timestamp`, and a UUID key is `string @id @genid` (without a length it is `UUID.randomUUID()`).
+- Every type in the table above is verified by generation, storage and an HTTP round trip in `catalog/model/reading.yml` of `elasticore-template-ddd`
+  (`TypeRoundTripTest`; `html`, which a write cleans, by `board`'s `BoardHtmlTest`). In earlier versions, `timestamp`, `clob`, `json`, `blob` and `decimal` (without a size) were
+  written into the entity as the DSL word itself (`private timestamp at;`) and did not compile - fixed in 3.0.260925.
+- The table is based on the 3.0 rule engine (`elcore3`). The output of the 2.x generator (`elcore`) has not changed
+  (`timestamp` is `Instant` in 2.x too). `clob` / `blob` are text / bytea on PostgreSQL, clob / blob on Oracle - in the row, not a `@Lob` (before 3.0.261116-rc16; PostgreSQL kept only its number).
 
-### 값 타입 (Value) - 3.0
+### Value types (Value) - 3.0
 
-금액과 수량을 원시 타입 대신 **값 객체**로 씁니다. 컬럼과 JSON 모양은 그대로(decimal·integer, 숫자)이고,
-그 사이의 코드가 `Money`·`Quantity` 를 다룹니다. 런타임 `io.elasticore.springboot3.domain` 에 있습니다.
+You use **value objects** for amounts and quantities instead of primitive types. The column and the JSON shape stay the same (decimal and integer, a number),
+and the code in between handles `Money` and `Quantity`. They are in the runtime `io.elasticore.springboot3.domain`.
 
-| DSL 타입 | Java 타입 | 컬럼 | 비고 |
+| DSL type | Java type | Column | Note |
 |---------|----------|------|------|
-| `money` / `money(p.s)` | `Money` | `decimal(p,s)` (기본 19,2) | `plus`, `minus`, `times(Quantity/long/BigDecimal)`, `rounded`, `isNegative` … 10 과 10.00 은 같은 금액 |
-| `quantity` | `Quantity` | `integer` | 음수가 없음. `minus` 로 모자라면 422 (`not enough`). `plus`, `covers` |
+| `money` / `money(p.s)` | `Money` | `decimal(p,s)` (default 19,2) | `plus`, `minus`, `times(Quantity/long/BigDecimal)`, `rounded`, `isNegative` … 10 and 10.00 are the same amount |
+| `quantity` | `Quantity` | `integer` | Never negative. If `minus` runs short, 422 (`not enough`). `plus`, `covers` |
 
 ```yaml
 SalesOrderLine:
   fields:
     qty: quantity! @min(1)
-    unitPrice: money(12.2)! @min(0.01, '단가는 0보다 커야 한다')
+    unitPrice: money(12.2)! @min(0.01, 'unit price must be greater than 0')
     amount: money(14.2)
 ```
 
 ```java
-// 행위 클래스에서
+// in the behavior class
 line.setAmount(line.getUnitPrice().times(line.getQty()));
 total = total.plus(line.getAmount());
-stock.setOnHand(stock.getOnHand().minus(qty));   // 모자라면 422
+stock.setOnHand(stock.getOnHand().minus(qty));   // 422 if it runs short
 ```
 
-- 엔티티에는 `@Convert(converter = Money.JpaConverter.class)` 와 `@Column(precision, scale)` 가 붙습니다.
-- `@min`/`@max` 는 BigDecimal 과 같은 `@DecimalMin`/`@Min` 으로 DTO 에 붙고, 런타임이 값 타입용 검증기를
-  서비스 로더로 등록합니다 (추가 설정 없음). DDD 루트에서는 저장 시점 검사도 같습니다.
-- `@default(0)` 은 `Money.of("0")` / `Quantity.of(0)` 이 됩니다.
-- 부호가 있는 변화량(입고 +, 출고 -)은 수량이 아니므로 `int` 로 둡니다.
-- 3.0 규칙 엔진(elcore3) 전용입니다. 2.x 생성기(elcore)에는 변환기가 붙지 않습니다.
+- The entity gets `@Convert(converter = Money.JpaConverter.class)` and `@Column(precision, scale)`.
+- `@min`/`@max` are put on the DTO as the same `@DecimalMin`/`@Min` as for BigDecimal, and the runtime registers the validator for value types
+  as a service loader (no extra setting). On a DDD root, the check at save time is the same.
+- `@default(0)` becomes `Money.of("0")` / `Quantity.of(0)`.
+- A signed change (+ for receiving, - for shipping out) is not a quantity, so keep it as `int`.
+- It is only for the 3.0 rule engine (elcore3). The 2.x generator (elcore) does not attach the converters.
 
-### 컬렉션/배열 타입
+### Collection/array types
+> **Works in:** JPA, MyBatis (mode: mybatis) · **Not in:** MyBatis (mode: mybatis) for a collection of values (`List<String>`, `int[]`, `string[]`), `Map` and `HashMap` - only an entity collection with `mappedBy` (stops the build)
 
-| DSL 타입 | Java 타입 | 비고 |
+| DSL type | Java type | Note |
 |---------|----------|------|
 | `List<T>` | `List<T>` | Collection |
 | `Set<T>` | `Set<T>` | Collection |
 | `Map<K,V>` | `Map<K,V>` | Map |
-| `HashMap` | `java.util.HashMap` | HashMap 직접 사용 |
-| `int[]` / `string[]` | Array | 배열 타입 |
+| `HashMap` | `java.util.HashMap` | Use HashMap directly |
+| `int[]` / `string[]` | Array | Array type (`Integer[]`, `String[]`); `long[]`, `double[]`, `boolean[]` from 3.0.261117-rc17 (3.0 rule engine) |
 
-### 참조/기타 타입
+A DTO field that is a list of values - `List<Long>`, `List<String>`, or with the DSL's words `List<long>`, `List<string>` - is a `List` of the value's type in the 3.0 code (Java, Kotlin; `number[]`, `string[]` in TypeScript), from 3.0.261117-rc17. 2.x and the 2.x-compatible output leave it out of the DTO, and the build says so; a list of a type nobody knows (`List<Strng>`) is a warning too.
 
-| DSL 타입 | Java 타입 | 비고 |
+### Reference and other types
+> **Works in:** JPA, MyBatis (mode: mybatis) · **Not in:** MyBatis (mode: mybatis) for `Object`, which has no JDBC type (stops the build)
+
+| DSL type | Java type | Note |
 |---------|----------|------|
-| `Object` | `Object` | 범용 객체 타입 (Ossie: `Opaque`) |
-| `EntityName` | Entity reference | @ManyToOne 자동 적용 (생략 가능) |
-| `EnumName` | Enum reference | 열거형 참조 |
+| `Object` | `Object` | General object type (Ossie: `Opaque`) |
+| `EntityName` | Entity reference | `@ManyToOne` is applied automatically (can be omitted) |
+| `EnumName` | Enum reference | Enum reference |
 
 ---
 
-## 4. DTO 정의
+## 4. DTO definition
 
-### 기본 구조
+### Basic structure
 ```yaml
 dto:
   EntityNameDTO:
@@ -679,21 +1005,22 @@ dto:
       field2: int
 ```
 
-### Meta 어노테이션
-| 어노테이션 | 설명 |
+### Meta annotations
+| Annotation | Description |
 |-----------|------|
-| `@template(Entity)` | 엔티티 필드 상속. 다중 가능: `@template(A,B)` |
-| `@searchable(entity=E, pageSize=n)` | 검색 DTO 생성 (Specification 자동 변환) |
-| `@jsonview` / `@jsonview(auto)` | JsonView 기반 필드 가시성 제어 활성화 |
+| `@template(Entity)` | Inherits the entity's fields. Several are allowed: `@template(A,B)` |
+| `@template(Entity[a, b])` | Takes only these fields of the entity; the DTO's own fields stay. With several: `@template(A[a, b], B)` |
+| `@searchable(entity=E, pageSize=n)` | Generates a search DTO (converted to a Specification automatically) |
+| `@jsonview` / `@jsonview(auto)` | Turns on JsonView-based field visibility control |
 
-### 필드 어노테이션
-| 어노테이션 | 설명 |
+### Field annotations
+| Annotation | Description |
 |-----------|------|
-| `@ref(field.path)` | 중첩 엔티티 필드 참조 |
-| `@view(cru)` | JsonView 필드 가시성 지정 (c=create, u=update, r=read) |
-| `--` (value) | 템플릿에서 해당 필드 제외 |
+| `@ref(field.path)` | References a field of a nested entity |
+| `@view(cru)` | Sets JsonView field visibility (c=create, u=update, r=read) |
+| `--` (value) | Excludes the field from the template |
 
-### DTO 예시
+### DTO example
 ```yaml
 dto:
   ArticleDTO:
@@ -714,9 +1041,9 @@ dto:
 
 ---
 
-## 5. Enumeration 정의
+## 5. Enumeration definition
 
-### 기본 구조
+### Basic structure
 ```yaml
 enumeration:
   EnumName:
@@ -729,19 +1056,19 @@ enumeration:
       VALUE2: val1,val2
 ```
 
-### Meta 어노테이션
-| 어노테이션 | 설명 |
+### Meta annotations
+| Annotation | Description |
 |-----------|------|
-| `@db(field)` | DB 저장시 사용할 필드 |
-| `@json(field)` | JSON 직렬화시 사용할 필드 |
+| `@db(field)` | The field used when saving to the DB |
+| `@json(field)` | The field used for JSON serialization |
 
-### 필드 어노테이션
-| 어노테이션 | 설명 |
+### Field annotations
+| Annotation | Description |
 |-----------|------|
-| `@code` | DB 저장 + JSON 직렬화 필드 (db + json 동시 지정) |
-| `@length(n)` | 문자열 길이 |
+| `@code` | A field used for both DB storage and JSON serialization (sets db and json at once) |
+| `@length(n)` | String length |
 
-### Enumeration 예시
+### Enumeration example
 ```yaml
 enumeration:
   BoardType:
@@ -765,36 +1092,43 @@ enumeration:
       SUSPENDED: S,Suspended
 ```
 
+> **A value must fit its field.** `CANCELLED: CXL,Cancelled` with `code: string(2)` stops the build. `elcore` (2.x code) says
+> `[shop] enum OrderStatus.CANCELLED: field 'code' value 'CXL' (length 3) exceeds max length 2`; `elcore3` (3.0 code; up to 3.0.261119 only a warning)
+> says the same with `Make field 'code' at least 3 characters long or shorten the value.` after it. A value the line leaves out is filled with the constant's name, and said so: `field 'code' has no value on the line, so the constant's name 'CANCELLED' (length 9) stands in ...`.
+
 ---
 
-## 6. Repository 정의
+## 6. Repository definition
+> **Works in:** JPA, MyBatis (mode: mybatis) · **Not in:** MyBatis (mode: mybatis) for JPQL, a `Stream` return, a name that does not read as a query, `deleteBy...` on a layered root with members (stops the build)
 
-엔티티의 Spring Data 리포지터리에 쿼리 메서드를 추가합니다. **키는 엔티티 이름**이고,
-메서드는 `methods` **목록**으로 적습니다.
+Adds query methods to an entity's Spring Data repository. **The key is the entity name**, and
+you write the methods as a `methods` **list**.
 
-### 기본 구조
+### Basic structure
 ```yaml
 repository:
-  EntityName:                 # 엔티티 이름 (EntityNameRepository 아님)
+  EntityName:                 # entity name (not EntityNameRepository)
     methods:
-      - id: methodName        # 메서드 이름
-        params:               # 파라미터 (이름: DSL 타입)
+      - id: methodName        # method name
+        params:               # parameters (name: DSL type)
           paramName: string
         return: ReturnType    # List<Entity>, Optional<Entity>, Entity, Page<Entity>, long ...
-        query: "JPQL"         # 생략하면 Spring Data 파생 쿼리 (메서드 이름으로 해석)
-        nativeQuery: false    # true 면 Native SQL
-        pageable: false       # true 면 마지막 파라미터로 Pageable 추가
+        query: "JPQL"         # if omitted, a Spring Data derived query (read from the method name)
+        nativeQuery: false    # true for native SQL
+        pageable: false       # true adds Pageable as the last parameter
 ```
 
-> **주의**: `methods` 목록이 없는 항목(예: `ProductRepository:` 아래에 메서드를 키로 적는 형식)은
-> 읽히지 않습니다. 생성기가 경고를 출력하고 그 항목을 건너뜁니다.
+> **A derived query without `return:`** answers by its name: `find`/`read`/`get`/`query`/`search`/`stream`...`By` a `List<Entity>` (a `Page<Entity>` with `pageable: true`), `countBy` a `long`, `existsBy` a `boolean`; `deleteBy`/`removeBy` and any other name stay `void` (up to 3.0.261119 every one was `void`).
 
-### Repository 예시
+> **Warning**: An entry without a `methods` list (for example, the form that writes methods as keys under `ProductRepository:`)
+> is not read. The generator prints a warning and skips that entry.
+
+### Repository example
 ```yaml
 repository:
   Stock:
     methods:
-      # 파생 쿼리 - query 없이 이름만으로
+      # derived query - by name only, no query
       - id: findByItemItemCodeAndWarehouse
         params:
           itemCode: string
@@ -808,7 +1142,7 @@ repository:
         return: List<Stock>
         query: "SELECT s FROM Stock s WHERE s.onHand < :threshold ORDER BY s.onHand"
 
-      # 페이징
+      # paging
       - id: findByWarehouse
         params:
           warehouse: string
@@ -816,31 +1150,31 @@ repository:
         pageable: true
 ```
 
-### DDD / 헥사고날 번들에서 (포트로 노출)
+### In DDD / hexagonal bundles (exposed as ports)
 
-`ddd-repository-port` 가 있는 번들에서는 선언한 메서드가 포트에도 나타나고,
-어댑터가 Spring Data 메서드로 위임합니다.
+In a bundle that has `ddd-repository-port`, the methods you declare also appear on the port,
+and the adapter delegates them to the Spring Data methods.
 
-| 선언 | 놓이는 곳 | 이유 |
+| Declaration | Goes to | Why |
 |---|---|---|
-| 조회 + 반환 `Root` / `Optional<Root>` / `List<Root>` + 페이징 아님 | `RootRepositoryPort` (도메인) | 도메인 서비스가 애그리거트를 찾는 질문 |
-| 그 외 (`Page`, DTO 투영, count, 수정 쿼리) | `RootQueryPort` (애플리케이션) | 화면·조회용이거나 애그리거트를 거치지 않는 일괄 쓰기 |
+| A lookup that returns `Root` / `Optional<Root>` / `List<Root>` and is not paged | `RootRepositoryPort` (domain) | The question a domain service asks to find the aggregate |
+| Anything else (`Page`, DTO projection, count, update query) | `RootQueryPort` (application) | For screens and lookups, or a bulk write that does not go through the aggregate |
 
 ```java
-// StockRepositoryPort (생성)
+// StockRepositoryPort (generated)
 Optional<Stock> findByItemItemCodeAndWarehouse(String itemCode, String warehouse);
 
-// ShippingDomainService (개발자)
+// ShippingService (yours)
 Stock stock = stockRepositoryPort.findByItemItemCodeAndWarehouse(code, "MAIN").orElseThrow(...);
 ```
 
 ---
 
-## 7. Port 정의 개요
+## 7. Port definition overview
 
-Transaction Port는 외부 시스템 연동을 위한 인터페이스 정의입니다.
+A transaction port is an interface definition for integrating with an external system.
 
-### 기본 구조
+### Basic structure
 ```yaml
 port:
   ServiceName:
@@ -852,154 +1186,90 @@ port:
         SQL or URL definition
 ```
 
-### 포트 타입
-| 타입 | 설명 |
+### Port types
+| Type | Description |
 |------|------|
-| `dbms` | 데이터베이스 직접 연동 (Native SQL) |
-| `http` | HTTP REST API 연동 |
-| `grpc` | gRPC 서비스 연동 |
+| `dbms` | Direct database integration (native SQL) |
+| `http` | HTTP REST API integration |
+| `grpc` | gRPC service integration |
 
-상세 문법 및 예시: `elasticore-dsl-port-guide.md` 참조
+For the detailed syntax and examples, see `elasticore-dsl-port-guide.md`.
 
 ---
 
-## 8. Domain Service 정의
+## 8. Domain service and process manager - Removed in 3.1
 
-어느 애그리거트에도 속하지 않는 연산입니다. **엔티티가 아니라 도메인에 선언**하는
-것이 이 섹션의 요점입니다 — 다른 모든 어노테이션은 엔티티에 쓰는데, 도메인 서비스는
-"누구의 것도 아니다"가 정의이기 때문입니다. 루트 하나를 골라 매다는 순간 그 정의와
-어긋납니다.
+The `domainService:` and `processManager:` sections are no longer read since 3.1 (issue 370). A project that still has
+them builds: the build prints a notice for each entry (a notice, not a `DSL_WARN`: `elcoreValidate -Pstrict` does not
+count it), and a class 3.0 generated for one stays while your code still uses it. Each is a few lines of plain Spring
+code; write it yourself and remove the entry.
 
-```yaml
-# blueprint/{domain}/model/domainservice.yml
-domainService:
-
-  Pricing:
-    desc: What an order costs once the products it names are priced
-    uses: [Order, Product]
-```
-
-| 키 | 필수 | 설명 |
-|---|------|------|
-| `uses` | O | 이 연산이 걸치는 애그리거트들. 도메인 포트(`XxxRepositoryPort`)로 주입됩니다 |
-| `desc` | X | 생성 클래스의 주석 |
-
-### 생성물 — 두 파일
-
-`namespace.domainService` 패키지에 두 파일이 생깁니다. 엔티티의 `XxxBase` + `Xxx` 와 같은 나눔입니다.
-
-| 파일 | 성격 | 내용 |
-|---|---|---|
-| `PricingDomainServiceBase` | **매번 재생성** | `uses` 의 포트 (주입되는 필드) |
-| `PricingDomainService` | 한 번 생성, 이후 개발자 소유 | 연산을 쓰는 자리 |
+A domain service - an operation of no single aggregate - is a `@Service` in the `domain.service` package
+(`namespace.domainService`, which the architecture test checks as domain code) that takes the repository ports of what
+it spans in its constructor:
 
 ```java
-public abstract class PricingDomainServiceBase {       // 재생성 - 고치지 않음
-
-	@Autowired
-	protected OrderRepositoryPort orderRepositoryPort;
-
-	@Autowired
-	protected ProductRepositoryPort productRepositoryPort;
-}
+// domain/service/PricingService.java - yours
+import com.acme.shop.domain.repository.OrderRepositoryPort;
+import com.acme.shop.domain.repository.ProductRepositoryPort;
+import org.springframework.stereotype.Service;
 
 @Service
-public class PricingDomainService extends PricingDomainServiceBase {   // 개발자
-	// The operation goes here. ...
+public class PricingService {
+
+    private final OrderRepositoryPort orders;
+    private final ProductRepositoryPort products;
+
+    public PricingService(OrderRepositoryPort orders, ProductRepositoryPort products) {
+        this.orders = orders;
+        this.products = products;
+    }
+
+    // The operation goes here.
 }
 ```
 
-**DSL 을 고치면 소스가 따라옵니다.** `uses` 에 애그리거트를 더하면 재생성되는 `PricingDomainServiceBase` 에 포트
-필드가 생기고, 개발자 클래스는 고치지 않고 바로 씁니다. 포트를 생성자가 아니라 필드로 주입하는 이유가 이것입니다 —
-생성자였다면 개발자 클래스의 생성자도 함께 고쳐야 합니다.
+A process manager - what reacts to an event and takes the next step - is a method of a `@Component` with the two
+annotations below: it runs after the transaction that raised the event has committed, in a transaction of its own. When
+the step must run in the caller's transaction (and roll back with it), put a plain `@EventListener` on the method
+instead. An event of another context is imported like any of its classes; `config.context` checks the types the DSL
+takes across, not the classes your code imports.
 
-연산 자체를 생성하지 않는 것은 `@factory` 와 같은 이유입니다: 모델은 데이터를 선언하므로 생성할 수 있는 것은
-행위가 아니라 행위를 쓸 자리와 연결입니다. 개발자 파일을 아직 고치지 않았다면 그것도 DSL 을 따라 다시 생성됩니다.
+```java
+// application/BillingListener.java - yours
+import com.acme.erp.domain.event.SalesOrderShippedEvent;
+import com.acme.erp.domain.repository.InvoiceRepositoryPort;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.event.TransactionPhase;
+import org.springframework.transaction.event.TransactionalEventListener;
 
-### 주의
+@Component
+public class BillingListener {
 
-- `uses` 가 비었거나 하나뿐이면 `DSL_WARN` 이 납니다. 애그리거트 하나에 대한 연산은
-  보통 그 애그리거트의 메서드입니다.
-- `namespace.domainService` 를 `namespace.service`(응용 서비스)와 같은 패키지로
-  두지 마세요. 도메인 서비스는 도메인의 것이고 응용 서비스는 그 위 계층이라, 같은
-  자리에 두면 의존 방향이 무너집니다.
-- `ddd-domain-service` 규칙이 있는 번들에서만 동작합니다.
+    private final InvoiceRepositoryPort invoices;
 
----
+    public BillingListener(InvoiceRepositoryPort invoices) {
+        this.invoices = invoices;
+    }
 
-### 프로세스 매니저 (`processManager:`)
-
-도메인 서비스와 같은 파일에 선언합니다. 이벤트에 반응해 다음 단계를 진행하는 자리입니다.
-
-```yaml
-processManager:
-  Billing:
-    desc: 출고된 수주마다 청구서를 한 장 만든다
-    on: [SalesOrderShipped]
-    uses: [Invoice]
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void on(SalesOrderShippedEvent event) {
+        // The next step goes here.
+    }
+}
 ```
 
-생성물은 도메인 서비스처럼 두 파일입니다.
+Example: `elasticore-template-ddd` - `PricingService`, `LoyaltyListener`, and `billing`'s `ReceiptingListener`, which
+`CrossContextEventTest` checks hears shop's order once shop has committed it, and not when shop rolls back.
 
-| 파일 | 성격 | 내용 |
-|---|---|---|
-| `BillingProcessManagerBase` | **매번 재생성** | `uses` 의 포트, `on` 의 이벤트마다 리스너(커밋 후, 별도 트랜잭션)와 추상 메서드 `handle(...)` |
-| `BillingProcessManager` | 한 번 생성, 이후 개발자 소유 | 이벤트마다 `handle(...)` — 다음 단계를 쓰는 자리 |
+## 9. Advanced features
 
-**DSL 을 고치면 소스가 따라옵니다.**
-- `on` 에 이벤트를 더하면 재생성되는 Base 에 리스너와 추상 `handle(새 이벤트)` 가 생깁니다. 개발자 클래스에 그 단계를
-  쓰기 전까지 컴파일러가 정확히 알려 줍니다: `LoyaltyProcessManager is not abstract and does not override abstract
-  method handle(OrderCancelledEvent)` (`elasticore-template-ddd` 에서 실제로 확인한 메시지). 업무 명령(`commands:`)과
-  같은 방식이라, 단계가 조용히 빠지지 않습니다.
-- `uses` 에 애그리거트를 더하면 Base 에 포트 필드가 생기고, 개발자 클래스는 고치지 않습니다.
-- `on` 에서 이벤트를 빼면 개발자 클래스의 `@Override handle(그 이벤트)` 가 덮어쓸 것이 없어 컴파일 오류가 납니다 —
-  지울 코드를 컴파일러가 가리킵니다.
-- 개발자 파일을 아직 고치지 않았다면 그것도 DSL 을 따라 다시 생성됩니다.
-- 이 나눔 전에 만들어 이미 고친 파일은 그대로 두고 Base 만 새로 생깁니다. 생성기가 경고합니다
-  (`... does not extend XxxBase, which is regenerated from the DSL ...`): `extends XxxBase` 를 붙이고, 리스너를
-  `protected void handle(...)` 로 바꾸고(어노테이션 제거), 생성자를 지우세요. 파일을 지우면 새로 생성됩니다.
-- `handle` 은 Base 의 리스너가 연 트랜잭션(`REQUIRES_NEW`) 안에서 실행됩니다. 같은 객체 안의 호출이라 `handle` 에
-  붙인 `@Transactional` 은 적용되지 않습니다 — 필요 없습니다.
-- 포트는 주입되는 필드라, Spring 없이 단위 테스트하려면 필드를 직접 채웁니다 (Java 는 같은 패키지에서 `protected`
-  필드에 대입, Kotlin 은 `lateinit var` 에 대입 — 채우지 않고 쓰면 `UninitializedPropertyAccessException`).
-
-자세한 것은 `elasticore-rule-guide.md` 의 프로세스 매니저 절.
-
-**다른 컨텍스트의 이벤트**는 필드 타입에서 다른 도메인 모델을 `catalog:Product` 로 적듯이 `컨텍스트:루트이벤트` 로 적습니다.
-
-```yaml
-# blueprint/billing/model/domainservice.yml
-processManager:
-  Receipting:
-    desc: 주문이 들어오면 영수증을 한 장 만든다
-    on: [shop:OrderPlaced]       # shop 컨텍스트(폴더 이름 또는 domainName)의 Order 루트, Placed 이벤트
-    uses: [Receipt]
-```
-
-- 생성물은 같은 두 파일이고, 이벤트 클래스만 `shop` 의 것입니다 (`shop` 의 `event` 네임스페이스에서 import).
-  `ReceiptingProcessManagerBase` 의 리스너 `on(OrderPlacedEvent event)` 가 받아 개발자 클래스의
-  `handle(OrderPlacedEvent event)` 로 넘기고, 거기서 이벤트에 실은 값(`@event(Placed(totalAmount))`)을 그대로 읽습니다.
-- 어느 한쪽이라도 `context:` 를 선언했다면 경계 검사를 받습니다: `billing` 이 선언했다면 그 `uses` 에 `shop`, `shop` 이
-  `publishes` 를 선언했다면 거기 `OrderPlaced` (`elasticore-env-guide.md` 6.1.4). 빠지면 생성 전에 빌드 실패.
-- `OrderPlacedEvent` 처럼 클래스 이름으로 적어도 됩니다 (`publishes` 도 마찬가지).
-- 받지 못하는 이름은 DSL 경고 후 그 핸들러만 빠집니다:
-  - 컨텍스트 없이 `OrderPlaced` 만 적었는데 다른 컨텍스트의 이벤트일 때 — `... OrderPlaced is an event of shop - write shop:OrderPlaced`
-  - 없는 이벤트(`shop declares no event OrderShiped`), 없는 컨텍스트(`there is no context nowhere`)
-  - 상대 컨텍스트의 규칙이 이벤트 클래스를 만들지 않을 때 (예: `jpa-springboot-v3` 만 쓰는 컨텍스트, `publisher.suppress`
-    로 `ddd-event` 를 끈 컨텍스트 — `ddd-event` 가 든 ddd·헥사고날 번들이어야 함)
-  - 멤버 엔티티(다른 루트에 속한 것)나 키가 없는 엔티티의 `@event` 는 이벤트를 만들지 않으므로 받을 수 없습니다.
-- 같은 이벤트를 두 번 적으면 핸들러는 하나만 생기고 DSL 경고. 엔티티가 하나도 없는 컨텍스트는 아무것도 생성되지 않으므로
-  (DSL 경고) 받는 쪽에도 자기 엔티티가 하나는 있어야 합니다.
-- 전달은 Spring 의 애플리케이션 이벤트라서 **같은 애플리케이션 안**(모듈러 모놀리스)에서 이루어집니다. 컨텍스트를 따로
-  배포한다면 내보내는 쪽은 Outbox(`outbox: true`)로 브로커에 보내고, 받는 쪽은 그 메시지를 직접 구독해야 합니다 — 이
-  부분은 생성하지 않습니다.
-- 예시: `elasticore-template-ddd` 의 `billing` (`CrossContextEventTest` 가 shop 에서 주문을 커밋하면 billing 이 받고,
-  롤백하면 받지 않는 것을 확인).
-
-## 9. 고급 기능
-
-### 복합 키
-여러 `@id` 필드 정의 시 자동으로 KeyDTO 클래스가 생성됩니다.
+### Composite key
+> **Works in:** JPA · **Not in:** MyBatis (mode: mybatis) (stops the build)
+When you define several `@id` fields, a KeyDTO class is generated automatically.
 ```yaml
 entity:
   OrderItem:
@@ -1010,7 +1280,8 @@ entity:
       quantity: int
 ```
 
-### 임베디드 엔티티
+### Embedded entity
+> **Works in:** JPA, MyBatis (mode: mybatis) · **Not in:** MyBatis (mode: mybatis) for a value object that holds another value object, a relation or a collection (stops the build)
 ```yaml
 entity:
   Address:
@@ -1026,7 +1297,8 @@ entity:
       address: Address -- Embedded address
 ```
 
-### 상속
+### Inheritance
+> **Works in:** JPA; MyBatis (mode: mybatis) with an `@abstract` parent · **Not in:** MyBatis (mode: mybatis) with a parent that is not `@abstract`, `@rollup` or `@discriminator` (stops the build)
 ```yaml
 entity:
   Vehicle:
@@ -1042,7 +1314,7 @@ entity:
       fuelType: FuelType
 ```
 
-### 다중 템플릿 상속
+### Multiple template inheritance
 ```yaml
 dto:
   MergedDTO:
@@ -1053,91 +1325,87 @@ dto:
 
 ---
 
-## 10. 주의사항 및 해결방법 (Known Limitations & Workarounds)
+## 10. Known limitations and workarounds
 
-### 10.1 잘못된 DSL 타입 (Invalid DSL Types)
+### 10.1 Invalid DSL types
 
-필드 타입은 "3. 필드 타입" 의 표에 있는 것만 씁니다. 표에 없는 단어는 엔티티에 그대로 쓰여(`private uuid id;`) 컴파일되지 않습니다.
+Use only the field types in the table in "3. Field types". A word that is not in the table is written into the entity as it is (`private uuid id;`) and does not compile.
+The run warns of such a word, and for `uuid`, `short`, `byte`, `char`, `OffsetDateTime` and `ZonedDateTime` it says what to write instead: `unresolved type 'uuid' - ... - write string(36), or string @id @genid for a generated key instead`.
 
-| 잘못된 타입 | 대신 |
+| Invalid type | Use instead |
 |-----------|------|
-| `uuid` | `string(36)` - 키면 `string @id @genid` (UUID 생성) |
+| `uuid` | `string(36)` - for a key, `string @id @genid` (generates a UUID) |
 | `short`, `byte` | `int` |
 | `char` | `string(1)` |
 | `OffsetDateTime`, `ZonedDateTime` | `timestamp` |
 
-`json`, `clob`, `blob`, `timestamp`, 크기 없는 `decimal` 은 3.0.260925 부터 표대로 생성됩니다 (그 전에는 컴파일되지 않았음).
+From 3.0.260925, `json`, `clob`, `blob`, `timestamp` and `decimal` without a size are generated as the table says (before that they did not compile).
 
 ```yaml
 entity:
   Product:
     fields:
-      productId: string @id @genid       # UUID 키 (UUID.randomUUID())
-      metadata:  json                    # String + JSON 컬럼
-      document:  clob                    # String + @Lob
-      createdAt: timestamp               # Instant (한 순간)
+      productId: string @id @genid       # UUID key (UUID.randomUUID())
+      metadata:  json                    # String + JSON column
+      document:  clob                    # String, long text in the row
+      createdAt: timestamp               # Instant (a single moment)
 ```
 
-### 10.2 @min/@max와 실수 값 (Decimal Values)
+### 10.2 @min/@max with a fraction
+> **Works in:** v3, Kotlin · **Not in:** 2.x-compatible output (output = 'v2') and 2.x generator (a fraction on a `double` or `float` does not compile)
 
-Jakarta Bean Validation의 `@Min`, `@Max` 어노테이션은 `long` 타입만 허용합니다. 실수 값(0.0, 5.0 등)을 사용하면 컴파일 오류가 발생합니다.
+`@Min` and `@Max` take a `long`. So the 3.0 code writes a bound with a fraction on a `double` or a `float` as
+`@DecimalMin` / `@DecimalMax`, which Hibernate Validator checks on any number. A whole bound stays `@Min` / `@Max`, and
+`bigdecimal` and `money` always get `@DecimalMin` / `@DecimalMax`.
 
-#### 예시
 ```yaml
-# WRONG - decimal values cause compile errors
 fields:
-  rating: double @min(0.0) @max(5.0)   # Generates @Min(0.0) - compile error
-  temperature: float @min(-273.15)     # Generates @Min(-273.15) - compile error
-
-# CORRECT - use integer values
-fields:
-  rating: double @min(0) @max(5)        # Generates @Min(0) @Max(5) - valid
-  temperature: float @min(-273)         # Generates @Min(-273) - valid
+  rating: double @min(0.5) @max(5.0)   # @DecimalMin("0.5") @DecimalMax("5.0")
+  temperature: float @min(-273)        # @Min(-273)
+  price: bigdecimal(10.2) @min(0.01)   # @DecimalMin("0.01")
 ```
 
-#### 해결방법
-- 정수값만 사용 (0.0 → 0, 5.0 → 5)
-- 실수 범위 검증이 필요한 경우 커스텀 Bean Validation 어노테이션 사용 권장
+The 2.x-compatible output (`output = 'v2'`) writes `@Min(0.5)` there, as 2.x always did, and it does not compile: write a
+whole bound there, or generate the 3.0 code.
 
-### 10.3 @ManyToOne @id 필드의 SQL 예약어 (Reserved SQL Keywords)
+### 10.3 SQL reserved words, and a relation in a composite key
+> **Works in:** v3, Kotlin (JPA) · **Not in:** 2.x-compatible output (output = 'v2') and 2.x generator (nothing is said); MyBatis (mode: mybatis) says reserved names itself
 
-`@ManyToOne` 필드가 `@id`(복합키)로 사용될 때, 필드명이 그대로 SQL 컬럼명이 됩니다. SQL 예약어(order, group, select 등)를 사용하면 테이블 생성이 실패합니다.
+A table or a column named with a word Oracle, PostgreSQL or SQL Server reserves cannot be created there, since
+Hibernate quotes nothing by default: `order`, `group`, `user`, `date`, `level`, `comment`, `size`, `number` and so on.
+An entity `Order` is the table `order`. The 3.0 code says so when it generates, once per entity, naming the databases that refuse each name - of those `ddl.databases` writes for (`level` and `comment` are Oracle's alone) - and goes on:
 
-#### 예시
+```
+[Shop] Order: the table order (Oracle, PostgreSQL, SQL Server and H2), the column group (Oracle, PostgreSQL, SQL Server and H2) are reserved words there and cannot be created unquoted - name it otherwise with @table / @column.
+```
+
+Name them otherwise in the DSL; the Java names stay as they are:
+
 ```yaml
-# WRONG - 'order' is a SQL reserved keyword
 entity:
-  OrderItem:
-    meta: entity
+  Order:
+    meta: entity @table(purchase_order)
     fields:
-      order: Order @id @ManyToOne       # SQL: order_id - reserved keyword error
-      itemSeq: int @id
-
-# SOLUTION 1 - Use non-reserved field name
-entity:
-  OrderItem:
-    meta: entity
-    fields:
-      orderRef: Order @id @ManyToOne    # SQL: order_ref_id - safe
-      itemSeq: int @id
-
-# SOLUTION 2 - Manually add @Column annotation after code generation
-# Generated Java code after build:
-# @Column(name = "\"order_id\"")  // Add quotes manually for reserved keywords
+      orderId: long @id @sequence
+      group: string(10) @column(group_code)
 ```
 
-#### 일반적인 SQL 예약어
-`order`, `group`, `select`, `from`, `where`, `table`, `index`, `key`, `value`, `user`, `date`, `time`, `timestamp`
+In an entity with `@expose`, a relation cannot be part of the composite key (`order: Order @id @ManyToOne` beside
+`itemSeq: int @id`): the controller takes each key field in the path, a relation there is the related entity itself,
+and the controller did not compile. The 3.0 code stops the build there:
 
-#### 해결방법
-1. **권장**: SQL 예약어가 아닌 필드명 사용 (order → orderRef, user → userRef)
-2. 생성된 코드에서 `@Column(name = "\"field_id\"")`로 수동 추가 (따옴표로 감싸기)
+```
+[elcore3] Shop.OrderItem: its composite key holds the relation order: Order, and an exposed entity's controller takes each key field in the path, which a relation cannot be - key it by the related key's value (orderId: long @id), or do not expose it
+```
 
-### 10.4 @audited와 연관관계 (Relationships with Audited Entities)
+Key it by the value (`orderId: long @id` and `itemSeq: int @id`, a composite key as in the DSL guide's "Composite key"),
+or leave the entity unexposed.
 
-엔티티가 `@audited` (Hibernate Envers)인 경우, 감사되지 않는 엔티티에 대한 모든 관계 필드는 `@org.hibernate.envers.NotAudited` 어노테이션이 필요합니다.
+### 10.4 @audited and relationships (Relationships with Audited Entities)
 
-#### 예시
+When an entity is `@audited` (Hibernate Envers), every relationship field to a non-audited entity needs the `@org.hibernate.envers.NotAudited` annotation.
+
+#### Example
 ```yaml
 # Entity with @audited
 entity:
@@ -1159,10 +1427,10 @@ entity:
 # private List<OrderItem> orderItems;
 ```
 
-#### 주의사항
-- 코드 생성기가 대부분의 경우 자동으로 `@NotAudited` 추가
-- 생성 후 검증 필요: 감사되지 않는 엔티티와의 관계에 `@NotAudited` 확인
-- 누락된 경우 수동으로 추가하거나 YAML에 `@notaudited` 명시
+#### Notes
+- In most cases the code generator adds `@NotAudited` automatically
+- Check after generation: confirm `@NotAudited` on relationships to non-audited entities
+- If it is missing, add it by hand or state `@notaudited` in the YAML
 
 ```yaml
 # Explicitly mark in YAML if needed
@@ -1170,10 +1438,10 @@ fields:
   customer: Customer @ManyToOne @notaudited
 ```
 
-### 10.5 권장사항 요약
+### 10.5 Summary of recommendations
 
-1. **타입 선택**: "3. 필드 타입" 표에 있는 타입만. `uuid` 대신 `string(36)`, UUID 키는 `string @id @genid`
-2. **검증 범위**: `@min/@max`에 정수값만 사용. 실수 검증은 커스텀 어노테이션 고려
-3. **필드명**: SQL 예약어 회피. 특히 `@id` 복합키 필드
-4. **감사 설정**: `@audited` 엔티티의 관계 필드는 생성 후 `@NotAudited` 검증
-5. **코드 리뷰**: 생성된 Java 코드 컴파일 후 오류 확인 필수
+1. **Choose types**: Use only the types in the "3. Field types" table. Use `string(36)` instead of `uuid`, and `string @id @genid` for a UUID key
+2. **Validation range**: A fraction in `@min/@max` on a `double` or `float` is a `@DecimalMin/@DecimalMax` in the 3.0 code; in the 2.x-compatible output use whole numbers there
+3. **Field names**: A table or column named with an SQL reserved word is said when the 3.0 code generates - name it with `@table` / `@column` (10.3)
+4. **Audit setting**: After generation, check the relationship fields of `@audited` entities for `@NotAudited`
+5. **Code review**: Compile the generated Java code and check for errors

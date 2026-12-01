@@ -1,8 +1,10 @@
 entity:
   # Billing keeps its own record of an order: the id and the amount, copied
   # from the event - never a relation to shop's Order, which is shop's model.
+  # Written by a listener of shop's OrderPlaced (billing.application.ReceiptingListener,
+  # hand-written); the API only reads it.
   Receipt:
-    meta: entity @root @expose(20) -- 영수증
+    meta: entity @root @expose(pageSize=20, methods="read,search,export") --영수증
     fields:
       receiptId: long @id @sequence -- 영수증 번호
       orderId: string(36)! @search(eq) -- 주문 ID (shop 의 주문)

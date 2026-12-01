@@ -1,0 +1,159 @@
+# The outbound side of the hexagon, in its two generated forms.
+#
+# The aggregate answers writes; what it deliberately cannot answer is a view
+# that spans aggregates - revenue by customer is Order data grouped by
+# Customer data, and loading either aggregate to compute it would be using a
+# consistency boundary as a query engine. That is what a read model is for,
+# and the dbms port is how one is declared: the SQL is the model, the
+# interface is generated into application.port.out. In a MyBatis domain the
+# adapter is generated too - a MyBatis mapper with this SQL and the class
+# that implements the port with it, in infrastructure.persistence - so the
+# interface stays on the application side of the hexagon.
+port:
+  ShopReportService:
+    meta: dbms
+    methods:
+      # A page of a read model: a count and a page of rows (PortRows.pageable).
+      customerPage:
+        meta: method
+        params:
+          input: RevenueSearchInput
+        return: Page<CustomerRevenueDTO>
+        nativeQuery: true
+        query: |
+          SELECT c.customer_id as customerId,
+                 c.first_name as firstName,
+                 c.last_name as lastName
+          FROM shop_customer c
+          WHERE 1=1
+          AND c.last_name LIKE CONCAT(CONCAT('%', :lastName), '%') /* if:lastName */
+          ORDER BY c.customer_id
+
+      # A page in no order of its own, one value per row (page 0 of 50: the call names none).
+      customerPhones:
+        meta: method
+        params:
+          lastName: string
+        return: Page<String>
+        nativeQuery: true
+        query: |
+          SELECT c.phone FROM shop_customer c WHERE c.last_name = :lastName
+
+      # A Pageable parameter: the page and the order are the call's. Its Sort names the
+      # SQL's column labels, and goes before the SQL's own order.
+      customersByPage:
+        meta: method
+        params:
+          lastName: string
+          pageable: Pageable
+        return: Page<CustomerRevenueDTO>
+        nativeQuery: true
+        query: |
+          SELECT c.customer_id as customerId,
+                 c.first_name as firstName,
+                 c.last_name as lastName
+          FROM shop_customer c
+          WHERE c.last_name LIKE CONCAT(:lastName, '%')
+          ORDER BY c.customer_id
+
+      # A block inside a block: the first name is read only with a last name, and so is
+      # the phone after it.
+      customersNamed:
+        meta: method
+        params:
+          input: RevenueSearchInput
+        return: List<CustomerRevenueDTO>
+        nativeQuery: true
+        query: |
+          SELECT c.customer_id as customerId,
+                 c.first_name as firstName,
+                 c.last_name as lastName
+          FROM shop_customer c
+          WHERE 1=1
+          /* if:lastName */
+          AND c.last_name = :lastName
+          /* if:firstName */
+          AND c.first_name = :firstName
+          /* if-end */
+          AND c.phone IS NOT NULL
+          /* if-end */
+          ORDER BY c.customer_id
+
+      # An order only when the call names a first name: without it, a page is still
+      # ordered on SQL Server, which pages only ordered rows.
+      customersMaybeOrdered:
+        meta: method
+        params:
+          input: RevenueSearchInput
+        return: Page<CustomerRevenueDTO>
+        nativeQuery: true
+        query: |
+          SELECT c.customer_id as customerId,
+                 c.first_name as firstName,
+                 c.last_name as lastName
+          FROM shop_customer c
+          WHERE c.last_name = :lastName
+          ORDER BY c.first_name DESC /* if:firstName */
+
+      # Rows as maps, keyed by the labels camel-cased: a NULL column is there, as null.
+      customerRows:
+        meta: method
+        params:
+          lastName: string
+        return: List<Map<String,Object>>
+        nativeQuery: true
+        query: |
+          SELECT c.customer_id as customer_id, c.phone as phone
+          FROM shop_customer c
+          WHERE c.last_name = :lastName
+          ORDER BY c.customer_id
+
+      # A write that goes around the aggregate on purpose: a bulk correction.
+      updateCustomerPhone:
+        meta: method
+        params:
+          customerId: long
+          phone: string
+        return: int
+        nativeQuery: true
+        query: |
+          UPDATE shop_customer SET phone = :phone WHERE customer_id = :customerId
+
+      countOrdersByStatus:
+        meta: method
+        params:
+          status: string
+        return: long
+        nativeQuery: true
+        query: |
+          SELECT COUNT(*) FROM shop_order WHERE status = :status
+
+      revenueByCustomer:
+        meta: method
+        params:
+          input: RevenueSearchInput
+        return: List<CustomerRevenueDTO>
+        nativeQuery: true
+        query: |
+          SELECT c.customer_id as customerId,
+                 c.first_name as firstName,
+                 c.last_name as lastName,
+                 COUNT(o.order_id) as orderCount,
+                 COALESCE(SUM(o.total_amount), 0) as totalRevenue
+          FROM shop_customer c
+          LEFT JOIN shop_order o ON o.customer_customer_id = c.customer_id
+          WHERE 1=1
+          AND c.last_name LIKE CONCAT(CONCAT('%', :lastName), '%') /* if:lastName */
+          GROUP BY c.customer_id, c.first_name, c.last_name
+          ORDER BY totalRevenue DESC
+
+      orderTotals:
+        meta: method
+        params:
+        return: OrderTotalsDTO
+        nativeQuery: true
+        query: |
+          SELECT COUNT(*) as orderCount,
+                 COALESCE(SUM(total_amount), 0) as revenue,
+                 COALESCE(AVG(total_amount), 0) as averageOrder
+          FROM shop_order

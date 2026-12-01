@@ -44,6 +44,11 @@ import java.util.concurrent.ConcurrentHashMap;
  * built-in message (Size, NotNull ...) that no bundle translates is said again
  * in the same language, with its numbers, so one answer is in one language.
  *
+ * A value that is a {@link Label} - the field, the entity, the state a
+ * generated refusal names - is said in that same language, by the domain's
+ * label bundle beside its message bundle ({@code i18n/<domain>-labels_<lang>});
+ * where that language has no label, by its name.
+ *
  * The language, for an application on Spring MVC's default locale resolver:
  * <ul>
  *   <li>the first Accept-Language entry that has a translation - a
@@ -105,18 +110,134 @@ public final class ErrorMessages {
         if (application != null) source.setParentMessageSource(application);
         names.add("ValidationMessages");
         this.translations = names.toArray(new String[0]);
+        // Each domain's label bundle sits beside its message bundle: i18n/shop-messages -> i18n/shop-labels.
+        Set<String> labels = new LinkedHashSet<String>();
+        if (bundles != null) {
+            for (String b : bundles) {
+                if (b != null && b.endsWith(MESSAGES))
+                    labels.add(b.substring(0, b.length() - MESSAGES.length()) + "-labels");
+            }
+        }
+        this.labelBundles = labels.toArray(new String[0]);
     }
 
-    /** The message for a code, or the default as given (not formatted) when no bundle has it. */
+    /** The end of a domain's message bundle name: i18n/shop-messages. */
+    private static final String MESSAGES = "-messages";
+
+    /** The domains' label bundles, beside their message bundles: what a {@link Label} is said by. */
+    private final String[] labelBundles;
+
+    /**
+     * The message for a code, or the default as given (not formatted) when no bundle has it.
+     *
+     * A sentence with values is a MessageFormat pattern (an apostrophe written
+     * twice), as it always was. A refusal whose values are all {@link Label}s -
+     * an invariant's, which carried none before - passes them only to a
+     * sentence that holds an opening brace: a translation written without a
+     * placeholder is said as written, apostrophes and all, as before, and so
+     * is one that is not a MessageFormat pattern at all.
+     * A Label among the values is said in the response's language.
+     *
+     * A sentence that names a value the refusal did not give ({3} of a
+     * generated code thrown by hand with two values) is not said with a hole
+     * in it: the default as given is said instead, when there is one.
+     */
     public String text(String code, String defaultText, Object... args) {
         if (code == null) return defaultText;
+        String sentence = null;
+        boolean asWritten = false;
         try {
-            String found = source.getMessage(code, args, null, language());
+            Locale language = language();
+            int given = args == null ? 0 : args.length;
+            sentence = source.getMessage(code, null, null, language);
+            if (sentence == null) return defaultText;
+            // No values, or only labels: what a sentence without values was said as before.
+            asWritten = given == 0 || onlyLabels(args);
+            if (asWritten && sentence.indexOf('{') < 0) return sentence;
+            int named = valuesNamed(sentence, language);
+            if (asWritten && named < 0) return sentence;
+            if (named > given && defaultText != null) return defaultText;
+            if (given == 0) return sentence;
+            String found = source.getMessage(code, said(args, language), null, language);
             return found != null ? found : defaultText;
         } catch (RuntimeException ex) {
             // A translation with a broken pattern must not turn a 4xx into a 500.
-            return defaultText;
+            return asWritten && sentence != null ? sentence : defaultText;
         }
+    }
+
+    /** How many values a sentence names (its highest {n} plus one); -1 when it is no MessageFormat pattern. */
+    private static int valuesNamed(String sentence, Locale language) {
+        try {
+            return new MessageFormat(sentence, language).getFormatsByArgumentIndex().length;
+        } catch (IllegalArgumentException notAPattern) {
+            return -1;
+        }
+    }
+
+    /** Whether every value is a {@link Label}: the values of a refusal that had none before labels. */
+    private static boolean onlyLabels(Object[] args) {
+        for (Object a : args) {
+            if (!(a instanceof Label)) return false;
+        }
+        return true;
+    }
+
+    /** The values as the sentence says them: each {@link Label} by its label in the language, the rest as given. */
+    private Object[] said(Object[] args, Locale language) {
+        Object[] out = args.clone();
+        for (int i = 0; i < out.length; i++) {
+            if (out[i] instanceof Label value) out[i] = label(value, language);
+        }
+        return out;
+    }
+
+    /**
+     * A label in the language this request is answered in, as a refusal's
+     * value is said: what an export titles its columns with.
+     */
+    public String label(Label label) {
+        return label(label, language());
+    }
+
+    /**
+     * A label in the response's language: the label bundle's file for that
+     * language itself - {@code _en} for the bundles' own wording (English) -
+     * never its default file, which holds the DSL's "--" text; else the name,
+     * framed as the value frames its parts ({@code [PLACED]}).
+     */
+    String label(Label label, Locale language) {
+        Locale in = Locale.ROOT.equals(language) || language == null ? Locale.ENGLISH : language;
+        List<String> parts = new ArrayList<String>();
+        for (int i = 0; i < label.keys().size(); i++) {
+            String key = label.keys().get(i);
+            String text = null;
+            for (int b = 0; key != null && text == null && b < labelBundles.length; b++) {
+                text = source.ownText(labelBundles[b], key, in);
+            }
+            parts.add(text != null ? text : label.names().get(i));
+        }
+        return label.framed(parts);
+    }
+
+    /**
+     * A label in the language this request is answered in, as {@link #label(Label)} reads it; where that
+     * language's file has none, the label bundle's default file - the DSL's own text, an enumeration's label
+     * column. Null when neither has the key. What an export writes an enumeration by, where it is asked to.
+     */
+    public String labelOrDefault(String key) {
+        if (key == null) return null;
+        Locale language = language();
+        Locale in = Locale.ROOT.equals(language) || language == null ? Locale.ENGLISH : language;
+        for (String bundle : labelBundles) {
+            String text = source.ownText(bundle, key, in);
+            if (text != null) return text;
+        }
+        for (String bundle : labelBundles) {
+            String text = source.defaultText(bundle, key);
+            if (text != null) return text;
+        }
+        return null;
     }
 
     /**
@@ -174,7 +295,7 @@ public final class ErrorMessages {
         if (found != null) return found;
         if (args == null || args.length == 0) return defaultPattern;
         try {
-            return new MessageFormat(defaultPattern, Locale.ROOT).format(args);
+            return new MessageFormat(defaultPattern, Locale.ROOT).format(said(args, language()));
         } catch (RuntimeException ex) {
             return defaultPattern;
         }
@@ -374,6 +495,21 @@ public final class ErrorMessages {
                 }
             }
             return super.resolveCode(code, locale);
+        }
+
+        /** The text a bundle's own file for the locale or its language has for a key; null without one. */
+        String ownText(String basename, String key, Locale locale) {
+            ResourceBundle own = ownFileWith(basename, key, locale);
+            Object text = own == null ? null : ((PropertyResourceBundle) own).handleGetObject(key);
+            return text instanceof String said ? said : null;
+        }
+
+        /** The text the bundle's default file - the one without a language - has for a key; null without one. */
+        String defaultText(String basename, String key) {
+            ResourceBundle base = getResourceBundle(basename, Locale.ROOT);
+            if (!(base instanceof PropertyResourceBundle file) || !Locale.ROOT.equals(file.getLocale())) return null;
+            Object text = file.handleGetObject(key);
+            return text instanceof String said ? said : null;
         }
 
         /**

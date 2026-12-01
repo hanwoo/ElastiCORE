@@ -25,8 +25,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * the guide, not a judgement about whether the paragraph around it is any
  * good - because the strong version cannot be automated and the weak version
  * catches the failure that actually occurs.
+ *
+ * It reads the English guides; {@link GuideCoverageKoTest} runs every check
+ * again on the Korean ones.
  */
 public class GuideCoverageTest {
+
+    /** The guides' directory below {@code elasticore-guide/}: the English ones here. */
+    protected String directory() {
+        return io.elasticore.base.util.GuideDeployer.directoryOf("en");
+    }
 
     private static final String RULE_GUIDE = "/elasticore-guide/elasticore-rule-guide.md";
     private static final String ANNOTATION_GUIDE = "/elasticore-guide/elasticore-annotation-guide.md";
@@ -93,7 +101,7 @@ public class GuideCoverageTest {
         // behind it produces a warning during generation and a manual with a
         // hole in it, and nobody reads generation warnings.
         for (String guide : io.elasticore.base.util.GuideDeployer.GUIDE_FILES) {
-            if (getClass().getResourceAsStream("/elasticore-guide/" + guide) == null) {
+            if (getClass().getResourceAsStream("/elasticore-guide/" + directory() + guide) == null) {
                 missing.add(guide);
             }
         }
@@ -143,17 +151,51 @@ public class GuideCoverageTest {
         String annotations = read(ANNOTATION_GUIDE);
         List<String> missing = new ArrayList<String>();
 
-        // Read by DddAggregateRules, DddDomainEventRules, DddInvariantRules,
-        // DddFactoryRules and DddSpecificationRules respectively.
-        for (String word : new String[]{
-                "@root", "@aggregate", "@event", "@invariant", "@factory", "@specification"}) {
+        // Read by DddAggregateRules, DddDomainEventRules, DddInvariantRules
+        // and DddFactoryRules respectively.
+        for (String word : new String[] {"@root", "@aggregate", "@event", "@invariant", "@factory"}) {
             if (!annotations.contains(word)) missing.add(word);
         }
         assertTrue(missing.isEmpty(), "undocumented in the annotation guide: " + missing);
 
-        // A section rather than an annotation, so it belongs in the DSL guide.
-        assertTrue(read(DSL_GUIDE).contains("domainService"),
-                "the domainService section is DSL, and the DSL guide is where its shape belongs");
+        // Removed in 3.1 (issue 370), and still in projects: where each was described, the reader
+        // finds what to write instead - as the generator tells a project that still declares one.
+        assertTrue(
+                annotations.contains("## `@specification` - ") && annotations.contains("(issue 370)"),
+                "the annotation guide's @specification section");
+        assertTrue(annotations.contains("## `domainService` - "), "the annotation guide's domainService section");
+        assertTrue(
+                read(DSL_GUIDE).contains("`processManager:` sections are no longer read since 3.1")
+                        || read(DSL_GUIDE).contains("`processManager:` 섹션은 3.1 부터 읽지 않습니다"),
+                "the DSL guide's chapter 8");
+        // The setting that placed the process managers is said too; namespace.domainService stays documented.
+        assertTrue(read(ENV_GUIDE).contains("`namespace.processManager`"), "the env guide's namespace.processManager");
+        assertTrue(read(ENV_GUIDE).contains("domainService: "), "the env guide's namespace.domainService");
+    }
+
+    @Test
+    @DisplayName("@sensitive, read only by the Ossie export, is in the annotation guide and the export's table")
+    public void theSensitiveWordIsDocumented() throws IOException {
+        // A field word with one reader: found in neither guide, nobody would know the export honours it.
+        assertTrue(read(ANNOTATION_GUIDE).contains("@sensitive"), "the annotation guide does not name @sensitive");
+        assertTrue(read(RULE_GUIDE).contains("| `@sensitive` |"), "the Ossie mapping table does not name @sensitive");
+    }
+
+    @Test
+    @DisplayName("runtimePackages, its class list and what the project has to provide are in the rule guide")
+    public void theRuntimePackagesAreDocumented() throws IOException {
+        String guide = read(RULE_GUIDE);
+        // A setting with no other reader than the plugin: unfindable unless the guide names it, and what it
+        // leaves the project to provide - the auto-configuration, the validators, the access checks - with it.
+        for (String term : new String[] {
+            "runtimePackages",
+            "build/elasticore/runtime-classes.txt",
+            "AutoConfiguration.imports",
+            "jakarta.validation.ConstraintValidator",
+            "TransformPermissionChecker"
+        }) {
+            assertTrue(guide.contains(term), "the rule guide does not name " + term);
+        }
     }
 
     @Test
@@ -204,7 +246,8 @@ public class GuideCoverageTest {
                 "and the thing that normally does the registering");
     }
 
-    private String read(String resource) throws IOException {
+    private String read(String englishResource) throws IOException {
+        String resource = englishResource.replace("/elasticore-guide/", "/elasticore-guide/" + directory());
         InputStream in = GuideCoverageTest.class.getResourceAsStream(resource);
         assertNotNull(in, resource + " is not on the classpath - the guide is shipped, so it should be");
         try {

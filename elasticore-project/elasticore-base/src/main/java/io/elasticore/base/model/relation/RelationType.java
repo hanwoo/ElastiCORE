@@ -18,7 +18,7 @@ public enum RelationType {
     /** Template-to relationship type */
     TEMPLATE_TO("templateTo"),
     /** One-to-one relationship type */
-    ONE_TO_ONE("ontToOne"),
+    ONE_TO_ONE("oneToOne"),
     /** One-to-many relationship type */
     ONE_TO_MANY("oneToMany"),
     /** Many-to-one relationship type */

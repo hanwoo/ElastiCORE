@@ -62,6 +62,7 @@ public class EntityModelLoader extends AbstractModelLoader implements ConstantPa
 
     protected Entity loadEntity(ModelLoaderContext ctx, String entityNm, Map<String, Object> entityMap) {
 
+        checkAnnotationWords(entityNm + " meta", entityMap == null ? null : entityMap.get(PROPERTY_META));
         MetaInfo metaInfo = parseMetaInfoObject(entityMap , ConstantParam.KEYNAME_ENTITY, entityNm);
 
         // Inject staticValues block (if present) as a synthetic meta annotation so
@@ -73,6 +74,14 @@ public class EntityModelLoader extends AbstractModelLoader implements ConstantPa
         if (fields != null)
             fieldItems = parseField(fields, entityNm ,metaInfo);
 
+        // When a row was deleted (@deleted) is the delete's to write, never a request's.
+        if (fieldItems != null) {
+            for (Field f : fieldItems.getItemList()) {
+                if (f.hasAnnotation("deleted") && !f.hasAnnotation("readonly")) {
+                    f.getAnnotationMap().put("readonly", Annotation.create("readonly"));
+                }
+            }
+        }
         Entity entity = Entity.create(ctx.getDomainId(), entityNm, metaInfo, fieldItems);
         Map<String, Items<Field>> commands = parseCommands(entityNm, entityMap.get(PROPERTY_COMMANDS), metaInfo);
         Map<String, Map<String, String>> states = parseStates(entityMap.get(PROPERTY_STATES));
@@ -128,7 +137,12 @@ public class EntityModelLoader extends AbstractModelLoader implements ConstantPa
             if (name.isEmpty()) continue;
             Items<Field> params = null;
             if (e.getValue() instanceof Map && !((Map<?, ?>) e.getValue()).isEmpty()) {
-                params = parseField((Map<String, String>) e.getValue(), entityNm, metaInfo);
+                annotationWordsCommand = name;
+                try {
+                    params = parseField((Map<String, String>) e.getValue(), entityNm, metaInfo);
+                } finally {
+                    annotationWordsCommand = null;
+                }
             }
             out.put(name, params == null ? Items.create(Field.class) : params);
         }

@@ -4,6 +4,8 @@ dto:
     fields:
       categoryName: string @ref(category.name)
       categoryCatId: long @ref(category.catId)
+      relatedIds: List<Long> -- 함께 보는 상품의 키 (값 목록)
+      keywords: List<string> -- 검색어 (값 목록)
       lastModifiedDate: --
       createDate: --
       thumbnail: --
@@ -25,10 +27,10 @@ dto:
 
   CategoryDTO:
     meta: dto @template(Category)
+    # A category names its parent by identity, parentCategoryCatId from the
+    # template. Another instance of the same root is another aggregate, so
+    # this crosses a boundary like any other.
     fields:
-      # A category names its parent by identity. Another instance of the same
-      # root is another aggregate, so this crosses a boundary like any other.
-      parentCatId: long @ref(parentCategory.catId)
       subCategories: List<CategoryDTO>
 
   OrderDTO:

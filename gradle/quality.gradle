@@ -1,0 +1,748 @@
+// The gates a pull request passes before it is merged, the same for every
+// contributor - people and assistants alike - and run the same way here and on
+// CI (CONTRIBUTING.md, "The merge gates"):
+//
+//   ./gradlew formatCheck     the Java lines a change adds or edits are formatted (formatChanged formats them)
+//   ./gradlew diffErrorprone  Error Prone finds no bug pattern on the library lines a change adds or edits
+//   ./gradlew diffCoverage    tests run the library lines a change adds or edits
+//   ./gradlew diffMutation    tests fail when those lines are mutated
+//   ./gradlew prCheck         all four, with the libraries' tests
+//
+// Format, coverage and mutation look at the change, not at the whole code base:
+// the libraries hold code older than these gates, a gate on totals is passed by
+// a test written for some other, easier line, and reformatting what a change did
+// not write buries the change and conflicts with every other pull request. The
+// change is what lies between the merge base with origin/main (-PdiffBase=<ref>
+// for another) and the working tree, so a change not yet committed - a new file
+// too - is measured as well.
+
+ext {
+    pitestVersion = '1.22.1'
+    palantirJavaFormatVersion = '2.80.0'
+}
+
+// The libraries ElastiCORE ships. elasticore-springboot4 compiles
+// elasticore-springboot3's sources against the Boot 4 stack.
+def libraryModules = [
+        ':elasticore-project:elasticore-base',
+        ':elasticore-project:elasticore-springboot3',
+        ':elasticore-project:elasticore-springboot4',
+]
+// Their main sources, relative to the repository root: the modules whose
+// coverage reports a line of them is looked up in, and the module whose tests
+// are mutation-tested for them. The part after 'java/' is the path JaCoCo and
+// PIT know a file by. springboot3's src/main/java is springboot4's too, so a
+// line of it is run when either module's tests run it; each module's Jackson
+// adapter (jackson2 in springboot3, jackson3 in springboot4) is its own, and
+// the two hold files of the same names that must not be mixed up.
+def base = ':elasticore-project:elasticore-base'
+def sb3 = ':elasticore-project:elasticore-springboot3'
+def sb4 = ':elasticore-project:elasticore-springboot4'
+def librarySources = [
+        [root: 'elasticore-project/elasticore-base/src/main/java/', reports: [base], mutatedBy: base],
+        [root: 'elasticore-project/elasticore-springboot3/src/main/java/', reports: [sb3, sb4], mutatedBy: sb3],
+        [root: 'elasticore-project/elasticore-springboot3/src/jackson2/java/', reports: [sb3], mutatedBy: sb3],
+        [root: 'elasticore-project/elasticore-springboot4/src/jackson3/java/', reports: [sb4], mutatedBy: sb4],
+]
+def mutatedModules = librarySources*.mutatedBy.unique()
+// The samples' tests run the runtime libraries the way an application does -
+// a line of elasticore-springboot3 a sample's API test runs is run by a test.
+def sampleModules = rootProject.subprojects.findAll {
+    it.path.startsWith(':elasticore-project:elasticore-template') || it.path.startsWith(':elasticore-project:elasticore-sample-')
+}
+
+// A setting of the gates (diffBase, the minimums, mutationsPerLine): a property
+// on a workstation, for trying things; on CI only what the workflow sets in its
+// environment - a gradle.properties in the change does not move its own bar.
+def gateSetting = { Project p, String name ->
+    def value = System.getenv('CI') ? System.getenv('ORG_GRADLE_PROJECT_' + name) : p.findProperty(name)
+    value ? value.toString() : null
+}
+
+// ---------------------------------------------------------------- the change
+
+// The lines between the merge base and the working tree that the change adds
+// or edits, as file -> line numbers. Empty when there is nothing to compare
+// with on a workstation (a checkout without origin/main); on CI, or with a
+// -PdiffBase given, a base that cannot be found fails the gate - a gate that
+// compares with nothing passes everything.
+def changedLines = { Project p ->
+    String given = gateSetting(p, 'diffBase')
+    String from = given ?: (System.getenv('GITHUB_BASE_REF') ? 'origin/' + System.getenv('GITHUB_BASE_REF') : 'origin/main')
+    def git = { List<String> args ->
+        def out = new ByteArrayOutputStream()
+        def result = p.exec {
+            commandLine(['git'] + args)
+            workingDir p.rootDir
+            standardOutput = out
+            errorOutput = new ByteArrayOutputStream()
+            ignoreExitValue = true
+        }
+        result.exitValue == 0 ? out.toString('UTF-8') : null
+    }
+    // A branch name as the checkout has it: on CI only origin/<name> exists.
+    String mergeBase = git(['merge-base', from, 'HEAD'])?.trim()
+    if (!mergeBase && !from.startsWith('origin/')) {
+        mergeBase = git(['merge-base', 'origin/' + from, 'HEAD'])?.trim()
+    }
+    if (!mergeBase) {
+        if (given || System.getenv('CI')) {
+            throw new GradleException("No merge base with ${from}: the gates cannot tell what the change is. " +
+                    'Fetch the base branch (on CI: actions/checkout with fetch-depth: 0) or give -PdiffBase=<ref>.')
+        }
+        p.logger.lifecycle("[quality] no merge base with ${from} - nothing to compare")
+        return [:]
+    }
+    // Fixed prefixes and unquoted paths, whatever the user's git settings say
+    // (diff.noprefix, diff.mnemonicPrefix, core.quotePath).
+    String diff = git(['-c', 'core.quotePath=false', 'diff', '--unified=0', '--no-color', '--no-ext-diff',
+                       '--src-prefix=a/', '--dst-prefix=b/', mergeBase, '--', '*.java'])
+    if (diff == null) {
+        throw new GradleException("git diff ${mergeBase} failed")
+    }
+    def changed = [:].withDefault { new TreeSet<Integer>() }
+    String file = null
+    diff.eachLine { String line ->
+        if (line.startsWith('+++ ')) {
+            // git ends the line with a tab when the path holds a space
+            String path = line.substring(4).replaceAll(/\t$/, '')
+            file = path == '/dev/null' ? null : path.substring(2)
+        } else if (file && line.startsWith('@@')) {
+            def m = line =~ /^@@ -\S+ \+(\d+)(?:,(\d+))? @@/
+            if (m.find()) {
+                int start = m.group(1) as int
+                int count = m.group(2) == null ? 1 : (m.group(2) as int)
+                for (int i = 0; i < count; i++) {
+                    changed[file] << start + i
+                }
+            }
+        }
+    }
+    // A file git does not track yet is changed throughout.
+    (git(['-c', 'core.quotePath=false', 'ls-files', '--others', '--exclude-standard', '--', '*.java']) ?: '').eachLine { String path ->
+        int count = p.rootProject.file(path).readLines('UTF-8').size()
+        (1..Math.max(1, count)).each { changed[path] << it }
+    }
+    [base: from, mergeBase: mergeBase, lines: changed.findAll { k, v -> !v.isEmpty() }]
+}
+
+// The changed library lines, as [repository path, its source (librarySources),
+// path after the root, lines].
+def changedLibraryLines = { Project p ->
+    def change = changedLines(p)
+    if (!change) {
+        return []
+    }
+    change.lines.collect { String file, Set<Integer> numbers ->
+        def source = librarySources.find { file.startsWith(it.root) }
+        source ? [file: file, source: source, root: source.root, path: file.substring(source.root.length()), lines: numbers] : null
+    }.findAll()
+}
+
+// An XML report read without fetching its DTD.
+def readXml = { File f ->
+    def slurper = new groovy.xml.XmlSlurper(false, false)
+    slurper.setFeature('http://apache.org/xml/features/nonvalidating/load-external-dtd', false)
+    slurper.setFeature('http://apache.org/xml/features/disallow-doctype-decl', false)
+    slurper.parse(f)
+}
+
+def onActions = System.getenv('GITHUB_ACTIONS') == 'true'
+// A GitHub Actions annotation, escaped as the workflow commands want it. GitHub
+// shows the first few of a step on the pull request; the job summary has all.
+def annotations = 0
+def annotation = { String level, String file, int from, int to, String title, String message ->
+    if (onActions && annotations++ < 50) {
+        def escape = { String s -> s.replace('%', '%25').replace('\r', '').replace('\n', '%0A') }
+        String property = escape(title).replace(':', '%3A').replace(',', '%2C')
+        println "::${level} file=${file},line=${from},endLine=${to},title=${property}::${escape(message)}"
+    }
+}
+def summary = { String markdown ->
+    String path = System.getenv('GITHUB_STEP_SUMMARY')
+    if (path) {
+        new File(path).append(markdown, 'UTF-8')
+    }
+}
+
+// Runs of consecutive numbers, 3, 4, 5, 9 -> [[3, 5], [9, 9]].
+def ranges = { Collection<Integer> numbers ->
+    def out = []
+    numbers.sort().each { int n ->
+        if (out && out[-1][1] == n - 1) {
+            out[-1][1] = n
+        } else {
+            out << [n, n]
+        }
+    }
+    out
+}
+def rangeText = { Collection<Integer> numbers -> ranges(numbers).collect { a, b -> a == b ? "${a}" : "${a}-${b}" }.join(', ') }
+
+// ------------------------------------------------------------------ coverage
+
+(libraryModules + sampleModules.collect { it.path }).each { path ->
+    project(path) {
+        apply plugin: 'jacoco'
+        jacoco {
+            toolVersion = '0.8.13'
+        }
+    }
+}
+libraryModules.each { path ->
+    project(path) {
+        tasks.named('jacocoTestReport') {
+            dependsOn 'test'
+            // What the samples' tests ran of this library, when they ran in
+            // this build or before it (CI runs them all in 'build'). The report
+            // keeps only this module's classes.
+            mustRunAfter sampleModules.collect { it.path + ':test' }
+            executionData.from(files(sampleModules.collect { it.layout.buildDirectory.file('jacoco/test.exec') }).filter { it.isFile() })
+            // The module's other test tasks (springboot3/4's koreanServerTest) count too.
+            def others = tasks.withType(Test).matching { it.name != 'test' }
+            mustRunAfter others
+            executionData.from(files({ others.collect { it.extensions.getByType(JacocoTaskExtension).destinationFile } }).filter { it.isFile() })
+            reports {
+                xml.required = true
+                html.required = true
+            }
+        }
+    }
+}
+
+tasks.register('diffCoverage') {
+    group = 'verification'
+    description = 'Fails when tests run less than 80% (-PdiffCoverageMinimum) of the changed library lines'
+    dependsOn libraryModules.collect { it + ':jacocoTestReport' }
+    doLast {
+        double minimum = (gateSetting(project, 'diffCoverageMinimum') ?: '80') as double
+        def changed = changedLibraryLines(project)
+        // module -> package/File.java -> line -> [run, branches missed]
+        def byModule = [:]
+        libraryModules.each { path ->
+            def xml = project(path).file('build/reports/jacoco/test/jacocoTestReport.xml')
+            if (!xml.isFile()) {
+                throw new GradleException("No coverage report at ${xml} - run the module's tests first")
+            }
+            def lines = [:]
+            readXml(xml).package.each { pkg ->
+                pkg.sourcefile.each { sf ->
+                    def byLine = lines.computeIfAbsent("${pkg.@name}/${sf.@name}".toString()) { [:] }
+                    sf.line.each { l ->
+                        boolean run = l.@ci.toInteger() > 0
+                        byLine[l.@nr.toInteger()] = [run, run ? l.@mb.toInteger() : Integer.MAX_VALUE]
+                    }
+                }
+            }
+            byModule[path] = lines
+        }
+        // A line is run when the tests of one of the modules its source is
+        // compiled into run it (librarySources).
+        def linesOf = { c ->
+            def merged = null
+            c.source.reports.each { module ->
+                def byLine = byModule[module][c.path]
+                if (byLine != null) {
+                    merged = merged ?: [:]
+                    byLine.each { nr, v ->
+                        def seen = merged[nr]
+                        merged[nr] = seen == null ? v : [seen[0] || v[0], Math.min(seen[1] as int, v[1] as int)]
+                    }
+                }
+            }
+            merged
+        }
+        int total = 0, notRun = 0
+        def report = []
+        changed.each { c ->
+            def byLine = linesOf(c)
+            if (byLine == null) {
+                return
+            }
+            def executable = c.lines.findAll { byLine.containsKey(it) }
+            def missed = executable.findAll { !byLine[it][0] }
+            def halfway = executable.findAll { byLine[it][0] && byLine[it][1] > 0 }
+            total += executable.size()
+            notRun += missed.size()
+            if (missed || halfway) {
+                report << [file: c.file, missed: missed, halfway: halfway, executable: executable.size()]
+            }
+        }
+        if (total == 0) {
+            logger.lifecycle('[diffCoverage] the change adds or edits no library line a test could run')
+            return
+        }
+        double covered = 100.0 * (total - notRun) / total
+        boolean passes = covered >= minimum
+        String verdict = String.format(Locale.ROOT, '%.1f%% of the %d changed library lines are run by tests (minimum %.0f%%)',
+                covered, total, minimum)
+        logger.lifecycle("[diffCoverage] ${verdict}")
+        report.each { r ->
+            ranges(r.missed).each { from, to ->
+                logger.lifecycle("  not run       ${r.file}:${from == to ? from : from + '-' + to}")
+                annotation(passes ? 'warning' : 'error', r.file, from, to, 'No test runs this line',
+                        'The change adds or edits this line and no test runs it.')
+            }
+            ranges(r.halfway).each { from, to ->
+                logger.lifecycle("  branch missed ${r.file}:${from == to ? from : from + '-' + to}")
+                annotation('notice', r.file, from, to, 'A branch no test takes', 'Tests run this line, but not every way it can go.')
+            }
+        }
+        def md = new StringBuilder("### Coverage of the change\n\n${passes ? 'Passed' : '**Failed**'}: ${verdict}.\n\n")
+        if (report) {
+            md << '| File | Changed lines run | Not run |\n|---|---|---|\n'
+            report.each { r -> md << "| `${r.file}` | ${r.executable - r.missed.size()}/${r.executable} | ${rangeText(r.missed) ?: '-'} |\n" }
+            md << '\n'
+        }
+        summary(md.toString())
+        if (!passes) {
+            throw new GradleException("${verdict}. Write tests that run the lines listed above - tests that fail without the change.")
+        }
+    }
+}
+
+// ------------------------------------------------------------------ mutation
+
+// The PIT plugin that keeps only the mutations on changed lines, and the formatter.
+def qualityTools = ':elasticore-project:elasticore-quality-tools'
+def changedLinesPlugin = qualityTools
+// One file of changed lines per mutated module, each of its own sources only:
+// springboot3's jackson2 and springboot4's jackson3 hold files of the same names.
+def changedLinesFile = { String module -> layout.buildDirectory.file("quality/changed-lines${module.replace(':', '-')}.txt").get().asFile }
+
+// One PIT run at a time, however parallel the build: each is a JVM with test
+// JVMs of its own, and three side by side (org.gradle.parallel) ran a 32 GB
+// workstation out of memory.
+abstract class PitestSlot implements org.gradle.api.services.BuildService<org.gradle.api.services.BuildServiceParameters.None> {}
+def pitestSlot = gradle.sharedServices.registerIfAbsent('elasticorePitestSlot', PitestSlot) {
+    maxParallelUsages = 1
+}
+
+mutatedModules.each { path ->
+    project(path) {
+        apply plugin: 'info.solidsoft.pitest'
+        tasks.named('pitest') {
+            usesService(pitestSlot)
+            // One unit per class ran PR 388's 104 ServiceStateRules mutations in one minion, serially.
+            // PIT takes --mutationUnitSize; gradle-pitest-plugin 1.19 has no setting for it, and its
+            // task replaces 'args' when it runs - an argument provider is kept.
+            int mutationUnitSize = (rootProject.findProperty('mutationUnitSize') ?: 8) as int
+            argumentProviders.add({ ["--mutationUnitSize=${mutationUnitSize}".toString()] } as CommandLineArgumentProvider)
+        }
+        dependencies {
+            pitest project(changedLinesPlugin)
+        }
+        pitest {
+            pitestVersion = rootProject.pitestVersion
+            junit5PluginVersion = '1.2.3'
+            // Set from the change before the task runs (below); this matches nothing.
+            targetClasses = ['io.elasticore.quality.none']
+            // Every test of the module; PIT runs those that run a mutated line.
+            targetTests = ['io.elasticore.*']
+            // As in the module's test task: they need a JVM whose machine language
+            // is Korean (springboot3's koreanServerTest task runs them).
+            excludedTestClasses = ['io.elasticore.*OnAKoreanServerTest']
+            // Each thread is a test JVM of its own (-Xmx2g): four on CI's runner,
+            // two on a workstation that runs other things (-PmutationThreads=).
+            threads = (rootProject.findProperty('mutationThreads') ?: (System.getenv('CI') ? 4 : 2)) as int
+            // PIT's default margin (1.25 x the test time + 4 s) timed out mutants that cannot loop, on a
+            // minion JVM just restarted or a loaded machine; a workstation is slower and noisier than CI.
+            timeoutFactor = new BigDecimal(System.getenv('CI') ? '1.5' : '2.0')
+            timeoutConstInMillis = System.getenv('CI') ? 10000 : 20000
+            jvmArgs = ['-Xmx2g']
+            outputFormats = ['XML', 'HTML']
+            timestampedReports = false
+            failWhenNoMutations = false
+            // PIT runs on 17 whatever the module is compiled for (elasticore-base: 8).
+            jvmPath = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(17) }.map { it.executablePath }
+        }
+    }
+}
+
+// The mutated classes and lines are the change's, written before PIT starts.
+// Above mutationLines changed lines (400; 0 = no limit) a sample of them: the
+// lines whose (file:line).hashCode() is 0 mod k, k = ceil(lines / mutationLines).
+// The same lines on every run of the same change, spread over every file - lines
+// next to each other differ by one in their hash, so k apart are taken, never a
+// whole file. CI's nightly run mutates every line merged that day.
+def mutationTargets = { ->
+    def changed = changedLibraryLines(project)
+    int all = changed.sum { it.lines.size() } ?: 0
+    int limit = (gateSetting(project, 'mutationLines') ?: '400') as int
+    int k = limit > 0 && all > limit ? (int) Math.ceil(all / (double) limit) : 1
+    def classes = [:].withDefault { [] as Set }
+    def keys = [:].withDefault { [] }
+    changed.each { c ->
+        def kept = c.lines.findAll { Math.floorMod("${c.file}:${it}".toString().hashCode(), k) == 0 }
+        if (!kept) {
+            return
+        }
+        // The file's package, not its class: a file may hold more than one
+        // top-level class. CHANGEDLINES keeps the mutations of its lines only.
+        int slash = c.path.lastIndexOf('/')
+        String pkg = slash < 0 ? '' : c.path.substring(0, slash).replace('/', '.')
+        classes[c.source.mutatedBy] << (pkg ? pkg + '.*' : '*')
+        kept.each { keys[c.source.mutatedBy] << "${c.path}:${it}".toString() }
+    }
+    [classes: classes, keys: keys, all: all, limit: limit, sampled: k > 1]
+}
+gradle.taskGraph.whenReady { graph ->
+    def pitTasks = graph.allTasks.findAll { it.name == 'pitest' }
+    if (pitTasks) {
+        def targets = mutationTargets()
+        int lines = targets.keys.values().sum { it.size() } ?: 0
+        if (targets.sampled) {
+            logger.lifecycle("[diffMutation] sampled ${lines} of ${targets.all} changed lines (mutationLines=${targets.limit}); " +
+                    'the nightly run mutates all of them')
+        }
+        // Every mutation of a change up to 300 lines; one per line above that,
+        // so a large change still fits in the job (-PmutationsPerLine=, 0 = all).
+        int perLine = (gateSetting(project, 'mutationsPerLine') ?: (lines > 300 ? '1' : '0')) as int
+        logger.lifecycle("[diffMutation] ${lines} changed library lines, " +
+                (perLine > 0 ? "at most ${perLine} mutation(s) of each" : 'every mutation of each'))
+        pitTasks.each { t ->
+            def file = changedLinesFile(t.project.path)
+            file.parentFile.mkdirs()
+            file.setText(targets.keys[t.project.path].join('\n') + '\n', 'UTF-8')
+            def classes = targets.classes[t.project.path]
+            if (classes) {
+                t.targetClasses.set(classes)
+                t.features.set(["+CHANGEDLINES(file[${file.absolutePath.replace('\\', '/')}] perline[${perLine}])".toString()])
+                // Another change of the same classes must run PIT again.
+                t.inputs.file(file)
+            } else {
+                t.enabled = false
+            }
+        }
+    }
+}
+
+tasks.register('diffMutation') {
+    group = 'verification'
+    description = 'Fails when tests detect less than 70% (-PdiffMutationMinimum) of the mutations on changed library lines they run, ' +
+            'or when more than 10% (-PmutationMaxTimeoutShare) of those detected only timed out'
+    dependsOn mutatedModules.collect { it + ':pitest' }
+    doLast {
+        double minimum = (gateSetting(project, 'diffMutationMinimum') ?: '70') as double
+        double maxTimeoutShare = (gateSetting(project, 'mutationMaxTimeoutShare') ?: '10') as double
+        // Only the mutations of lines a test runs: a line none runs is the coverage gate's.
+        // PIT counts a timed-out mutation as detected, and so does the score; the counts per
+        // status are shown, and a score carried by timeouts fails (below).
+        def detected = 0, survived = []
+        def byStatus = [:].withDefault { 0 }
+        mutatedModules.each { path ->
+            if (!project(path).tasks.pitest.enabled) {
+                return
+            }
+            def xml = project(path).file('build/reports/pitest/mutations.xml')
+            if (!xml.isFile()) {
+                throw new GradleException("PIT ran for ${path} and left no ${xml}")
+            }
+            def roots = librarySources.findAll { it.mutatedBy == path }*.root
+            readXml(xml).mutation.each { m ->
+                String status = m.@status.toString()
+                byStatus[status]++
+                if (status == 'NO_COVERAGE') {
+                    return
+                }
+                if (m.@detected.toString() == 'true') {
+                    detected++
+                } else {
+                    String cls = m.mutatedClass.text()
+                    String dir = cls.contains('.') ? cls.substring(0, cls.lastIndexOf('.')).replace('.', '/') + '/' : ''
+                    String source = dir + m.sourceFile.text()
+                    String root = roots.find { rootProject.file(it + source).isFile() } ?: roots[0]
+                    survived << [file: root + source, line: m.lineNumber.text() as int,
+                                 what: m.description.text(), method: m.mutatedMethod.text()]
+                }
+            }
+        }
+        // KILLED, TIMED_OUT, SURVIVED and NO_COVERAGE always; any other status PIT gave, too.
+        def shown = ['KILLED', 'TIMED_OUT', 'SURVIVED', 'NO_COVERAGE']
+        String counts = (shown + (byStatus.keySet() - shown).sort()).collect { "${it} ${byStatus[it]}" }.join(', ')
+        logger.lifecycle("[diffMutation] ${counts}")
+        int total = detected + survived.size()
+        if (total == 0) {
+            logger.lifecycle('[diffMutation] no mutation of a changed library line that a test runs')
+            return
+        }
+        double strength = 100.0 * detected / total
+        int timedOut = byStatus['TIMED_OUT']
+        double timeoutShare = detected == 0 ? 0 : 100.0 * timedOut / detected
+        boolean strongEnough = strength >= minimum
+        boolean fewTimeouts = timeoutShare <= maxTimeoutShare
+        boolean passes = strongEnough && fewTimeouts
+        String verdict = String.format(Locale.ROOT, 'tests detect %.1f%% of the %d mutations of changed library lines (minimum %.0f%%)',
+                strength, total, minimum)
+        String timeoutVerdict = String.format(Locale.ROOT,
+                '%d of the %d detected mutations timed out instead of failing a test: %.1f%% (at most %.0f%%)',
+                timedOut, detected, timeoutShare, maxTimeoutShare)
+        logger.lifecycle("[diffMutation] ${verdict}")
+        logger.lifecycle("[diffMutation] ${timeoutVerdict}")
+        survived.sort { a, b -> a.file <=> b.file ?: a.line <=> b.line }.each { s ->
+            logger.lifecycle("  survived ${s.file}:${s.line} ${s.what}")
+            annotation(passes ? 'warning' : 'error', s.file, s.line, s.line, 'A mutation no test detects',
+                    "${s.what} (in ${s.method}) - every test that runs this line still passes.")
+        }
+        def md = new StringBuilder("### Mutation testing of the change\n\n${passes ? 'Passed' : '**Failed**'}: ${verdict}; " +
+                "${timeoutVerdict}.\n\n${counts}.\n\n")
+        if (survived) {
+            md << '| Survived | Mutation |\n|---|---|\n'
+            survived.each { s -> md << "| `${s.file}:${s.line}` | ${s.what} |\n" }
+            md << '\n'
+        }
+        summary(md.toString())
+        if (!strongEnough) {
+            throw new GradleException("${verdict}. Each survivor above is a change of the code no test notices - " +
+                    'assert what the line does (build/reports/pitest/index.html has the detail).')
+        }
+        if (!fewTimeouts) {
+            throw new GradleException("${timeoutVerdict}. PIT counts a timeout as detected, but a mutant that cannot loop " +
+                    'times out when the machine is slow, not because a test caught it - so the score above rests on timing. ' +
+                    'Rerun the job; if the timeouts stay, look at the TIMED_OUT mutations in build/reports/pitest/index.html: ' +
+                    'a test that ends on a real loop detects it, one that only ran long needs a faster or narrower test.')
+        }
+    }
+}
+
+// --------------------------------------------------------------- formatting
+
+// Hand-written Java only, main and test: the samples' sources are generated,
+// and elasticore-template's are the 2.x reference output, compared byte by byte.
+def formattedRoots = [
+        'elasticore-project/elasticore-base/src/',
+        'elasticore-project/elasticore-springboot3/src/',
+        'elasticore-project/elasticore-springboot4/src/',
+        'elasticore-project/elasticore-gradle-plugin/src/',
+        'elasticore-project/elasticore-quality-tools/src/',
+]
+
+// Runs FormatChangedLines (elasticore-quality-tools) over the changed lines:
+// 'check' answers the files whose changed lines are not formatted, 'apply'
+// formats them. Lines are 1-based ranges per file.
+def formatChangedLines = { Project p, String mode ->
+    def change = changedLines(p)
+    def entries = (change ? change.lines : [:]).findAll { file, numbers ->
+        file.endsWith('.java') && formattedRoots.any { file.startsWith(it) } && p.rootProject.file(file).isFile()
+    }.collect { file, numbers ->
+        p.rootProject.file(file).absolutePath + '|' + ranges(numbers).collect { a, b -> "${a}:${b}" }.join(',')
+    }
+    if (!entries) {
+        return []
+    }
+    def list = p.layout.buildDirectory.file("quality/format-${mode}.txt").get().asFile
+    list.parentFile.mkdirs()
+    list.setText(entries.join('\n') + '\n', 'UTF-8')
+    def tools = p.project(qualityTools)
+    def out = new ByteArrayOutputStream()
+    def result = p.javaexec {
+        executable = tools.javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(17) }.get().executablePath.asFile.absolutePath
+        classpath = tools.sourceSets.main.output + tools.configurations.formatter
+        mainClass = 'io.elasticore.quality.format.FormatChangedLines'
+        jvmArgs tools.formatterJvmArgs
+        args mode, list.absolutePath
+        standardOutput = out
+        ignoreExitValue = true
+    }
+    def lines = out.toString('UTF-8').readLines()
+    def errors = lines.findAll { it.startsWith('ERROR ') }
+    if (errors) {
+        throw new GradleException('The formatter could not format ' + errors.collect { it.substring(6) }.join('; '))
+    }
+    // 0 formatted, 3 not formatted (FormatChangedLines); anything else, or no
+    // DONE, is a run that broke - never a pass.
+    if (!(result.exitValue in [0, 3]) || lines.isEmpty() || lines[-1] != 'DONE') {
+        throw new GradleException("The formatter broke (exit ${result.exitValue}) before checking every file - see its output above")
+    }
+    String root = p.rootDir.absolutePath + File.separator
+    lines.findAll { it.startsWith('UNFORMATTED ') || it.startsWith('FORMATTED ') }.collect {
+        String rest = it.substring(it.indexOf(' ') + 1)
+        String[] parts = rest.split('\\|')
+        String file = parts[0].startsWith(root) ? parts[0].substring(root.length()).replace('\\', '/') : parts[0]
+        parts.length > 1 ? [file: file, from: parts[1].split(':')[0] as int, to: parts[1].split(':')[1] as int] : [file: file]
+    }
+}
+
+tasks.register('formatCheck') {
+    group = 'verification'
+    description = 'Fails when a Java line the change adds or edits is not formatted (formatChanged formats it)'
+    dependsOn qualityTools + ':classes'
+    doLast {
+        def unformatted = formatChangedLines(project, 'check')
+        if (!unformatted) {
+            logger.lifecycle('[formatCheck] every changed Java line is formatted')
+            return
+        }
+        unformatted.each { u ->
+            logger.lifecycle("  not formatted ${u.file}:${u.from}-${u.to}")
+            annotation('error', u.file, u.from, u.to, 'Not formatted',
+                    'The change adds or edits these lines and they are not formatted. Run ./gradlew formatChanged and commit the result.')
+        }
+        summary("### Formatting of the change\n\n**Failed**: ${unformatted.size()} file(s) with changed lines not formatted - " +
+                "run `./gradlew formatChanged` and commit the result.\n\n" + unformatted.collect { "- `${it.file}`:${it.from}-${it.to}" }.join('\n') + '\n\n')
+        throw new GradleException("${unformatted.size()} file(s) have changed lines that are not formatted. " +
+                'Run ./gradlew formatChanged - it formats those lines only - and commit the result.')
+    }
+}
+
+tasks.register('formatChanged') {
+    group = 'formatting'
+    description = 'Formats the Java lines the change adds or edits, and only those (palantir-java-format)'
+    dependsOn qualityTools + ':classes'
+    doLast {
+        def formatted = formatChangedLines(project, 'apply')
+        formatted.each { logger.lifecycle("  formatted ${it.file}") }
+        logger.lifecycle("[formatChanged] ${formatted.size()} file(s) formatted")
+    }
+}
+
+// ----------------------------------------------------------- static analysis
+
+// Error Prone compiles the main sources once more, on its own JDK and into a
+// directory of its own: the published classes stay those of compileJava (on
+// elasticore-base's JDK 8). A finding of the ERROR kind fails the task
+// anywhere; a WARNING fails diffErrorprone on a line the change adds or edits
+// (the code older than the gate has its warnings, as it has its uncovered
+// lines). A warning that is wrong for a line is suppressed there, with the
+// reason: @SuppressWarnings("CheckName") // why.
+// Error Prone is a javac plugin found on the processor path. Kept to this task
+// alone (not the Gradle plugin, which puts it on every compile's path): javac
+// 17 cannot load Error Prone 2.43+, built for 21.
+def errorproneJdk = 21
+def errorproneJvmArgs = ['api', 'file', 'main', 'model', 'parser', 'processing', 'tree', 'util'].collect {
+    "--add-exports=jdk.compiler/com.sun.tools.javac.${it}=ALL-UNNAMED".toString()
+} + ['code', 'comp'].collect { "--add-opens=jdk.compiler/com.sun.tools.javac.${it}=ALL-UNNAMED".toString() }
+
+libraryModules.each { path ->
+    project(path) {
+        configurations {
+            errorprone
+        }
+        dependencies {
+            errorprone 'com.google.errorprone:error_prone_core:2.50.0'
+        }
+        def main = sourceSets.main
+        def release = path.endsWith('elasticore-base') ? 8 : 17
+        // A class with a warning Error Prone always reports, compiled with the
+        // sources: diffErrorprone fails unless its finding was captured, so a
+        // capture that stopped working (another Gradle, another JDK) does not
+        // read as "no finding".
+        def canary = tasks.register('errorproneCanary') {
+            def dir = layout.buildDirectory.dir('errorprone/canary')
+            outputs.dir(dir)
+            doLast {
+                def file = dir.get().file('io/elasticore/quality/canary/ErrorProneCanary.java').asFile
+                file.parentFile.mkdirs()
+                file.setText(['package io.elasticore.quality.canary;', '',
+                              '/** Written by the build (gradle/quality.gradle): a finding Error Prone always reports. */',
+                              'final class ErrorProneCanary {', '    static boolean same(String a, String b) {',
+                              '        return a == b;', '    }', '}', ''].join('\n'), 'UTF-8')
+            }
+        }
+        def errorprone = tasks.register('errorprone', JavaCompile) {
+            group = 'verification'
+            description = 'Compiles the main sources with Error Prone'
+            source = main.java
+            source(canary)
+            classpath = main.compileClasspath
+            options.annotationProcessorPath = main.annotationProcessorPath + configurations.errorprone
+            options.encoding = 'UTF-8'
+            options.release = release
+            javaCompiler = javaToolchains.compilerFor { languageVersion = JavaLanguageVersion.of(errorproneJdk) }
+            options.fork = true
+            options.forkOptions.jvmArgs += errorproneJvmArgs
+            options.compilerArgs += ['-XDcompilePolicy=simple', '--should-stop=ifError=FLOW', '-XDaddTypeAnnotationsToSymbol=true',
+                                     '-Xplugin:ErrorProne -XepDisableWarningsInGeneratedCode']
+            destinationDirectory = layout.buildDirectory.dir('errorprone/classes')
+            options.generatedSourceOutputDirectory = layout.buildDirectory.dir('errorprone/generated')
+            // Every finding, of every file, every time: javac stops listing at
+            // 100, and an incremental compile would report the recompiled files only.
+            options.compilerArgs += ['-Xmaxwarns', '100000', '-Xmaxerrs', '100000']
+            options.incremental = false
+            def findings = layout.buildDirectory.file('errorprone/findings.txt')
+            outputs.file(findings)
+            // The findings name files by their absolute path: taken from a build cache filled by
+            // another checkout (org.gradle.caching=true in ~/.gradle), they named that checkout's
+            // files, and no changed line matched (the canary caught it). Compiled here, every time.
+            outputs.cacheIf { false }
+            def captured = new StringBuffer()
+            def listener = { CharSequence s -> captured.append(s) } as StandardOutputListener
+            doFirst {
+                captured.setLength(0)
+                logging.addStandardErrorListener(listener)
+                logging.addStandardOutputListener(listener)
+            }
+            doLast {
+                logging.removeStandardErrorListener(listener)
+                logging.removeStandardOutputListener(listener)
+                findings.get().asFile.setText(captured.toString(), 'UTF-8')
+            }
+        }
+        tasks.named('check') { dependsOn errorprone }
+    }
+}
+
+tasks.register('diffErrorprone') {
+    group = 'verification'
+    description = 'Fails when Error Prone finds a bug pattern on a library line the change adds or edits'
+    dependsOn libraryModules.collect { it + ':errorprone' }
+    doLast {
+        def changed = changedLibraryLines(project).collectEntries { [(it.file): it.lines] }
+        String root = rootDir.absolutePath.replace('\\', '/') + '/'
+        def found = [] as LinkedHashSet
+        libraryModules.each { path ->
+            def file = project(path).file('build/errorprone/findings.txt')
+            if (!file.isFile()) {
+                throw new GradleException("No Error Prone findings at ${file} - the errorprone task did not run")
+            }
+            boolean canarySeen = false
+            // This module's canary: in a parallel build a listener also hears
+            // the other modules' compiles.
+            String ownCanary = project(path).file('build/errorprone/canary').absolutePath.replace('\\', '/') + '/'
+            file.getText('UTF-8').eachLine { String line ->
+                // Error Prone names its checks in CamelCase; javac's own lint
+                // categories ([deprecation], [removal]) are lower case.
+                def m = line =~ /^(.+?\.java):(\d+): (warning|error): \[([A-Z]\w*)\] (.*)$/
+                if (m.find()) {
+                    String f = m.group(1).replace('\\', '/')
+                    if (f.endsWith('/ErrorProneCanary.java')) {
+                        canarySeen |= f.startsWith(ownCanary)
+                        return
+                    }
+                    f = f.startsWith(root) ? f.substring(root.length()) : f
+                    int nr = m.group(2) as int
+                    if (changed[f]?.contains(nr)) {
+                        found << [file: f, line: nr, check: m.group(4), message: m.group(5)]
+                    }
+                }
+            }
+            if (!canarySeen) {
+                throw new GradleException("Error Prone's findings for ${path} were not captured (${file} lacks the canary's) - " +
+                        'the gate cannot tell a clean change from a broken capture')
+            }
+        }
+        if (!found) {
+            logger.lifecycle('[diffErrorprone] no Error Prone finding on a changed library line')
+            return
+        }
+        found.each { f ->
+            logger.lifecycle("  [${f.check}] ${f.file}:${f.line} ${f.message}")
+            annotation('error', f.file, f.line, f.line, "Error Prone: ${f.check}",
+                    "${f.message}\nhttps://errorprone.info/bugpattern/${f.check}")
+        }
+        summary("### Error Prone on the change\n\n**Failed**: ${found.size()} finding(s) on changed lines.\n\n" +
+                '| Line | Check | Finding |\n|---|---|---|\n' +
+                found.collect { "| `${it.file}:${it.line}` | [${it.check}](https://errorprone.info/bugpattern/${it.check}) | ${it.message.replace('|', '\\|')} |" }.join('\n') + '\n\n')
+        throw new GradleException("Error Prone: ${found.size()} finding(s) on lines the change adds or edits (listed above). " +
+                'Fix them, or suppress one that is wrong for its line with @SuppressWarnings("<check>") and the reason.')
+    }
+}
+
+// ------------------------------------------------------------------- all four
+
+tasks.register('prCheck') {
+    group = 'verification'
+    description = 'The merge gates of a pull request: format, Error Prone, coverage and mutation of the change'
+    dependsOn 'formatCheck', 'diffErrorprone'
+    dependsOn 'diffCoverage', 'diffMutation'
+}

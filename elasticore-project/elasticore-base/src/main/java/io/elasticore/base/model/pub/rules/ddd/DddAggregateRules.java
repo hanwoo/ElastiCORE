@@ -26,7 +26,7 @@ import static io.elasticore.base.model.pub.rules.Ctx.ctx;
  * behaviour on the aggregate, and the DSL declares data - so what is generated
  * is the boundary and a place to write the behaviour, not the behaviour.
  */
-public class DddAggregateRules implements CodeRules {
+public class DddAggregateRules implements CodeRules, io.elasticore.base.model.pub.rules.AggregateBoundaries {
 
     /** Only a root is fetched by identity, so only a root has a repository. */
     @Rule(value = "ddd-repository", target = "repository", order = 1)
@@ -51,6 +51,12 @@ public class DddAggregateRules implements CodeRules {
         declineUnlessRoot(e);
     }
 
+    /** Nor GraphQL operations of its own: its root's answer carries it. */
+    @Rule(value = "ddd-graphql", target = "graphql", order = 1)
+    void graphql(EntitySpec e) {
+        declineUnlessRoot(e);
+    }
+
     @Rule(value = "ddd-service-test", target = "service_test", order = 1)
     void serviceTest(EntitySpec e) {
         declineUnlessRoot(e);
@@ -66,9 +72,24 @@ public class DddAggregateRules implements CodeRules {
      */
     @Rule(value = "ddd-repository-helper", target = "repositoryHelper", order = 15)
     void repositoryHelper(io.elasticore.base.model.pub.rules.DomainSpec d) {
+        // Over MyBatis a root's adapter writes its members through their
+        // mappers, so the helper keeps the members a root holds.
+        java.util.Set<String> held = new java.util.HashSet<String>();
+        if (io.elasticore.base.model.pub.rules.mybatis.MyBatisSql.applies(d)) {
+            for (EntitySpec e : d.entities()) {
+                for (io.elasticore.base.model.pub.rules.FieldSpec f
+                        : io.elasticore.base.model.pub.rules.mybatis.MyBatisSql.fields(e)) {
+                    if (io.elasticore.base.model.pub.rules.mybatis.MyBatisSql.isMemberCollection(e, f)
+                            || io.elasticore.base.model.pub.rules.mybatis.MyBatisSql.isMemberReference(e, f)) {
+                        held.add(f.coreItemType());
+                    }
+                }
+            }
+        }
         java.util.Iterator<EntitySpec> it = d.entities().iterator();
         while (it.hasNext()) {
-            if (!it.next().aggregateRoot()) it.remove();
+            EntitySpec e = it.next();
+            if (!e.aggregateRoot() && !held.contains(e.getName())) it.remove();
         }
     }
 

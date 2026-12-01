@@ -69,21 +69,31 @@ public class ServiceSrcPublisher extends SrcFilePublisher {
 
         this.baseCodeTmpl = createCodeTemplate(publisher, "template.service", "service.tmpl");
 
-        String extendServiceTmplName = "service_extend.tmpl";
-        boolean isSupportAI = false;
-        String aiConfig = publisher.getECoreModelContext().getDomain().getModel().getConfig("supportAI", "false");
-        if("true".equals(aiConfig)) {
-            isSupportAI = true;
-            extendServiceTmplName = "service_extend_ai.tmpl";
-        }
+        warnIfSupportAI(model.getInternalDomainName(), model.getConfig("supportAI", "false"));
 
-        this.extendSvcCodeTmpl = createCodeTemplate(publisher, "template.serviceExt", extendServiceTmplName);
+        this.extendSvcCodeTmpl = createCodeTemplate(publisher, "template.serviceExt", "service_extend.tmpl");
 
         //System.err.println(this.baseCodeTmpl);
 
     }
 
+    /**
+     * supportAI is gone: CRUD as Spring AI tools repeated the REST API an agent
+     * can already call, and put deletes by condition in a model's hands. A
+     * domain that still sets it gets the plain service; both generators say so
+     * with these words, through here. Whether it was said.
+     */
+    public static boolean warnIfSupportAI(String domainName, String supportAI) {
+        if (!"true".equals(supportAI)) return false;
+        io.elasticore.base.util.ConsoleLog.printWarn(supportAIRemoved(domainName));
+        return true;
+    }
 
+    static String supportAIRemoved(String domainName) {
+        return "[ElastiCORE] domain '" + domainName + "': supportAI was removed and is ignored - the service is"
+                + " generated without Spring AI tools. An XxxService that keeps @Tool methods (one written once by"
+                + " 2.x, or edited) keeps them until you delete them; give an agent the REST API (OpenAPI) instead.";
+    }
 
     private boolean isPageable(DataTransfer searchDTO) {
         Annotation annotation = searchDTO.getMetaInfo().getMetaAnnotation(DataTransferAnnotation.META_SEARCHABLE);
@@ -174,15 +184,6 @@ public class ServiceSrcPublisher extends SrcFilePublisher {
         return sb.toString();
     }
 
-    protected String getEntityDescName(Entity entity) {
-        String entityName =  targetEntityName(entity);
-        String desc = entity.getMetaInfo().getLabel();
-        if(desc==null || desc.isEmpty()) {
-            return entityName;
-        }
-        return entityName+" ("+desc+")";
-    }
-
 
     public void publish(ModelDomain domain, Entity entity, DataTransfer dto, DataTransfer searchDto) {
 
@@ -204,7 +205,6 @@ public class ServiceSrcPublisher extends SrcFilePublisher {
 
         String orgEntityClassName = entity.getIdentity().getName();
         String entityClassName = targetEntityName(entity); //for rollup
-        String entityDescName = getEntityDescName(entity); //for rollup
         String mappingCode ="";
         String orgEntityConvert= "";
         if(!orgEntityClassName.equals(entityClassName)) {
@@ -325,21 +325,15 @@ public class ServiceSrcPublisher extends SrcFilePublisher {
         }
 
         CodeTemplate.Parameters params = CodeTemplate.newParameters();
-        params
-                .set("className", className)
+        params.set("className", className)
                 .set("domainName", StringUtils.capitalize(domainName))
                 .set("entityClassName", entityClassName)
-                .set("entityDescName", entityDescName)
-
                 .set("orgEntityClassName", orgEntityClassName)
                 .set("orgEntityConvert", orgEntityConvert)
-                .set("importList",importList)
-
-
+                .set("importList", importList)
                 .set("keyDtoClassName", keyDtoClassName)
                 .set("dtoClassName", dtoClassName)
                 .set("mappingCode", mappingCode)
-
                 .set("mapperName", mapperName)
                 .set("searchDTOClassName", searchDTOClassName)
                 .set("pkType", pkType)
@@ -351,25 +345,19 @@ public class ServiceSrcPublisher extends SrcFilePublisher {
                 .set("pkDtoInfo", pkDtoInfo)
                 .set("pkDtoInfo2", pkDtoInfo2)
                 .set("pkDtoDefine", pkDtoDefine)
-
                 .set("childRefInfo", cb.toString())
-                .set("isListOutput",isListOutput)
-                .set("isPageOutput",isPageOutput)
-                .set("isExposeOutput",isExposeOutput)
-
-
-                .set("isCustomPageOutput",isCustomPageOutput)
-                .set("isCustomListOutput",isCustomListOutput)
-                .set("isSkipNull",isSkipNull)
-
-
-                .set("searchResultDTOClassName",searchResultDTOClassName)
-                .set("selectColumnNmList" ,selectColumnNmList)
+                .set("isListOutput", isListOutput)
+                .set("isPageOutput", isPageOutput)
+                .set("isExposeOutput", isExposeOutput)
+                .set("isCustomPageOutput", isCustomPageOutput)
+                .set("isCustomListOutput", isCustomListOutput)
+                .set("isSkipNull", isSkipNull)
+                // The 2.x generator keeps its bulk delete by search (Spring Boot 3).
+                .set("rowByRowDelete", false)
+                .set("searchResultDTOClassName", searchResultDTOClassName)
+                .set("selectColumnNmList", selectColumnNmList)
                 .set("toSearchListMappingName", toSearchListMappingName)
-
-
-
-                .set("j2eePkgName",getPersistentPackageName(domain))
+                .set("j2eePkgName", getPersistentPackageName(domain))
                 .set("entityPackageName", entityPackageName)
                 .set("dtoPackageName", dtoPackageName)
                 .set("repositoryPackageName", repoPackageName)

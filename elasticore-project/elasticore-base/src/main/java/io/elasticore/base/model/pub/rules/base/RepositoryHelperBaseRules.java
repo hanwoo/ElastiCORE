@@ -27,6 +27,12 @@ public class RepositoryHelperBaseRules implements CodeRules {
 
     @Rule(value = "helper-vars", target = "repositoryHelper", order = 10)
     void vars(DomainSpec d) {
+        // Over MyBatis the helper holds the mappers and nothing of JPA's.
+        if (io.elasticore.base.model.pub.rules.mybatis.MyBatisSql.applies(d)) {
+            ctx(d).template("mybatis_repositoryHelper");
+        } else if (io.elasticore.base.model.pub.rules.mongo.MongoDocs.applies(d)) {
+            ctx(d).template("mongo_repositoryHelper");
+        }
         ctx(d).var("packageName", d.pkg("repository"))
               .var("entityPackageName", d.pkg("entity"))
               .var("dtoPackageName", d.pkg("dto"))
@@ -44,16 +50,44 @@ public class RepositoryHelperBaseRules implements CodeRules {
     void repositories(DomainSpec d) {
         SourceCode c = ctx(d);
 
+        // Over MyBatis an entity a collection holds has a mapper even without
+        // a service of its own: its rows are read and written with the root.
+        java.util.Set<String> held = new java.util.HashSet<String>();
+        if (io.elasticore.base.model.pub.rules.mybatis.MyBatisSql.applies(d)) {
+            for (EntitySpec e : d.entities()) {
+                for (io.elasticore.base.model.pub.rules.FieldSpec f
+                        : io.elasticore.base.model.pub.rules.mybatis.MyBatisSql.collections(e)) {
+                    held.add(f.coreItemType());
+                }
+                // and a member a root holds by a to-one relation, written with it
+                for (io.elasticore.base.model.pub.rules.FieldSpec f
+                        : io.elasticore.base.model.pub.rules.mybatis.MyBatisSql.fields(e)) {
+                    if (io.elasticore.base.model.pub.rules.mybatis.MyBatisSql.isMemberReference(e, f)) {
+                        held.add(f.coreItemType());
+                    }
+                }
+            }
+        }
+
         for (EntitySpec e : d.entities()) {
+            if (held.contains(e.getName()) && e.pkField() != null && !(e.hasMeta("expose") || e.hasMeta("service"))) {
+                inject(c, e.getName());
+                continue;
+            }
             // An entity that inherits its key still has one: 2.x asks the
             // entity for its pk field, which resolves through the parent.
             if (e.pkField() == null && !hasInheritedKey(e)) continue;
             if (e.hasMeta("embeddable")) continue;
             // The v3 and Kotlin runs write a repository only for an entity
-            // with a service and a key of its own (RulesGenRunner); an @extend
-            // child or an entity without @expose/@service has none to inject,
-            // and naming it failed the compile.
-            if (!c.compatible() && (e.pkField() == null || !(e.hasMeta("expose") || e.hasMeta("service")))) continue;
+            // with a service, or @repository, and a key of its own
+            // (RulesGenRunner); an @extend child or an entity with none of
+            // them has none to inject, and naming it failed the compile.
+            // Over MyBatis @repository writes no mapper yet.
+            boolean repositoryOnly =
+                    e.hasMeta("repository") && !io.elasticore.base.model.pub.rules.mybatis.MyBatisSql.applies(d);
+            if (!c.compatible()
+                    && (e.pkField() == null || !(e.hasMeta("expose") || e.hasMeta("service") || repositoryOnly)))
+                continue;
             inject(c, e.getName());
         }
 

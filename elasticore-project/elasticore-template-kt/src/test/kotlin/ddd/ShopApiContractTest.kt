@@ -186,4 +186,125 @@ class ShopApiContractTest {
             .content("""{"agentId":$otherId,"login":"taken"}""")).andReturn().response.status
         assertThat(rename).isEqualTo(409)
     }
+
+    @Autowired
+    private lateinit var jdbc: org.springframework.jdbc.core.JdbcTemplate
+
+    @Test
+    @DisplayName("@signin(refresh=password), as refresh=request: a grade changed in the row is the session's at the next request; a removed agent's session ends")
+    fun theSessionFollowsTheAgentsRow() {
+        val agents = "/api/v1/shop/agent"
+        fun create(login: String) = assertThat(mvc.perform(post(agents).contentType(MediaType.APPLICATION_JSON)
+            .content("""{"login":"$login","secret":"pw-$login"}""")).andReturn().response.status).isEqualTo(200)
+        create("troi")
+        create("riker")
+        val signedIn = mvc.perform(post("$agents/signin").contentType(MediaType.APPLICATION_JSON)
+            .content("""{"login":"riker","secret":"pw-riker"}""")).andReturn()
+        val id = json.readTree(signedIn.response.contentAsString).path("agentId").asLong()
+        val session = signedIn.request.session as org.springframework.mock.web.MockHttpSession
+        fun search() = mvc.perform(post("$agents/search").session(session).contentType(MediaType.APPLICATION_JSON)
+            .content("{}")).andReturn().response
+        // Agents are read by their owner: riker's search finds riker alone.
+        assertThat(json.readTree(search().contentAsString).path("content").size()).isEqualTo(1)
+
+        // The grade changes in the row - an administrator's screen, a batch - not through this session.
+        jdbc.update("update shop_agent set grade = 'ADMIN' where agent_id = ?", id)
+        // The same session, not signed in again: the administrator's search, every agent.
+        assertThat(json.readTree(search().contentAsString).path("content").size()).isGreaterThan(1)
+
+        jdbc.update("delete from shop_agent where agent_id = ?", id)
+        assertThat(search().status).isEqualTo(401)
+        assertThat(mvc.perform(get("$agents/me").session(session)).andReturn().response.status).isEqualTo(401)
+    }
+
+    @Test
+    @DisplayName("@signin(refresh=password): a password change ends the sessions opened before it, but the one that made it and an administrator's")
+    fun aPasswordChangeEndsTheSessionsOpenedBeforeIt() {
+        val agents = "/api/v1/shop/agent"
+        fun create(login: String) = assertThat(mvc.perform(post(agents).contentType(MediaType.APPLICATION_JSON)
+            .content("""{"login":"$login","secret":"pw-$login"}""")).andReturn().response.status).isEqualTo(200)
+        fun signIn(login: String, secret: String): org.springframework.test.web.servlet.MvcResult {
+            val r = mvc.perform(post("$agents/signin").contentType(MediaType.APPLICATION_JSON)
+                .content("""{"login":"$login","secret":"$secret"}""")).andReturn()
+            assertThat(r.response.status).isEqualTo(200)
+            return r
+        }
+        fun session(r: org.springframework.test.web.servlet.MvcResult) = r.request.session as org.springframework.mock.web.MockHttpSession
+        fun search(s: org.springframework.mock.web.MockHttpSession) = mvc.perform(post("$agents/search").session(s)
+            .contentType(MediaType.APPLICATION_JSON).content("{}")).andReturn().response.status
+        fun setSecret(by: org.springframework.mock.web.MockHttpSession, id: Long, secret: String) =
+            mvc.perform(put(agents).session(by).contentType(MediaType.APPLICATION_JSON)
+                .content("""{"agentId":$id,"secret":"$secret"}""")).andReturn().response.status
+
+        create("worf")
+        val first = signIn("worf", "pw-worf")
+        val id = json.readTree(first.response.contentAsString).path("agentId").asLong()
+        val changer = session(first)
+        val other = session(signIn("worf", "pw-worf"))
+
+        assertThat(setSecret(changer, id, "new-worf")).isEqualTo(200)
+        assertThat(search(changer)).isEqualTo(200)
+        assertThat(search(changer)).isEqualTo(200)
+        assertThat(search(other)).isEqualTo(401)
+
+        create("picard")
+        jdbc.update("update shop_agent set grade = 'ADMIN' where login = 'picard'")
+        val admin = session(signIn("picard", "pw-picard"))
+        assertThat(setSecret(admin, id, "by-admin")).isEqualTo(200)
+        assertThat(search(changer)).isEqualTo(401)
+        assertThat(mvc.perform(get("$agents/me").session(admin)).andReturn().response.status).isEqualTo(200)
+        signIn("worf", "by-admin")
+    }
+
+    @Test
+    @DisplayName("export (issue 271), in Kotlin: an agent's CSV holds the agent's own tickets only, as the search does")
+    fun anAgentExportsTheirOwnTicketsOnly() {
+        val agents = "/api/v1/shop/agent"
+        val tickets = "/api/v1/shop/ticket"
+        fun session(login: String): org.springframework.mock.web.MockHttpSession {
+            assertThat(mvc.perform(post(agents).contentType(MediaType.APPLICATION_JSON)
+                .content("""{"login":"$login","secret":"pw-$login"}""")).andReturn().response.status).isEqualTo(200)
+            val r = mvc.perform(post("$agents/signin").contentType(MediaType.APPLICATION_JSON)
+                .content("""{"login":"$login","secret":"pw-$login"}""")).andReturn()
+            return r.request.session as org.springframework.mock.web.MockHttpSession
+        }
+        fun ticket(by: org.springframework.mock.web.MockHttpSession, subject: String): String {
+            val r = mvc.perform(post(tickets).session(by).contentType(MediaType.APPLICATION_JSON)
+                .content("""{"subject":"$subject"}""")).andReturn().response
+            assertThat(r.status).describedAs(r.contentAsString).isEqualTo(200)
+            return json.readTree(r.contentAsString).path("ticketId").asText()
+        }
+        val data = session("data")
+        val geordi = session("geordi")
+        val mine = ticket(data, "=warp core")
+        val theirs = ticket(geordi, "visor")
+
+        val response = mvc.perform(post("$tickets/export").session(data).contentType(MediaType.APPLICATION_JSON)
+            .content("""{"columns":["ticketId","subject","status"]}""")).andReturn().response
+        assertThat(response.status).isEqualTo(200)
+        assertThat(response.contentType).isEqualTo("text/csv;charset=UTF-8")
+        val csv = String(response.contentAsByteArray, Charsets.UTF_8)
+        val lines = csv.removePrefix("\uFEFF").trimEnd().split("\r\n")
+        assertThat(lines[0]).isEqualTo("ticketId,subject,status")
+        // Guarded as text; the status as the JSON writes it, its code.
+        assertThat(lines).contains("$mine,'=warp core,OPN")
+        assertThat(csv).doesNotContain(theirs)
+        assertThat(lines).hasSize(2)
+
+        // labels (issue 289): the enumerations by their label column - this domain has no label bundle - "*" every one.
+        val labelled = mvc.perform(post("$tickets/export").session(data).contentType(MediaType.APPLICATION_JSON)
+            .content("""{"columns":["ticketId","status","billing"],"labels":"*"}""")).andReturn().response
+        assertThat(labelled.status).isEqualTo(200)
+        assertThat(String(labelled.contentAsByteArray, Charsets.UTF_8).removePrefix("﻿").trimEnd().split("\r\n"))
+            .containsExactly("ticketId,status,billing", "$mine,Open,Unbilled")
+        val named = mvc.perform(post("$tickets/export").session(data).contentType(MediaType.APPLICATION_JSON)
+            .content("""{"columns":["ticketId","status","billing"],"labels":["billing"]}""")).andReturn().response
+        assertThat(String(named.contentAsByteArray, Charsets.UTF_8)).contains("$mine,OPN,Unbilled")
+        // Not an enumeration: 400 naming it.
+        val refused = mvc.perform(post("$tickets/export").session(data).contentType(MediaType.APPLICATION_JSON)
+            .content("""{"labels":["subject"]}""")).andReturn().response
+        assertThat(refused.status).isEqualTo(400)
+        assertThat(json.readTree(refused.contentAsString).path("code").asText()).isEqualTo("export.labels")
+        assertThat(json.readTree(refused.contentAsString).path("detail").asText()).contains("subject")
+    }
 }

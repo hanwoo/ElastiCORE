@@ -76,29 +76,34 @@ public class JpaServiceCompatFileRules implements CodeRules {
         boolean isSkipNull = !"false".equals(e.metaValue("dynamicupdate"));
 
         c.var("packageName", e.pkg("service"))
-         .var("entityPackageName", e.pkg("entity"))
-         .var("dtoPackageName", e.pkg("dto"))
-         .var("repositoryPackageName", e.pkg("repository"))
-         .var("j2eePkgName", "jakarta".equals(e.config("j2ee")) ? "jakarta" : "javax")
-         .var("className", "%sCoreService", orgEntityClassName)
-         .var("domainName", e.domainClassName())
-         .var("entityClassName", entityClassName)
-         .var("orgEntityClassName", orgEntityClassName)
-         .var("orgEntityConvert", orgEntityConvert)
-         .var("keyDtoClassName", "%sKeyDTO", orgEntityClassName)
-         .var("dtoClassName", dtoClassName)
-         .var("mappingCode", mappingCode)
-         .var("mapperName", "%sMapper", e.domainClassName())
-         .var("searchDTOClassName", searchDtoName(e))
-         .var("isListOutput", String.valueOf(isListOutput))
-         .var("isPageOutput", String.valueOf(isPageOutput))
-         .var("isExposeOutput", String.valueOf(isExposeOutput))
-         .var("isCustomPageOutput", "false")
-         .var("isCustomListOutput", "false")
-         .var("isSkipNull", String.valueOf(isSkipNull))
-         .var("searchResultDTOClassName", searchResultDto)
-         .var("selectColumnNmList", "")
-         .var("toSearchListMappingName", toSearchListMappingName);
+                .var("entityPackageName", e.pkg("entity"))
+                .var("dtoPackageName", e.pkg("dto"))
+                .var("repositoryPackageName", e.pkg("repository"))
+                .var("j2eePkgName", "jakarta".equals(e.config("j2ee")) ? "jakarta" : "javax")
+                .var("className", "%sCoreService", orgEntityClassName)
+                .var("domainName", e.domainClassName())
+                .var("entityClassName", entityClassName)
+                .var("orgEntityClassName", orgEntityClassName)
+                .var("orgEntityConvert", orgEntityConvert)
+                .var("keyDtoClassName", "%sKeyDTO", orgEntityClassName)
+                .var("dtoClassName", dtoClassName)
+                .var("mappingCode", mappingCode)
+                .var("mapperName", "%sMapper", e.domainClassName())
+                .var("searchDTOClassName", searchDtoName(e))
+                .var("isListOutput", String.valueOf(isListOutput))
+                .var("isPageOutput", String.valueOf(isPageOutput))
+                .var("isExposeOutput", String.valueOf(isExposeOutput))
+                .var("isCustomPageOutput", "false")
+                .var("isCustomListOutput", "false")
+                .var("isSkipNull", String.valueOf(isSkipNull))
+                // Spring Data JPA 4 (Spring Boot 4) has no delete(Specification): a delete by search
+                // reads the rows and removes them. Spring Boot 3 keeps 2.x's bulk delete, byte for byte.
+                .var(
+                        "rowByRowDelete",
+                        String.valueOf(io.elasticore.base.model.pub.rules.RulesConfig.springBootMajor() >= 4))
+                .var("searchResultDTOClassName", searchResultDto)
+                .var("selectColumnNmList", "")
+                .var("toSearchListMappingName", toSearchListMappingName);
 
         keyVars(c, e);
         joinFetchVars(c, e);
@@ -142,14 +147,24 @@ public class JpaServiceCompatFileRules implements CodeRules {
          .var("pkDtoDefine", define.toString());
     }
 
+    private void joinFetchVars(SourceCode c, EntitySpec e) {
+        List<String> fetches = new ArrayList<String>();
+        for (FieldSpec f : fetchedRelations(e)) {
+            fetches.add(String.format("root.fetch(%s, JoinType.LEFT);", RuleText.quote(f.name())));
+        }
+        c.var("needJoinProcess", String.valueOf(!fetches.isEmpty()))
+         .var("allRelationshipFetches", String.join("\n                ", fetches));
+    }
+
     /**
      * The relations fetched with the root: the entity's own fields whose
      * type is an entity of the domain, when table.autoJoin is on or the
-     * field is marked @fetchjoin.
+     * field is marked @fetchjoin. The v3 service, which fetches none of
+     * them, names the same ones in its warning.
      */
-    private void joinFetchVars(SourceCode c, EntitySpec e) {
-        boolean autoJoin = "true".equals(e.config("table.autoJoin"));
-        List<String> fetches = new ArrayList<String>();
+    static List<FieldSpec> fetchedRelations(EntitySpec e) {
+        boolean autoJoin = autoJoin(e);
+        List<FieldSpec> fetched = new ArrayList<FieldSpec>();
         for (FieldSpec f : e.fields()) {
             Field raw = f.raw();
             String itemType = raw != null ? raw.getTypeInfo().getCoreItemType() : f.coreItemType();
@@ -157,12 +172,13 @@ public class JpaServiceCompatFileRules implements CodeRules {
             boolean fetchJoin = raw != null
                     ? raw.hasAnnotation(EntityAnnotation.FETCH_JOIN)
                     : f.hasDsl("fetchjoin");
-            if (autoJoin || fetchJoin) {
-                fetches.add(String.format("root.fetch(%s, JoinType.LEFT);", RuleText.quote(f.name())));
-            }
+            if (autoJoin || fetchJoin) fetched.add(f);
         }
-        c.var("needJoinProcess", String.valueOf(!fetches.isEmpty()))
-         .var("allRelationshipFetches", String.join("\n                ", fetches));
+        return fetched;
+    }
+
+    static boolean autoJoin(EntitySpec e) {
+        return "true".equals(e.config("table.autoJoin"));
     }
 
     private static boolean isKey(FieldSpec f) {

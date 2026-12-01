@@ -25,8 +25,6 @@ import java.sql.Statement;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -63,22 +61,31 @@ class MetricsTest {
         try (InputStream in = getClass().getResourceAsStream("/blueprint/semantic_model.yml")) {
             model = new Yaml().load(in);
         }
-        Map<String, String> tables = new HashMap<String, String>();
-        for (Map<String, Object> ds : (List<Map<String, Object>>) model.get("datasets")) {
-            tables.put((String) ds.get("name"), (String) ds.get("source"));
-        }
         Map<String, BigDecimal> measured = new HashMap<String, BigDecimal>();
-        for (Map<String, Object> m : (List<Map<String, Object>>) model.get("metrics")) {
-            Map<String, Object> expression = (Map<String, Object>) m.get("expression");
-            String sql = (String) ((List<Map<String, Object>>) expression.get("dialects")).get(0).get("expression");
-            measured.put((String) m.get("name"), run(sql, tables));
+        for (Map<String, Object> ds : (List<Map<String, Object>>) model.get("datasets")) {
+            if (!ds.containsKey("metrics")) continue;
+            for (Map<String, Object> m : (List<Map<String, Object>>) ds.get("metrics")) {
+                Map<String, Object> expression = (Map<String, Object>) m.get("expression");
+                // The portable form: a metric is always in the Ossie language.
+                String sql = (String) expression.get("sql");
+                assertThat(expression).as((String) m.get("name")).containsKey("sql").doesNotContainKey("dialects");
+                measured.put((String) m.get("name"), run(sql, (String) ds.get("source")));
+            }
         }
+        // Each reads one entity, so each is its dataset's: none is left at the model root.
+        assertThat(model).doesNotContainKey("metrics");
 
         // The same, from the entities.
         List<PurchaseOrder> orders = entityManager.createQuery("select o from PurchaseOrder o", PurchaseOrder.class).getResultList();
         BigDecimal revenue = BigDecimal.ZERO;
-        long kept = 0, shippedCount = 0, cancelledCount = 0;
+        long kept = 0, shippedCount = 0, cancelledCount = 0, placedCount = 0, paidFinished = 0;
+        java.util.Set<Long> buyers = new java.util.HashSet<Long>();
+        java.util.Set<Long> keptBuyers = new java.util.HashSet<Long>();
         for (PurchaseOrder o : orders) {
+            buyers.add(o.getCustomerId());
+            if (o.getStatus() != OrderStatus.CANCELLED) keptBuyers.add(o.getCustomerId());
+            if (o.getStatus() == OrderStatus.PLACED) placedCount++;
+            if (o.getStatus() != OrderStatus.PLACED && o.getTotal().toBigDecimal().signum() > 0) paidFinished++;
             if (o.getStatus() != OrderStatus.CANCELLED) {
                 revenue = revenue.add(o.getTotal().toBigDecimal());
                 kept++;
@@ -97,22 +104,121 @@ class MetricsTest {
         assertThat(measured.get("shippedOrders")).isEqualByComparingTo(BigDecimal.valueOf(shippedCount));
         assertThat(measured.get("cancelledOrders")).isEqualByComparingTo(BigDecimal.valueOf(cancelledCount));
         assertThat(measured.get("customerCount")).isEqualByComparingTo(BigDecimal.valueOf(customers));
+
+        // Written with a list, an or, a group, a not: the same numbers a second way.
+        assertThat(placedCount).as("every state has a row").isPositive();
+        assertThat(shippedCount).isPositive();
+        assertThat(cancelledCount).isPositive();
+        assertThat(paidFinished).isPositive();
+        assertThat(measured.get("liveOrders")).isEqualByComparingTo(BigDecimal.valueOf(placedCount + shippedCount));
+        assertThat(measured.get("otherOrders")).isEqualByComparingTo(BigDecimal.valueOf(kept));
+        assertThat(measured.get("finishedOrders")).isEqualByComparingTo(BigDecimal.valueOf(shippedCount + cancelledCount));
+        assertThat(measured.get("paidFinished")).isEqualByComparingTo(BigDecimal.valueOf(paidFinished));
+        assertThat(measured.get("unfinished")).isEqualByComparingTo(BigDecimal.valueOf(placedCount));
+        // Three orders by one customer are one buyer.
+        assertThat((long) orders.size()).as("a customer with several orders").isGreaterThan(buyers.size());
+        assertThat(measured.get("buyers")).isEqualByComparingTo(BigDecimal.valueOf(buyers.size()));
+        assertThat(measured.get("keptBuyers")).isEqualByComparingTo(BigDecimal.valueOf(keptBuyers.size()));
     }
 
-    /** A metric's SQL names datasets; on the database it reads their tables. */
-    private BigDecimal run(String expression, Map<String, String> tables) throws Exception {
-        String sql = expression;
-        String from = null;
-        for (Map.Entry<String, String> t : tables.entrySet()) {
-            Matcher m = Pattern.compile("\\b" + t.getKey() + "\\.").matcher(sql);
-            if (!m.find()) continue;
-            assertThat(from).as("one dataset per metric here: " + expression).isNull();
-            from = t.getValue();
-            sql = sql.replaceAll("\\b" + t.getKey() + "\\.", t.getValue() + ".");
+    /**
+     * A line without in, or, a parenthesis or distinct is written as it was before they could be read,
+     * now in its dataset's metrics, on the dataset's fields by their own names.
+     */
+    @Test
+    void theMetricsOfTheOldFormAreWrittenAsTheyWere() throws Exception {
+        Map<String, Object> model;
+        try (InputStream in = getClass().getResourceAsStream("/blueprint/semantic_model.yml")) {
+            model = new Yaml().load(in);
         }
-        assertThat(from).as("a dataset in " + expression).isNotNull();
+        assertThat(datasetMetrics(model))
+                .containsEntry("PurchaseOrder.revenue", "SUM(CASE WHEN status <> 'CAN' THEN total END)")
+                .containsEntry("PurchaseOrder.orderCount", "COUNT(CASE WHEN status <> 'CAN' THEN 1 END)")
+                .containsEntry(
+                        "PurchaseOrder.averageOrder",
+                        "(SUM(CASE WHEN status <> 'CAN' THEN total END))"
+                                + " / NULLIF((COUNT(CASE WHEN status <> 'CAN' THEN 1 END)), 0)")
+                .containsEntry("PurchaseOrder.shippedOrders", "COUNT(CASE WHEN status = 'SHP' THEN 1 END)")
+                .containsEntry("PurchaseOrder.cancelledOrders", "COUNT(CASE WHEN status = 'CAN' THEN 1 END)")
+                .containsEntry("Customer.customerCount", "COUNT(CASE WHEN role = 'U' THEN 1 END)");
+    }
+
+    /** Each dataset's metrics, named as a consumer names them - PurchaseOrder.revenue - and their SQL. */
+    @SuppressWarnings("unchecked")
+    private static Map<String, String> datasetMetrics(Map<String, Object> model) {
+        Map<String, String> written = new HashMap<String, String>();
+        for (Map<String, Object> ds : (List<Map<String, Object>>) model.get("datasets")) {
+            if (!ds.containsKey("metrics")) continue;
+            for (Map<String, Object> m : (List<Map<String, Object>>) ds.get("metrics")) {
+                written.put(ds.get("name") + "." + m.get("name"),
+                        (String) ((Map<String, Object>) m.get("expression")).get("sql"));
+            }
+        }
+        return written;
+    }
+
+    /**
+     * As in SQL, a row whose status is null meets neither a condition nor its not: != , not in and
+     * not (...) leave it out, so unfinished and finishedOrders do not add up to every order then
+     * (the DSL guide says so). The status is taken away in a transaction that is rolled back.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void aNullStatusIsInNeitherAConditionNorItsNot() throws Exception {
+        MockHttpSession user = signIn("user", "user");
+        String unknown = order(user, 1000, 1);
+        Map<String, Object> model;
+        try (InputStream in = getClass().getResourceAsStream("/blueprint/semantic_model.yml")) {
+            model = new Yaml().load(in);
+        }
+        Map<String, String> sqls = new HashMap<String, String>();
+        for (Map.Entry<String, String> m : datasetMetrics(model).entrySet()) {
+            if (m.getKey().startsWith("PurchaseOrder.")) sqls.put(m.getKey().substring("PurchaseOrder.".length()), m.getValue());
+        }
+        try (Connection c = dataSource.getConnection()) {
+            c.setAutoCommit(false);
+            try {
+                try (java.sql.PreparedStatement p =
+                        c.prepareStatement("UPDATE ps_purchase_order SET status = NULL WHERE order_id = ?")) {
+                    p.setString(1, unknown);
+                    assertThat(p.executeUpdate()).isEqualTo(1);
+                }
+                long all = count(c, "SELECT COUNT(*) FROM ps_purchase_order");
+                long cancelled = count(c, "SELECT COUNT(*) FROM ps_purchase_order WHERE status = 'CAN'");
+                long nulls = count(c, "SELECT COUNT(*) FROM ps_purchase_order WHERE status IS NULL");
+                assertThat(nulls).isEqualTo(1);
+                long finished = count(c, metric(sqls.get("finishedOrders")));
+                long unfinished = count(c, metric(sqls.get("unfinished")));
+                assertThat(finished + unfinished).as("the null row is in neither").isEqualTo(all - nulls);
+                assertThat(count(c, metric(sqls.get("otherOrders")))).as("not in leaves it out")
+                        .isEqualTo(all - cancelled - nulls);
+                assertThat(count(c, metric(sqls.get("orderCount")))).as("!= leaves it out")
+                        .isEqualTo(all - cancelled - nulls);
+            } finally {
+                c.rollback();
+            }
+        }
+    }
+
+    /** A PurchaseOrder metric as a query on its table, whose columns its fields are. */
+    private static String metric(String sql) {
+        return "SELECT " + sql + " FROM ps_purchase_order";
+    }
+
+    private static long count(Connection c, String query) throws Exception {
+        try (Statement s = c.createStatement(); ResultSet rs = s.executeQuery(query)) {
+            rs.next();
+            return rs.getLong(1);
+        }
+    }
+
+    /**
+     * A dataset's metric names its fields by their own names, and each field here is the column of
+     * the same name: on the database it is a query on the dataset's table as written.
+     */
+    private BigDecimal run(String expression, String table) throws Exception {
         try (Connection c = dataSource.getConnection(); Statement s = c.createStatement();
-             ResultSet rs = s.executeQuery("SELECT " + sql + " FROM " + from)) {
+             ResultSet rs = s.executeQuery("SELECT " + expression + " FROM " + table)) {
             rs.next();
             BigDecimal value = rs.getBigDecimal(1);
             return value == null ? BigDecimal.ZERO : value;

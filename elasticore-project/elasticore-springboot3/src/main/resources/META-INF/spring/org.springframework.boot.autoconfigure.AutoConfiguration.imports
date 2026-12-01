@@ -1,0 +1,6 @@
+io.elasticore.springboot.autoconfigure.ElastiCoreAutoConfiguration
+io.elasticore.springboot.autoconfigure.ElastiCoreMyBatisAutoConfiguration
+io.elasticore.springboot.autoconfigure.ElastiCoreLookupAutoConfiguration
+io.elasticore.springboot.autoconfigure.ElastiCoreGraphQlAutoConfiguration
+io.elasticore.springboot.autoconfigure.ElastiCoreMaskAutoConfiguration
+io.elasticore.springboot.autoconfigure.ElastiCoreCryptoAutoConfiguration

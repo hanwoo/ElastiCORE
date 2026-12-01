@@ -122,9 +122,15 @@ public class ModelExtractor {
         for (Map.Entry<String, List<String>> entry : typeRegistry.entrySet()) {
             List<String> domains = entry.getValue();
             if (domains.size() > 1) {
-                // Anchor warning to the first domain so it gets routed correctly when printed
-                ConsoleLog.storeLog("DSL_WARN",
-                        String.format("[%s] duplicate type '%s' is defined in multiple domains: %s",
+                // Anchor warning to the first domain so it gets routed correctly when printed.
+                // A type is named by its simple name in every domain and imported from its own, so two
+                // of one name leave a reference to it pointing at either: one of them is renamed.
+                ConsoleLog.storeLog(
+                        "DSL_WARN",
+                        String.format(
+                                "[%s] duplicate type '%s' is defined in multiple domains: %s"
+                                        + " - a type name is unique across domains: rename one, and let the"
+                                        + " other domains use it from where it is declared",
                                 domains.get(0), entry.getKey(), String.join(", ", domains)));
             }
         }
@@ -147,6 +153,14 @@ public class ModelExtractor {
                         Entity e = items.get(i);
                         if (e == null) continue;
                         validateFieldTypes(e.getIdentity().getName(), e.getItems(), domainName, typeRegistry);
+                        validateParent(e.getIdentity().getName(), e.getMetaInfo(), domainName, typeRegistry);
+                        if (io.elasticore.base.model.dto.TemplateList.of(e.getMetaInfo())
+                                .hasLists()) {
+                            refuse(
+                                    domainName,
+                                    e.getIdentity().getName()
+                                            + ": a @template lists the fields of a DTO, and this is an entity");
+                        }
                     }
                 }
 
@@ -158,10 +172,63 @@ public class ModelExtractor {
                         DataTransfer d = items.get(i);
                         if (d == null) continue;
                         validateFieldTypes(d.getIdentity().getName(), d.getItems(), domainName, typeRegistry);
+                        validateParent(d.getIdentity().getName(), d.getMetaInfo(), domainName, typeRegistry);
+                        reportForcedRefs(d, domainName, allContexts);
+                        for (String problem : io.elasticore.base.model.dto.TemplateList.problemsOf(d, allContexts))
+                            refuse(domainName, problem);
                     }
                 }
             }
         }
+    }
+
+    /**
+     * A name a DTO's @template lists that would give it no field stops the run,
+     * as a misspelt one does. Apart from validateGlobalTypeReferences because
+     * the rule engine rewrites its references in between, and a relation's name
+     * then keeps the field that holds its id.
+     *
+     * @param valueObjects whether a DTO of the model carries a value object whole
+     */
+    public static void validateListedNames(
+            List<ECoreModelContext> allContexts, java.util.function.Predicate<ECoreModel> valueObjects) {
+        if (allContexts == null) return;
+        for (ECoreModelContext ctx : allContexts) {
+            String[] domainNames = ctx.getInternalDomainNames();
+            if (domainNames == null) continue;
+            for (String domainName : domainNames) {
+                ModelDomain domain = ctx.getDomain(domainName);
+                ECoreModel model = domain == null ? null : domain.getModel();
+                DataTransferModels dms = model == null ? null : model.getDataTransferModels();
+                if (dms == null) continue;
+                ModelComponentItems<DataTransfer> items = dms.getItems();
+                for (int i = 0; i < items.size(); i++) {
+                    for (String problem : io.elasticore.base.model.dto.TemplateList.emptyNamesOf(
+                            items.get(i), allContexts, valueObjects.test(model))) {
+                        refuse(domainName, problem);
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * A @ref onto a relation's key with @forceupdate that cannot clear it
+     * stops the run - 2.x on the DSL warning, the rule engine on the failure,
+     * said once; one that would do nothing is only said.
+     */
+    private static void reportForcedRefs(DataTransfer dto, String domainName, List<ECoreModelContext> allContexts) {
+        io.elasticore.base.model.dto.ForcedRefCheck.Findings found =
+                io.elasticore.base.model.dto.ForcedRefCheck.of(dto, allContexts);
+        for (String problem : found.refused) refuse(domainName, problem);
+        for (String warning : found.warned) ConsoleLog.printWarn("[" + domainName + "] " + warning);
+    }
+
+    /** What stops the run: 2.x on the DSL warning, the rule engine on the failure, said once. */
+    private static void refuse(String domainName, String problem) {
+        String message = "[" + domainName + "] " + problem;
+        ConsoleLog.storeLog("DSL_WARN", message);
+        io.elasticore.base.model.pub.rules.ModelCheck.failSaid(message);
     }
 
     private static void registerType(Map<String, List<String>> registry, String typeName, String domainName) {
@@ -174,6 +241,34 @@ public class ModelExtractor {
         if (!domains.contains(domainName)) {
             domains.add(domainName);
         }
+    }
+
+    /**
+     * An @extend(Parent) naming no Entity or DTO of any domain: said as a DSL
+     * warning, as an unresolved field type is. A warning, not an error - a
+     * class written by hand may be the parent on purpose. A full class name
+     * and a domain-qualified one (other:Parent) are not looked up, as for fields.
+     */
+    private static void validateParent(
+            String componentName,
+            io.elasticore.base.model.MetaInfo meta,
+            String domainName,
+            Map<String, List<String>> typeRegistry) {
+        if (meta == null || !meta.hasMetaAnnotation("extend")) return;
+        String value = meta.getMetaAnnotationValue("extend");
+        if (value == null) return;
+        // One parent, written after extends as it stands: a comma is a type
+        // argument's (Base<A, B>), not a second parent.
+        String parent = value.trim();
+        int generic = parent.indexOf('<');
+        if (generic >= 0) parent = parent.substring(0, generic).trim();
+        if (parent.isEmpty() || parent.contains(".") || parent.contains(":")) return;
+        if (typeRegistry.containsKey(parent)) return;
+        ConsoleLog.storeLog(
+                "DSL_WARN",
+                String.format(
+                        "[%s] %s: unresolved @extend parent '%s' - no matching Entity or DTO found in any domain",
+                        domainName, componentName, parent));
     }
 
     private static void validateFieldTypes(String componentName, ModelComponentItems<Field> fieldItems,
@@ -203,9 +298,15 @@ public class ModelExtractor {
             if (typeToCheck.contains(":")) continue;
 
             if (!typeRegistry.containsKey(typeToCheck)) {
-                ConsoleLog.storeLog("DSL_WARN",
-                        String.format("[%s] %s.%s: unresolved type '%s' - no matching Entity, DTO, or Enum found in any domain",
-                                domainName, componentName, field.getName(), typeToCheck));
+                ConsoleLog.storeLog(
+                        "DSL_WARN",
+                        String.format(
+                                "[%s] %s.%s: unresolved type '%s' - no matching Entity, DTO, or Enum found in any domain%s",
+                                domainName,
+                                componentName,
+                                field.getName(),
+                                typeToCheck,
+                                BaseFieldType.insteadOfSuffix(typeToCheck)));
             }
         }
     }
@@ -349,6 +450,25 @@ public class ModelExtractor {
 
     }
 
+    /**
+     * The Ossie semantic model of every loaded domain, into the blueprint
+     * directory given, when a domain or the build asked for it (ossie-export) -
+     * a single module and a multi-module build alike.
+     */
+    private static void exportOssieIfRequested(List<ECoreModelContext> contexts, String blueprintDir) {
+        List<io.elasticore.base.model.ECoreModel> loadedModels = new ArrayList<>();
+        for (ECoreModelContext each : contexts) {
+            String[] names = each.getInternalDomainNames();
+            if (names == null) continue;
+            for (String dn : names) {
+                ModelDomain md = each.getDomain(dn);
+                if (md != null && md.getModel() != null) loadedModels.add(md.getModel());
+            }
+        }
+        if (io.elasticore.base.model.pub.ossie.OssieSemanticModelExporter.requested(loadedModels)) {
+            io.elasticore.base.model.pub.ossie.OssieSemanticModelExporter.export(contexts, blueprintDir);
+        }
+    }
 
     /**
      * Multi-module extraction: loads all blueprints across modules first,
@@ -419,6 +539,7 @@ public class ModelExtractor {
         List<ECoreModelContext> allContexts = new ArrayList<>();
         List<String> srcPaths = new ArrayList<>();
         List<String> domainNamesForContexts = new ArrayList<>();
+        Map<String, Integer> loadedPerModule = new LinkedHashMap<>();
 
         for (Map.Entry<String, String> entry : domainSrcPathMap.entrySet()) {
             // Set base.path per domain so template paths resolve correctly
@@ -432,11 +553,23 @@ public class ModelExtractor {
                 allContexts.add(ctx);
                 srcPaths.add(entry.getValue());
                 domainNamesForContexts.add(new File(entry.getKey()).getName());
+                Integer n = loadedPerModule.get(entry.getValue());
+                loadedPerModule.put(entry.getValue(), n == null ? 1 : n + 1);
             }
+        }
+        // One root file per blueprint folder: each module's domains take their own.
+        for (String modulePath : modules) {
+            modulePath = modulePath.trim();
+            Integer n = loadedPerModule.get(modulePath);
+            io.elasticore.base.model.loader.RootEnv.announce(
+                    new File(modulePath + "/" + ConstantParam.PROPERTY_ELCORE_HOME),
+                    new File(modulePath).getName() + "/blueprint/env.yml",
+                    n == null ? 0 : n);
         }
 
         // Phase 1.5: Validate type references and detect duplicates across all loaded domains
         validateGlobalTypeReferences(allContexts);
+        validateListedNames(allContexts, model -> false);
         io.elasticore.base.model.pub.rules.RulesConfig.settleSpringBoot(allContexts);
 
         // Collect and generate schema (skip in validation mode).
@@ -461,6 +594,9 @@ public class ModelExtractor {
             } catch (Exception e) {
                 ConsoleLog.printWarn("Failed to generate schema.yml: " + e.getMessage());
             }
+            // The Ossie semantic model beside that schema.yml, as on a single module:
+            // a multi-module build that asked for it got no file and no word.
+            exportOssieIfRequested(allContexts, modules[0].trim() + "/" + ConstantParam.PROPERTY_ELCORE_HOME);
         }
 
         // Phase 2: Publish code --filtered by -Pdomain when active.
@@ -540,9 +676,12 @@ public class ModelExtractor {
                 contextDomainNames.add(new File(path).getName());
             }
         }
+        io.elasticore.base.model.loader.RootEnv.announce(
+                new File(this.modelResourcePath), "blueprint/env.yml", contextList.size());
 
         // Validate type references and detect duplicates across all loaded domains
         validateGlobalTypeReferences(contextList);
+        validateListedNames(contextList, model -> false);
         io.elasticore.base.model.pub.rules.RulesConfig.settleSpringBoot(contextList);
 
         // Collect schema information from all domains. All DSL is loaded regardless of
@@ -574,20 +713,7 @@ public class ModelExtractor {
                 // The Ossie export answers to the same opt-in whichever door
                 // the project came in through - entry-point parity is the
                 // rule the schema work above just re-established.
-                java.util.List<io.elasticore.base.model.ECoreModel> loadedModels =
-                        new ArrayList<>();
-                for (ECoreModelContext each : contextList) {
-                    String[] names = each.getInternalDomainNames();
-                    if (names == null) continue;
-                    for (String dn : names) {
-                        ModelDomain md = each.getDomain(dn);
-                        if (md != null && md.getModel() != null) loadedModels.add(md.getModel());
-                    }
-                }
-                if (io.elasticore.base.model.pub.ossie.OssieSemanticModelExporter.requested(loadedModels)) {
-                    io.elasticore.base.model.pub.ossie.OssieSemanticModelExporter.export(
-                            contextList, this.modelResourcePath);
-                }
+                exportOssieIfRequested(contextList, this.modelResourcePath);
             } catch (Exception e) {
                 ConsoleLog.printWarn("Failed to generate schema.yml file: " + e.getMessage());
             }
@@ -610,6 +736,20 @@ public class ModelExtractor {
                     + " matched no domains. Available: " + contextDomainNames);
         }
 
+    }
+
+    /**
+     * A model file the loader could not parse (LOAD ERROR), or a source that could not be written, leaves
+     * code ungenerated: the run ends 1 so the build stops here, not at compile errors that point elsewhere.
+     */
+    private static void exitIfAnythingFailed() {
+        java.util.List<String> refused = io.elasticore.base.model.pub.rules.ModelCheck.failures();
+        if (refused.isEmpty()) return;
+        for (String r : refused) ConsoleLog.printWarn("[ERROR] " + r);
+        ConsoleLog.printWarn(
+                "[ERROR] ElastiCORE generation failed: fix the model above and run ./gradlew elcore again.");
+        ConsoleLog.clear();
+        System.exit(1);
     }
 
     public static void main(String[] args) {
@@ -659,6 +799,8 @@ public class ModelExtractor {
                 int dslWarnCount = ConsoleLog.getAccumulatedCount("DSL_WARN");
 
                 if ("valid".equals(mode)) {
+                    // A model file not read fails the validation as it fails the build.
+                    exitIfAnythingFailed();
                     int diffCount = ConsoleLog.getAccumulatedCount("VALIDATION_DIFF");
                     int newCount = ConsoleLog.getAccumulatedCount("VALIDATION_NEW");
                     int userModCount = ConsoleLog.getAccumulatedCount("VALID_USER_MODIFIED");
@@ -693,6 +835,8 @@ public class ModelExtractor {
                     System.exit(1);
                 }
 
+                exitIfAnythingFailed();
+
                 long endTime = System.currentTimeMillis();
                 log("Multi-module extract completed (" + (endTime - startTime) + "ms)");
                 return;
@@ -715,6 +859,8 @@ public class ModelExtractor {
                     ConsoleLog.printRemainingAsOrphans("DSL_WARN",
                             "[WARN] DSL Validation Warnings (unmatched domain):", "  ", true);
 
+                    // A model file not read fails the validation as it fails the build.
+                    exitIfAnythingFailed();
                     int diffCount = ConsoleLog.getAccumulatedCount("VALIDATION_DIFF");
                     int newCount = ConsoleLog.getAccumulatedCount("VALIDATION_NEW");
                     int userModCount = ConsoleLog.getAccumulatedCount("VALID_USER_MODIFIED");
@@ -762,20 +908,25 @@ public class ModelExtractor {
                 System.exit(1);
             }
 
+            exitIfAnythingFailed();
+
             long endTime = System.currentTimeMillis();
             long executionTime = endTime - startTime;
             log("ModelExtractor extract completed successfully (Execution time: " + executionTime + "ms)");
 
 
         } catch (Throwable e) {
-            // Check if this is an initialization-related error
-            if (e instanceof FileNotFoundException || e.getMessage().contains("Not found model DSL file")) {
-                FileNotFoundException fnfe = (FileNotFoundException) e;
-                ConsoleLog.printWarn("ElastiCORE extraction failed. file not found: "+fnfe.getMessage());
-                ConsoleLog.printInfo("Please run './gradlew elcore' to start the initialization process.");
+            // A generation that failed fails the build that asked for it, with its cause:
+            // the JVM used to end 0 here, and an exception without a message threw a
+            // second one that hid the first.
+            if (e instanceof FileNotFoundException) {
+                ConsoleLog.printWarn("ElastiCORE extraction failed. file not found: " + e.getMessage());
             } else {
                 e.printStackTrace();
             }
+            ConsoleLog.printWarn("[ERROR] ElastiCORE generation failed: " + e);
+            ConsoleLog.clear();
+            System.exit(1);
         }
 
 
