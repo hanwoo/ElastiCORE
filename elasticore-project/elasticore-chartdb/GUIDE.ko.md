@@ -87,7 +87,7 @@ npm run dev        # 콘솔에 나오는 주소(기본 http://localhost:5173)로
 3. JSON 파일을 끌어다 놓거나 선택하고 **Import**를 누릅니다.
 4. 새 다이어그램으로 열립니다. 현재 열려 있던 다이어그램은 그대로 남습니다.
 
-바로 해 볼 수 있는 파일: `elasticore-project/elasticore-chartdb/samples/shop/shop.chartdb.json`
+바로 해 볼 수 있는 파일: `elasticore-project/elasticore-chartdb/samples/shop/shop_chartdb.json`
 (온라인 쇼핑몰 ERD. 테이블 28, 관계 34, area 6, note 2)
 
 ### 3.3 화면에서 확인할 것
@@ -124,7 +124,7 @@ ChartDB의 **File → Export SQL**에서 DB 종류를 고르면 같은 다이어
 
 ```bash
 ./gradlew :elasticore-project:elasticore-chartdb:chartdbToYaml \
-    -Pjson=elasticore-project/elasticore-chartdb/samples/shop/shop.chartdb.json \
+    -Pjson=elasticore-project/elasticore-chartdb/samples/shop/shop_chartdb.json \
     -Pblueprint=build/shop-blueprint \
     -Pdomain=shop \
     -Ppackage=com.acme.shop
@@ -170,7 +170,7 @@ ChartDB의 `catalog.products` 테이블은 `model/catalog.yml`에서 이렇게 �
   Product:
     meta: entity @table(products) @schema(catalog)
           @Index(name="idx_products_category_status", columnList="category_id,status")
-          @check("sale_price >= 0 AND sale_price <= list_price") -- 상품
+          @Index(name="idx_products_brand", columnList="brand_id") -- 상품
     fields:
       id:           long @id @sequence -- 상품 ID
       category:     Category! -- 분류
@@ -206,6 +206,76 @@ ChartDB의 `catalog.products` 테이블은 `model/catalog.yml`에서 이렇게 �
 | layered | 3 | 컴파일 성공 |
 | layered | 4 | 컴파일 실패 — 생성된 `XxxCoreService`의 `delete(Specification)` 호출 27건. 변환기가 아니라 생성기의 layered 템플릿 쪽 문제 |
 
+### 4.5 손으로 쓴 blueprint에 고친 ERD 반영하기 (chartdbSync)
+
+`chartdbToYaml`은 다이어그램만 보고 blueprint를 **새로 씁니다**. 이미 사람이 쓴 blueprint(`@access`, `@search`,
+`states`, 주석, DTO…)가 있으면 그것들이 사라지므로 쓰면 안 됩니다. 그 경우에는 `chartdbSync`를 씁니다.
+blueprint에서 `chartdbToJson`으로 만든 JSON을 ChartDB에서 고친 뒤, **고친 사실을 선언하는 줄만** 바꿉니다.
+
+```bash
+# 1) blueprint -> JSON, 2) ChartDB에서 고치고 내보내기, 3) 반영
+./gradlew :elasticore-project:elasticore-chartdb:chartdbSync \
+    -Pjson=build/petstore.chartdb.json \
+    -Pblueprint=elasticore-project/elasticore-sample-petstore/src/main/resources/blueprint \
+    -Parchitecture=hexagonal [-PdryRun=true]
+```
+
+| 옵션 | 필수 | 뜻 |
+|---|---|---|
+| `-Pjson` | ○ | ChartDB에서 내보낸(고친) JSON |
+| `-Pblueprint` | ○ | 반영할 blueprint 루트 |
+| `-Parchitecture` | | `chartdbToJson` 때 준 값과 같은 값 |
+| `-PdryRun` | | `true`이면 무엇을 바꿀지만 보여 주고 아무 파일도 쓰지 않습니다 |
+
+동작: 지금 blueprint가 주는 다이어그램을 계산해서 고친 JSON과 **이름 기준으로** 비교하고(ChartDB가 id를 새로
+매기므로 id는 보지 않습니다), 차이마다 해당 줄을 고칩니다.
+
+| ERD에서 고친 것 | blueprint에서 바뀌는 것 |
+|---|---|
+| 컬럼 추가 | 그 엔티티 `fields:`의 끝에 필드 한 줄 |
+| 컬럼 삭제 | 그 필드 줄 삭제 |
+| NOT NULL, 길이, 타입 | 그 줄의 타입 단어만 (`string(30)!` → `string(60)!`). `money`, `quantity`처럼 쓴 단어는 유지 |
+| PK, 자동 증가, unique | 그 줄에 `@id`, `@sequence`, `@unique` |
+| 참조 컬럼의 NOT NULL | 참조 필드의 `!` (`category: Category` → `Category!`) |
+| 인덱스 추가·삭제 | 엔티티 `meta:` 줄의 `@Index(name=…, columnList=…)` |
+| 테이블 추가 | 그 도메인 모델 파일 끝에 엔티티 하나 |
+| 위치·색·area·note만 변경 | `chartdb.yml`만 씀. `model/*.yml`은 그대로 |
+| 아무것도 안 고침 | 아무 파일도 쓰지 않음 |
+
+줄의 나머지(`@search(like)`, `@label(…)`, `-- 설명`, 정렬 공백)와 줄 끝 문자(CRLF/LF), 다른 파일은 그대로입니다.
+
+콘솔 출력:
+
+```
+[chartdb] applied      shop/model/entity.yml:45 Product.category: Category @dtype(CategoryDTO) @ManyToOne …  ->  Category! @dtype(CategoryDTO) @ManyToOne …
+[chartdb] applied      shop/model/entity.yml:47 added: memoText: string(300)
+[chartdb] NOT APPLIED  shop_products.created_by changed (varchar(50) -> varchar(222)): it is inherited from AuditEntity, … change AuditEntity.createdBy yourself
+[chartdb] DIFFERS      - column shop_products.created_by varchar(50)
+[chartdb] DIFFERS      + column shop_products.created_by varchar(222)
+[chartdb] note  shop_products_aud: the generated code makes this table; it is as the blueprint now gives it
+```
+
+- `applied` — 고친 줄(`파일:줄번호`).
+- `NOT APPLIED` — 한 줄로 되돌릴 수 없어서 **적용하지 않은** 변경과 이유. 직접 고쳐야 합니다.
+- `DIFFERS` — 반영 후 blueprint를 다시 읽어 JSON과 비교했을 때 아직 다른 것(`-` blueprint, `+` JSON).
+  한 줄이라도 있으면 종료 코드가 1이고 `chartdb.yml`은 쓰지 않습니다.
+- `note … the generated code makes this table` — 감사 테이블처럼 엔티티를 따라 바뀌는 테이블. 차이로 치지 않습니다.
+
+적용하지 않고 보고만 하는 변경:
+
+| 변경 | 이유 |
+|---|---|
+| `@Embedded` 값에서 펼쳐진 컬럼 | 그 값을 품은 모든 테이블의 컬럼이라 값 객체(`Address.city`)를 직접 고쳐야 함 |
+| 상속받은 컬럼 | 부모(`AuditEntity.createdBy`)를 고치면 모든 자식이 바뀜 |
+| 생성기가 만드는 테이블·컬럼(조인·감사·outbox 테이블, `_bidx`, JOINED 자식의 키) | 선언하는 줄이 없음 |
+| 테이블 삭제 | 다른 엔티티·DTO·규칙이 그 엔티티를 부를 수 있음 |
+| 참조 컬럼의 타입 | 대상 엔티티의 키 타입을 따름 |
+| 유지되는 컬럼에 대한 FK(관계) 추가·삭제, 컬럼 이름 변경 | 이름 변경은 "삭제 + 추가"로 보이므로 미리 `-PdryRun=true`로 확인 |
+| DSL에 타입 단어가 없는 DB 타입 | 추가 시에는 `string` + `@columnDef('…')`로 쓰고, 변경은 보고만 함 |
+
+`dto.yml`, `port/*.yml`, `states`, 권한 설정은 건드리지 않습니다. 삭제한 필드를 DTO나 규칙이 쓰고 있으면
+`elcore3` 실행 때 드러나므로 반영 뒤에는 코드를 다시 생성해 확인하세요.
+
 ## 5. YAML → JSON
 
 ### 5.1 명령
@@ -222,6 +292,12 @@ ChartDB의 `catalog.products` 테이블은 `model/catalog.yml`에서 이렇게 �
 | `-Pjson` | ○ | 쓸 JSON 파일 | |
 | `-Pdatabase` | | ChartDB의 DB 종류: `postgresql`, `mysql`, `mariadb`, `sql_server`, `sqlite`, `oracle` 등 | 사이드카의 값, 없으면 `postgresql` |
 | `-Pname` | | 다이어그램 이름 | 사이드카의 값 |
+| `-Parchitecture` | | 프로젝트 `build.gradle`의 `architecture`(와 언어): `layered`, `ddd`, `hexagonal`, 코틀린이면 `layered/kotlin` | `layered` |
+
+`-Parchitecture`는 blueprint가 아니라 프로젝트의 `build.gradle`(`elasticore { architecture = … }`)에 있는 값이라
+따로 줍니다. 참조 컬럼 이름(`referenceColumn: short`는 ddd·hexagonal에서만 적용: `customer_id` /
+`customer_customer_id`)과 outbox·감사 테이블이 이 값에 따라 달라집니다. 프로젝트의 값과 다르게 주면
+그림이 실제 DDL과 어긋납니다.
 
 만든 JSON은 3.2절의 방법으로 ChartDB에서 엽니다.
 
@@ -248,12 +324,25 @@ ChartDB의 `catalog.products` 테이블은 `model/catalog.yml`에서 이렇게 �
 
 - 테이블은 열 단위로 자동 배치됩니다.
 - 도메인(바운디드 컨텍스트)이나 스키마마다 area가 하나씩 만들어집니다.
-- 테이블·컬럼 이름은 생성기와 같은 규칙으로 정해집니다(`env.yml`의 테이블 접두어, `referenceColumn: short` 포함).
-- enum과 `@embeddable`은 PostgreSQL에서는 커스텀 타입이 됩니다. 커스텀 타입이 없는 DB(`-Pdatabase=mysql`)에서는
-  enum은 저장되는 코드의 `varchar`, 임베디드 값은 그 컬럼들로 풀려서 나옵니다.
+- 그림은 생성기가 만드는 DDL(`db/schema-postgresql.sql`)과 같은 테이블을 갖습니다. 테이블 구조는
+  blueprint만 읽어서 계산합니다(생성된 코드나 DB를 보지 않습니다).
+  - `env.yml`의 `table.prefix`는 `@table(이름)` 앞에도 붙습니다.
+  - enum은 커스텀 타입이 아니라 저장되는 코드 길이의 `varchar`입니다(`code: string(3) @code` → `varchar(3)`).
+  - `@Embedded` 값은 별도 테이블·타입 없이 보유 테이블의 컬럼으로 펼쳐집니다. 어느 한 곳에서라도
+    선택적으로(`!` 없이) 보유하면 그 값의 컬럼은 모든 테이블에서 NULL 허용입니다.
+  - `@abstract`의 필드는 자식 테이블로 내려가고, `JOINED` 상속의 부모는 자기 테이블을 가집니다.
+  - 엔티티가 없는 테이블도 그려집니다: `@ManyToMany`·컬렉션의 조인 테이블, `@audited`의 감사 테이블
+    (`_aud`, 설정에 따라 `_hist`)과 `revinfo`, ddd의 outbox 테이블, 암호화 컬럼의 `_bidx` 컬럼.
+  - FK·unique·인덱스 이름은 생성기와 같은 규칙(`fk_…`, `uk_…`, `ix_…`)입니다.
+- check 제약은 그리지 않습니다. DSL에 check를 선언하는 단어가 없고 DDL에도 없기 때문입니다.
 
-확인한 결과: petstore는 테이블 7·관계 5·커스텀 타입 5, template-ddd는 테이블 11·관계 7·커스텀 타입 6이고
-area는 `billing`, `catalog`, `shop` 세 개입니다.
+확인한 결과(각 샘플의 `schema-postgresql.sql`과 테이블·컬럼 순서·타입·NOT NULL·키·FK·인덱스가 일치):
+petstore는 테이블 15·관계 10, template-ddd는 테이블 34·관계 22(area는 `billing`, `board`, `catalog`,
+`forum`, `shop`), template은 테이블 31·관계 26, template-kt는 테이블 39·관계 27이고 커스텀 타입은 모두 0입니다.
+`SchemaSqlTest`가 이 일치를 검사합니다. 시퀀스(`CREATE SEQUENCE`)는 ChartDB에 요소가 없어 그리지 않습니다.
+
+> 포트(`port/*.yml`)가 있는 blueprint는 경로에 `src/main/resources/blueprint`가 들어 있어야 로더가 읽습니다.
+> 복사본으로 시험할 때도 `어딘가/src/main/resources/blueprint` 모양으로 두세요.
 
 ## 6. 왕복 검증
 
@@ -261,7 +350,7 @@ JSON → YAML → JSON을 한 번에 돌려서 달라진 것이 있는지 봅니
 
 ```bash
 ./gradlew :elasticore-project:elasticore-chartdb:chartdbVerify \
-    -Pjson=elasticore-project/elasticore-chartdb/samples/shop/shop.chartdb.json \
+    -Pjson=elasticore-project/elasticore-chartdb/samples/shop/shop_chartdb.json \
     -Pwork=build/chartdb-verify
 ```
 
@@ -296,11 +385,18 @@ JSON → YAML → JSON을 한 번에 돌려서 달라진 것이 있는지 봅니
 1. `model/*.yml`을 고칩니다.
 2. `chartdbToJson`으로 JSON을 만듭니다.
 3. ChartDB에서 불러와 확인하고, 새 테이블의 위치를 정리합니다.
-4. 정리한 그림을 남기려면 다시 내보내서 `chartdbToYaml -Pforce=true`로 사이드카를 갱신합니다.
+4. 정리한 그림을 남기려면 다시 내보내서 `chartdbSync`로 반영합니다. 모델이 같으면 `chartdb.yml`만 쓰입니다.
 
-**주의** — 4번의 `-Pforce=true`는 `env.yml`과 `model/*.yml`도 다시 씁니다. 변환기가 쓰지 않는 DSL
-(`@access`, `states`, `@search`, 서비스 정의 등)을 손으로 넣어 두었다면 덮어쓰기 전에 커밋해 두고
-diff로 되살려야 합니다. 모델은 YAML에서, 그림은 ChartDB에서 고치는 식으로 역할을 나누는 것이 안전합니다.
+**손으로 쓴 blueprint의 ERD를 고칠 때**
+
+1. `chartdbToJson -Parchitecture=…`으로 JSON을 만들어 ChartDB에서 엽니다.
+2. ERD를 고치고 JSON으로 내보냅니다.
+3. `chartdbSync -PdryRun=true`로 바뀔 줄과 적용되지 않을 변경을 먼저 봅니다.
+4. `chartdbSync`로 반영하고, `NOT APPLIED`로 나온 것은 직접 고칩니다.
+5. `elcore3`으로 코드를 다시 생성합니다.
+
+**주의** — `chartdbToYaml -Pforce=true`는 `env.yml`과 `model/*.yml`을 다시 씁니다. 손으로 쓴 blueprint에는
+쓰지 말고 `chartdbSync`를 쓰세요.
 
 ## 8. 변환 규칙
 
@@ -330,8 +426,8 @@ DSL 이름에서 생성기가 유도하는 DB 이름이 원래 이름과 다르�
 | 기본값 | `@default(...)` (enum 컬럼은 `@default(EnumName.CONSTANT)`) |
 | 테이블·컬럼 주석 | `-- 주석` |
 | 인덱스 | `@Index(name="…", columnList="a,b", unique="true")` |
-| 테이블 check 제약 | `@check("…")` |
-| 컬럼 check | `@check("…")`, 범위이면 `@min`/`@max`도 함께 |
+| 테이블 check 제약 | DSL에 단어가 없어 `chartdb.yml`에만 보관 |
+| 컬럼 check | 범위이면 `@min`/`@max`. 제약 자체는 `chartdb.yml`에만 보관 |
 | enum 커스텀 타입 | `model/enum.yml`의 `enum @db(code) @json(code)` |
 | composite 커스텀 타입 | `entity @embeddable`, 쓰는 쪽은 `@Embedded` |
 | 배열 컬럼 | `타입[]` + `@columnDef` |

@@ -24,8 +24,12 @@ import java.util.TreeMap;
  *          [--expose=20] [--force=true]
  * to-json  --blueprint=src/main/resources/blueprint --json=shop.chartdb.json [--database=postgresql] [--name=Shop]
  *          [--architecture=hexagonal]
+ * sync     --json=shop.chartdb.json --blueprint=src/main/resources/blueprint [--architecture=hexagonal] [--dryRun=true]
  * verify   --json=shop.chartdb.json [--work=build/chartdb-verify]
  * </pre>
+ *
+ * {@code sync} is for a blueprint someone wrote: a diagram written from it and edited in ChartDB is
+ * brought back by changing the lines that declare what was edited, and no other.
  *
  * {@code to-yaml} writes {@code <blueprint>/<domain>/env.yml}, {@code model/*.yml} and
  * {@code <blueprint>/chartdb.yml}; {@code to-json} reads a blueprint - with or without that
@@ -47,12 +51,21 @@ public final class ChartDbConverter {
         /** Differences between the diagram and the round trip of it. Empty when nothing was lost. */
         public final List<String> lost = new ArrayList<String>();
         public final List<String> written = new ArrayList<String>();
+        /** sync: the lines of the blueprint that were changed for the diagram. */
+        public final List<String> applied = new ArrayList<String>();
+        /** sync: what the diagram changed that no line was changed for, and why. */
+        public final List<String> notApplied = new ArrayList<String>();
+        /** sync: what the blueprint and the diagram differ in afterwards: '-' the blueprint's, '+' the diagram's. */
+        public final List<String> differs = new ArrayList<String>();
         public int tables, relationships, customTypes;
 
         void print(PrintStream out) {
             out.println("[chartdb] " + tables + " table(s), " + relationships + " relationship(s), "
                     + customTypes + " custom type(s)");
             for (String f : written) out.println("[chartdb] wrote " + f);
+            for (String a : applied) out.println("[chartdb] applied      " + a);
+            for (String n : notApplied) out.println("[chartdb] NOT APPLIED  " + n);
+            for (String d : differs) out.println("[chartdb] DIFFERS      " + d);
             for (String w : warnings) out.println("[chartdb] WARN  " + w);
             for (String n : notes) out.println("[chartdb] note  " + n);
             for (String m : dslMessages) out.println("[chartdb] DSL   " + m);
@@ -95,6 +108,9 @@ public final class ChartDbConverter {
         } else if ("to-json".equals(command) && options.containsKey("json") && options.containsKey("blueprint")) {
             result = toJson(new File(options.get("blueprint")), new File(options.get("json")),
                     options.get("database"), options.get("name"), options.get("architecture"));
+        } else if ("sync".equals(command) && options.containsKey("json") && options.containsKey("blueprint")) {
+            result = sync(new File(options.get("json")), new File(options.get("blueprint")),
+                    options.get("architecture"), "true".equals(options.get("dryRun")));
         } else if ("verify".equals(command) && options.containsKey("json")) {
             result = verify(new File(options.get("json")),
                     new File(options.containsKey("work") ? options.get("work") : "build/chartdb-verify"));
@@ -106,12 +122,13 @@ public final class ChartDbConverter {
                     + " [--expose=20] [--force=true]\n"
                     + "       to-json --blueprint=<dir> --json=<diagram.json> [--database=postgresql] [--name=...]"
                     + " [--architecture=layered|ddd|hexagonal[/kotlin]]\n"
+                    + "       sync    --json=<diagram.json> --blueprint=<dir> [--architecture=...] [--dryRun=true]\n"
                     + "       verify  --json=<diagram.json> [--work=<dir>]");
             System.exit(2);
             return;
         }
         result.print(out);
-        if (!result.lost.isEmpty() || !result.dslMessages.isEmpty()) System.exit(1);
+        if (!result.lost.isEmpty() || !result.differs.isEmpty() || !result.dslMessages.isEmpty()) System.exit(1);
     }
 
     // ---- diagram -> blueprint ---------------------------------------------------------------
@@ -272,6 +289,43 @@ public final class ChartDbConverter {
             }
         }
         return named;
+    }
+
+    // ---- an edited diagram into the blueprint it came from -----------------------------------------
+
+    /**
+     * Brings a diagram that was edited in ChartDB back into the blueprint it was drawn from, changing
+     * only the lines that declare what was edited ({@link Sync}). With nothing edited no file is written.
+     *
+     * @param architecture as for {@link #toJson(File, File, String, String, String)}: the one the diagram was written with
+     * @param dryRun       say what would change, write nothing
+     */
+    public static Result sync(File json, File blueprintRoot, String architecture, boolean dryRun) throws IOException {
+        Result result = new Result();
+        Map<String, Object> file = Json.parseObject(read(json));
+        Map<String, Object> named = ChartDbIo.named(file, result.warnings);
+        Sync.Outcome outcome = Sync.run(named, ChartDbIo.stamp(file), blueprintRoot, architecture, dryRun);
+        result.applied.addAll(outcome.applied);
+        result.notApplied.addAll(outcome.notApplied);
+        result.written.addAll(outcome.written);
+        result.dslMessages.addAll(outcome.dslMessages);
+        result.differs.addAll(outcome.remaining);
+        for (String f : outcome.followed) result.notes.add(f);
+        if (outcome.applied.isEmpty() && outcome.remaining.isEmpty()) {
+            result.notes.add(outcome.pictureChanged
+                    ? "the model is the diagram's already; the picture changed and is kept in " + Sidecar.FILE_NAME
+                    : "the blueprint is the diagram's already; nothing was written");
+        }
+        // What of the picture changed - where the model is settled; before that the two are not told apart.
+        for (int i = 0; outcome.remaining.isEmpty() && i < outcome.picture.size() && i < 20; i++) {
+            result.notes.add("picture: " + outcome.picture.get(i));
+        }
+        if (!outcome.remaining.isEmpty() && outcome.pictureChanged) {
+            result.notes.add("the picture is not kept while the model differs: " + Sidecar.FILE_NAME + " was not written");
+        }
+        if (dryRun) result.notes.add("dry run: nothing was written");
+        count(named, result);
+        return result;
     }
 
     // ---- there and back ----------------------------------------------------------------------

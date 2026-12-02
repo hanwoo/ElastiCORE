@@ -24,6 +24,11 @@ ChartDB 다이어그램 JSON  <--to-json--  같은 blueprint (사이드카가 �
 ./gradlew :elasticore-project:elasticore-chartdb:chartdbToJson \
     -Pblueprint=src/main/resources/blueprint -Pjson=shop.chartdb.json [-Pdatabase=postgresql] [-Pname=Shop]
 
+# 손으로 쓴 blueprint에서 만든 다이어그램을 고친 뒤, 고친 줄만 blueprint에 반영
+./gradlew :elasticore-project:elasticore-chartdb:chartdbSync \
+    -Pjson=build/petstore.chartdb.json -Pblueprint=src/main/resources/blueprint \
+    [-Parchitecture=hexagonal] [-PdryRun=true]
+
 # 왕복 변환 후 달라진 것을 보고
 ./gradlew :elasticore-project:elasticore-chartdb:chartdbVerify -Pjson=shop.chartdb.json [-Pwork=build/chartdb-verify]
 ```
@@ -49,7 +54,7 @@ ChartDB 다이어그램 JSON  <--to-json--  같은 blueprint (사이드카가 �
 | 복합 키에 속한 외래 키 | `@id @fk(Entity.field)` |
 | N:M | `List<Entity> @ManyToMany` |
 | 인덱스 | `@Index(name=..., columnList=..., unique=...)` |
-| check 제약 | `@check("...")`, 범위이면 `@min`/`@max`도 함께 |
+| check 제약 | 범위이면 `@min`/`@max`. 제약 자체는 DSL에 단어가 없어 `chartdb.yml`에 보관 |
 | enum 커스텀 타입 | `model/enum.yml`의 `enum @db(code) @json(code)` |
 | composite 커스텀 타입 | `entity @embeddable`, 사용처는 `@Embedded` |
 
@@ -60,9 +65,21 @@ ChartDB 다이어그램 JSON  <--to-json--  같은 blueprint (사이드카가 �
 사이드카가 없는 blueprint도 변환됩니다. 테이블은 열 단위로 자동 배치되고, 도메인(바운디드 컨텍스트)이나
 스키마마다 area가 만들어집니다.
 
+## 기존 blueprint와의 왕복
+
+- **blueprint → 다이어그램**은 blueprint만 읽어 생성기의 DDL과 같은 테이블을 그립니다. enum은 코드 길이의
+  `varchar`, `@Embedded`는 펼친 컬럼이고, 조인·감사·outbox 테이블도 그립니다. `-Parchitecture`
+  (`layered`/`ddd`/`hexagonal`, 코틀린은 `layered/kotlin`)는 프로젝트 `build.gradle`의 값을 줍니다.
+  `SchemaSqlTest`가 petstore·template·template-ddd·template-kt의 `db/schema-postgresql.sql`과
+  테이블·컬럼(순서 포함)·키·FK·인덱스가 일치하는지 검사합니다.
+- **다이어그램 → 기존 blueprint**는 `chartdbSync`가 고친 사실을 선언하는 줄만 바꿉니다. 아무것도 고치지
+  않았으면 파일을 쓰지 않고, 그림만 바뀌었으면 `chartdb.yml`만 씁니다. 한 줄로 되돌릴 수 없는 변경
+  (임베디드·상속 컬럼, 생성기가 만드는 테이블, 테이블 삭제 등)은 적용하지 않고 `NOT APPLIED`로 알립니다.
+  자세한 표는 [GUIDE.ko.md](GUIDE.ko.md) 4.5절.
+
 ## 검증한 것
 
-- `samples/shop/shop.chartdb.json`(온라인 쇼핑몰: 회원, 상품, 재고, 주문, 배송, 현황. 테이블 28, 관계 34,
+- `samples/shop/shop_chartdb.json`(온라인 쇼핑몰: 회원, 상품, 재고, 주문, 배송, 현황. 테이블 28, 관계 34,
   커스텀 타입 12, area 6, note 2, 뷰 dependency 4)이 blueprint로 갔다가 바이트 단위로 같게 돌아옵니다.
   이 파일은 `samples/shop/build_shop_erd.py`가 생성합니다.
 - ChartDB에 들어 있는 템플릿 다이어그램 50개가 차이 없이 왕복됩니다

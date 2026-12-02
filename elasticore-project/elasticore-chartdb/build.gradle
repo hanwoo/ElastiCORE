@@ -61,8 +61,10 @@ def converter = { String name, String command, List<String> keys ->
         workingDir = rootProject.projectDir
         doFirst {
             def given = [command]
+            // Only what -P gave: project.hasProperty('name') is true of every project, with its own name.
+            def asked = gradle.startParameter.projectProperties
             keys.each { key ->
-                if (project.hasProperty(key)) given << "--${key}=${project.property(key)}".toString()
+                if (asked.containsKey(key)) given << "--${key}=${asked.get(key)}".toString()
             }
             args = given
         }
@@ -72,5 +74,7 @@ converter('chartdbToYaml', 'to-yaml', ['json', 'blueprint', 'domain', 'package',
         .configure { description = 'Writes a blueprint from a ChartDB diagram JSON' }
 converter('chartdbToJson', 'to-json', ['blueprint', 'json', 'database', 'name', 'architecture'])
         .configure { description = 'Writes a ChartDB diagram JSON from a blueprint' }
+converter('chartdbSync', 'sync', ['json', 'blueprint', 'architecture', 'dryRun'])
+        .configure { description = 'Brings an edited ChartDB diagram back into the blueprint it was written from' }
 converter('chartdbVerify', 'verify', ['json', 'blueprint', 'work'])
         .configure { description = 'Converts there and back and reports what did not survive' }

@@ -50,6 +50,17 @@ final class DslReader {
     private final Map<String, Map<String, Object>> types = new LinkedHashMap<String, Map<String, Object>>();
     /** custom type name or table key -> the DSL name it came from */
     final Map<String, String> dslNames = new LinkedHashMap<String, String>();
+    /**
+     * Where each column comes from: table key -> column -> {domain, entity, field, kind}. The entity is
+     * the one whose line declares the field - a parent's for an inherited column, the value's for an
+     * embedded one - and the kind is value, reference or embedded. A column the model adds on its own
+     * (a blind index, a subclass's copy of its parent's key) is not in it, nor is a table no entity stands for.
+     */
+    final Map<String, Map<String, String[]>> origin = new LinkedHashMap<String, Map<String, String[]>>();
+    /** table key -> {domain, entity} of the entity whose table it is */
+    final Map<String, String[]> tableEntity = new LinkedHashMap<String, String[]>();
+    /** domain directory -> its table prefix */
+    final Map<String, String> prefixes = new LinkedHashMap<String, String>();
     /** domain directory -> table keys, for a layout that groups them */
     final Map<String, List<String>> tablesByDomain = new LinkedHashMap<String, List<String>>();
     private ECoreModelContext ctx;
@@ -379,7 +390,23 @@ final class DslReader {
             if (f.hasAnnotation("notaudited")) {
                 for (String column : fields.keySet()) if (!before.contains(column)) notAudited.add(column);
             }
+            // Where the columns this field gave come from, for a change of the diagram to find its line.
+            String kind = f.getTypeInfo().isBaseType() || en != null || target == null ? "value"
+                    : target.getMetaInfo().hasMetaAnnotation("embeddable") ? "embedded" : "reference";
+            Entity declaring = declaringEntity(entity, f);
+            Unit home = "embedded".equals(kind) ? unitOf.get(target) : unitOf.get(declaring);
+            for (String column : fields.keySet()) {
+                if (before.contains(column) || blindIndexes.contains(column) || home == null) continue;
+                Map<String, String[]> columns = origin.get(u.key);
+                if (columns == null) origin.put(u.key, columns = new LinkedHashMap<String, String[]>());
+                String field = "embedded".equals(kind) ? embeddedField(target, column) : f.getName();
+                columns.put(column, new String[]{home.domain, home.entity.getIdentity().getName(), field, kind,
+                        declaring == entity || "embedded".equals(kind) ? "" : "inherited"});
+            }
         }
+        tableEntity.put(u.key, new String[]{u.domain, entity.getIdentity().getName()});
+        String domainPrefix = u.model.getConfig("table.prefix");
+        prefixes.put(u.domain, domainPrefix == null ? "" : domainPrefix.trim());
         if (root != null) {
             Unit to = unitOf.get(root);
             List<String> key = new ArrayList<String>();
@@ -447,6 +474,25 @@ final class DslReader {
         }
         for (Field f : all) if (!ordered.contains(f)) ordered.add(f);
         return ordered;
+    }
+
+    /** The entity whose own lines declare a field: the entity itself, or the one above it that it extends. */
+    private Entity declaringEntity(Entity entity, Field f) {
+        Entity at = entity;
+        for (int depth = 0; at != null && depth < 20; depth++) {
+            ModelComponentItems<Field> own = at.getItems();
+            for (int i = 0; own != null && i < own.size(); i++) {
+                if (own.get(i) != null && own.get(i).getName().equals(f.getName())) return at;
+            }
+            at = parentOf(at);
+        }
+        return entity;
+    }
+
+    /** The field of an embedded value a column is of, or null. */
+    private static String embeddedField(Entity value, String column) {
+        for (Field f : fieldsOf(value)) if (column.equals(columnOf(f)) || column.endsWith("_" + Names.snake(f.getName()))) return f.getName();
+        return null;
     }
 
     @SuppressWarnings("unchecked")
