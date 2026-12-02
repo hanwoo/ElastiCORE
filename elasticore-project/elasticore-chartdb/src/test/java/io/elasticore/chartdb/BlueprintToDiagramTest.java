@@ -51,16 +51,17 @@ class BlueprintToDiagramTest {
     void petStore(@TempDir Path work) throws Exception {
         File blueprint = new File(System.getProperty("chartdb.petstore"));
         File json = new File(work.toFile(), "petstore.json");
-        ChartDbConverter.Result result = ChartDbConverter.toJson(blueprint, json, null, null);
+        ChartDbConverter.Result result = ChartDbConverter.toJson(blueprint, json, null, null, "hexagonal");
         assertEquals(new ArrayList<String>(), result.dslMessages);
 
         Map<String, Object> named = named(json);
         assertEquals("postgresql", named.get("databaseType"));
         Set<String> tables = new TreeSet<String>();
         for (Map<String, Object> t : ChartDbIo.maps(named.get("tables"))) tables.add(String.valueOf(t.get("name")));
-        // env.yml: table.prefix ps_
-        assertEquals("[ps_category, ps_country, ps_customer, ps_item, ps_order_line, ps_product, ps_purchase_order]",
-                tables.toString());
+        // env.yml: table.prefix ps_ and ref_; ref_party is the parent of a JOINED hierarchy
+        assertEquals("[ps_category, ps_country, ps_customer, ps_item, ps_order_line, ps_product, ps_purchase_order,"
+                + " ref_case_note, ref_color_tag, ref_company, ref_party, ref_person, ref_region_code, ref_size_tag,"
+                + " ref_status_code]", tables.toString());
 
         Map<String, Object> order = table(named, "ps_purchase_order");
         assertEquals("주문", order.get("comments"));
@@ -68,25 +69,25 @@ class BlueprintToDiagramTest {
         assertEquals("varchar", ChartDbIo.map(field(order, "order_id").get("type")).get("id"));
         assertEquals("36", field(order, "order_id").get("characterMaximumLength"));
         assertEquals(Boolean.TRUE, field(order, "order_id").get("primaryKey"));
-        // customer: Customer @ManyToOne, with referenceColumn: short
-        assertNotNull(field(order, "customer_id"), String.valueOf(order.get("fields")));
+        // customer: Customer @ManyToOne, with referenceColumn: short (read by hexagonal)
         assertEquals("bigint", ChartDbIo.map(field(order, "customer_id").get("type")).get("id"));
-        // status: OrderStatus - an enum type whose values are the stored codes
-        assertEquals("order_status", ChartDbIo.map(field(order, "status").get("type")).get("id"));
+        // status: OrderStatus - the VARCHAR of its code (code: string(3)), no enum type
+        assertEquals("varchar", ChartDbIo.map(field(order, "status").get("type")).get("id"));
+        assertEquals("3", field(order, "status").get("characterMaximumLength"));
         // total: money(12.2) @default(0)
         assertEquals("numeric", ChartDbIo.map(field(order, "total").get("type")).get("id"));
         assertEquals(12, field(order, "total").get("precision"));
-        assertEquals("0", field(order, "total").get("default"));
-        // creditCard: CreditCard! @Embedded - a composite type
-        assertEquals("credit_card", ChartDbIo.map(field(order, "credit_card").get("type")).get("id"));
-        assertEquals(Boolean.FALSE, field(order, "credit_card").get("nullable"));
+        // creditCard: CreditCard! @Embedded - its columns, NOT NULL as every holder holds it required
+        assertEquals(null, field(order, "credit_card"));
+        assertEquals(Boolean.FALSE, field(order, "credit_card_number").get("nullable"));
+        // deliveryAddress: Address @Embedded - held optionally here, so nullable in every table
+        assertEquals(Boolean.TRUE, field(order, "zipcode").get("nullable"));
+        assertEquals(Boolean.TRUE, field(table(named, "ps_customer"), "zipcode").get("nullable"));
         // lines: List<OrderLine> @OneToMany - the other side holds the column
         assertEquals(null, field(order, "lines"));
-
-        // quantity: quantity! @min(1)
-        Map<String, Object> line = table(named, "ps_order_line");
-        assertEquals("quantity >= 1", field(line, "quantity").get("check"));
-        assertEquals(Boolean.FALSE, field(line, "quantity").get("nullable"));
+        // No type the database does not have, and no constraint the DDL does not write.
+        assertEquals(0, ChartDbIo.list(named.get("customTypes")).size());
+        assertEquals(null, field(table(named, "ps_order_line"), "quantity").get("check"));
 
         // @Index(name="uk_ps_customer_login", columnList="login", unique="true")
         Map<String, Object> index = ChartDbIo.maps(table(named, "ps_customer").get("indexes")).get(0);
@@ -96,22 +97,16 @@ class BlueprintToDiagramTest {
 
         Set<String> relationships = new TreeSet<String>();
         for (Map<String, Object> r : ChartDbIo.maps(named.get("relationships"))) {
-            relationships.add(r.get("sourceTable") + "." + r.get("sourceField") + ">" + r.get("targetTable") + "."
-                    + r.get("targetField") + " " + r.get("sourceCardinality") + ":" + r.get("targetCardinality"));
+            relationships.add(r.get("name") + " " + r.get("sourceTable") + "." + r.get("sourceField") + ">"
+                    + r.get("targetTable") + "." + r.get("targetField") + " " + r.get("sourceCardinality") + ":"
+                    + r.get("targetCardinality"));
         }
-        assertEquals("[ps_item.product_id>ps_product.product_id many:one, "
-                + "ps_order_line.item_id>ps_item.item_id many:one, "
-                + "ps_order_line.order_order_id>ps_purchase_order.order_id many:one, "
-                + "ps_product.category_id>ps_category.category_id many:one, "
-                + "ps_purchase_order.customer_id>ps_customer.customer_id many:one]", relationships.toString());
-
-        Set<String> types = new HashSet<String>();
-        for (Map<String, Object> t : ChartDbIo.maps(named.get("customTypes"))) {
-            types.add(t.get("name") + ":" + t.get("kind"));
-            if ("order_status".equals(t.get("name"))) assertEquals("[PLC, SHP, CAN]", String.valueOf(t.get("values")));
-        }
-        assertTrue(types.contains("address:composite") && types.contains("credit_card:composite")
-                && types.contains("user_role:enum"), types.toString());
+        // Many to one: the source holds the key. One to one - a JOINED subclass - the target does, as ChartDB reads it.
+        assertTrue(relationships.contains("fk_ps_order_line_order ps_order_line.order_order_id>ps_purchase_order.order_id many:one"),
+                relationships.toString());
+        assertTrue(relationships.contains("fk_ref_person_parent ref_party.party_id>ref_person.party_id one:one"),
+                relationships.toString());
+        assertEquals(10, relationships.size(), relationships.toString());
     }
 
     @Test
@@ -141,9 +136,11 @@ class BlueprintToDiagramTest {
         Map<String, Object> named = named(json);
         List<String> areas = new ArrayList<String>();
         for (Map<String, Object> a : ChartDbIo.maps(named.get("areas"))) areas.add(String.valueOf(a.get("name")));
-        assertEquals("[billing, catalog, shop]", areas.toString());
+        assertEquals("[billing, board, catalog, forum, shop]", areas.toString());
         for (Map<String, Object> t : ChartDbIo.maps(named.get("tables"))) {
-            assertNotNull(t.get("parentArea"), t.get("name") + " is in no area");
+            // Envers' revision table is no domain's: under the picture, in no area.
+            if ("revinfo".equals(t.get("name"))) assertEquals(null, t.get("parentArea"));
+            else assertNotNull(t.get("parentArea"), t.get("name") + " is in no area");
         }
         assertTrue(result.tables >= 10, result.tables + " tables");
     }

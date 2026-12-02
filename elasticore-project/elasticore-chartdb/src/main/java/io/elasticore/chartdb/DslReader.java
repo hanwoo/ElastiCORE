@@ -413,9 +413,6 @@ final class DslReader {
         t.put("indexes", indexes);
         if (entity.getMetaInfo().hasMetaAnnotation("audited")) audit(u, fields, notAudited);
 
-        List<Object> checks = values(entity.getMetaInfo().getMetaAnnotation("check"));
-        if (!checks.isEmpty()) t.put("checkConstraints", checks);
-
         boolean view = entity.getMetaInfo().hasMetaAnnotation("immutable");
         t.put("color", view ? VIEW_COLOR : DEFAULT_TABLE_COLOR);
         t.put("isView", view);
@@ -669,8 +666,6 @@ final class DslReader {
         if (def != null) c.put("default", def);
         String label = comment(f.getAnnotationValue("label"), f.getAnnotationValue("desc"));
         if (label != null) c.put("comments", label);
-        String check = checkOf(f, name);
-        if (check != null) c.put("check", check);
         return c;
     }
 

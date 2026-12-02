@@ -23,6 +23,7 @@ import java.util.TreeMap;
  * to-yaml  --json=shop.chartdb.json --blueprint=src/main/resources/blueprint --domain=shop --package=com.acme.shop
  *          [--expose=20] [--force=true]
  * to-json  --blueprint=src/main/resources/blueprint --json=shop.chartdb.json [--database=postgresql] [--name=Shop]
+ *          [--architecture=hexagonal]
  * verify   --json=shop.chartdb.json [--work=build/chartdb-verify]
  * </pre>
  *
@@ -93,7 +94,7 @@ public final class ChartDbConverter {
                     "true".equals(options.get("force")));
         } else if ("to-json".equals(command) && options.containsKey("json") && options.containsKey("blueprint")) {
             result = toJson(new File(options.get("blueprint")), new File(options.get("json")),
-                    options.get("database"), options.get("name"));
+                    options.get("database"), options.get("name"), options.get("architecture"));
         } else if ("verify".equals(command) && options.containsKey("json")) {
             result = verify(new File(options.get("json")),
                     new File(options.containsKey("work") ? options.get("work") : "build/chartdb-verify"));
@@ -103,7 +104,8 @@ public final class ChartDbConverter {
         } else {
             out.println("usage: to-yaml --json=<diagram.json> --blueprint=<dir> [--domain=erd] [--package=com.acme.erd]"
                     + " [--expose=20] [--force=true]\n"
-                    + "       to-json --blueprint=<dir> --json=<diagram.json> [--database=postgresql] [--name=...]\n"
+                    + "       to-json --blueprint=<dir> --json=<diagram.json> [--database=postgresql] [--name=...]"
+                    + " [--architecture=layered|ddd|hexagonal[/kotlin]]\n"
                     + "       verify  --json=<diagram.json> [--work=<dir>]");
             System.exit(2);
             return;
@@ -183,8 +185,18 @@ public final class ChartDbConverter {
      * @param name     the diagram's name where no sidecar says it (the domain names)
      */
     public static Result toJson(File blueprintRoot, File json, String database, String name) throws IOException {
+        return toJson(blueprintRoot, json, database, name, null);
+    }
+
+    /**
+     * @param architecture what the project's build says and the blueprint does not: layered (the default),
+     *                     ddd or hexagonal, with the language after a slash where it is Kotlin
+     *                     (layered/kotlin). The names of reference columns and the audit tables depend on it
+     */
+    public static Result toJson(File blueprintRoot, File json, String database, String name, String architecture)
+            throws IOException {
         Result result = new Result();
-        Map<String, Object> named = named(blueprintRoot, database, name, result);
+        Map<String, Object> named = named(blueprintRoot, database, name, architecture, result);
         long stamp = System.currentTimeMillis();
         Map<String, Object> sidecar = Sidecar.read(new File(blueprintRoot, Sidecar.FILE_NAME));
         if (sidecar != null && ChartDbIo.map(sidecar.get("chartdb")).get("stamp") instanceof Number) {
@@ -228,6 +240,10 @@ public final class ChartDbConverter {
                 if (bySchema.size() > 1) groups = bySchema;
             }
             Layout.arrange(derived, groups);
+            // A table of no domain - Envers' revision table - under the picture, in no area.
+            List<String> grouped = new ArrayList<String>();
+            for (List<String> g : groups.values()) grouped.addAll(g);
+            Layout.placeNew(derived, grouped);
             Map<String, Object> out = new LinkedHashMap<String, Object>();
             out.put("id", "0");
             out.putAll(derived);

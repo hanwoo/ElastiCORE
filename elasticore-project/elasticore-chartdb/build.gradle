@@ -70,7 +70,7 @@ def converter = { String name, String command, List<String> keys ->
 }
 converter('chartdbToYaml', 'to-yaml', ['json', 'blueprint', 'domain', 'package', 'expose', 'force'])
         .configure { description = 'Writes a blueprint from a ChartDB diagram JSON' }
-converter('chartdbToJson', 'to-json', ['blueprint', 'json', 'database', 'name'])
+converter('chartdbToJson', 'to-json', ['blueprint', 'json', 'database', 'name', 'architecture'])
         .configure { description = 'Writes a ChartDB diagram JSON from a blueprint' }
 converter('chartdbVerify', 'verify', ['json', 'blueprint', 'work'])
         .configure { description = 'Converts there and back and reports what did not survive' }

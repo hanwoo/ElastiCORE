@@ -25,7 +25,8 @@ import java.util.regex.Pattern;
  * foreign key                a reference to the entity (@OneToOne, @col), or @fk(Entity.field) on a key column
  * many-to-many line          List&lt;Entity&gt; @ManyToMany
  * index                      @Index(name, columnList, unique)
- * check constraint           @check("..."), and @min/@max where it is a range
+ * check constraint           @min/@max where it is a range of one column; the constraint itself is
+ *                            no word of the DSL and stays in the sidecar
  * enum type                  enumeration
  * composite type             entity @embeddable, used with @Embedded
  * comment                    -- comment
@@ -333,9 +334,6 @@ final class DslWriter {
             if (Boolean.TRUE.equals(ix.get("unique"))) index.append(", unique=\"true\"");
             more.add(index.append(')').toString());
         }
-        for (Object check : ChartDbIo.list(t.t.get("checkConstraints"))) {
-            if (check != null && quotable(String.valueOf(check))) more.add("@check(\"" + check + "\")");
-        }
         String comment = comment(t.t.get("comments"));
 
         b.append('\n');
@@ -438,7 +436,6 @@ final class DslWriter {
         String check = f.get("check") == null ? null : String.valueOf(f.get("check")).trim();
         if (check != null && !check.isEmpty()) {
             line.append(range(check, fi.column, dsl));
-            if (quotable(check)) line.append(" @check(\"").append(check).append("\")");
         }
         return line.append(comment(f.get("comments"))).toString();
     }

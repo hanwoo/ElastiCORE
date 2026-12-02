@@ -23,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ShopDiagramTest {
 
     private static File sample() {
-        return new File(System.getProperty("chartdb.samples"), "shop/shop.chartdb.json");
+        return new File(System.getProperty("chartdb.samples"), "shop/shop_chartdb.json");
     }
 
     @Test
@@ -32,8 +32,10 @@ class ShopDiagramTest {
 
         assertEquals(new ArrayList<String>(), result.lost, "what the round trip changed");
         assertEquals(new ArrayList<String>(), result.dslMessages, "what the DSL loader said");
-        assertEquals(ChartDbConverter.read(sample()),
-                ChartDbConverter.read(new File(work.toFile(), "shop.chartdb.json")));
+        // Line ends apart: a checkout may hold the sample with either.
+        String cr = String.valueOf((char) 13);
+        assertEquals(ChartDbConverter.read(sample()).replace(cr, ""),
+                ChartDbConverter.read(new File(work.toFile(), "shop_chartdb.json")).replace(cr, ""));
     }
 
     @Test
@@ -60,8 +62,9 @@ class ShopDiagramTest {
         assertTrue(catalog.contains("keywords:     string[] @columnDef('varchar(50)[]')"), catalog);
         // an index, a table check, a column check that is also a range
         assertTrue(catalog.contains("@Index(name=\"idx_products_category_status\", columnList=\"category_id,status\")"), catalog);
-        assertTrue(catalog.contains("@check(\"sale_price >= 0 AND sale_price <= list_price\")"), catalog);
-        assertTrue(catalog.contains("@min(1) @max(5) @check(\"rating BETWEEN 1 AND 5\")"), catalog);
+        // A check constraint is no word of the DSL: its range is, the constraint stays in the sidecar.
+        assertFalse(catalog.contains("@check"), catalog);
+        assertTrue(catalog.contains("@min(1) @max(5) -- "), catalog);
         // a comment with '=' is quoted so that the loader reads it whole
         assertTrue(catalog.contains("-- \"깊이 (1 = 대분류)\""), catalog);
 
