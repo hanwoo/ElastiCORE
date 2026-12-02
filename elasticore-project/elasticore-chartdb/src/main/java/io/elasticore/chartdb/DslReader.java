@@ -72,8 +72,9 @@ final class DslReader {
     private DslReader(String database, List<String> warnings) {
         this.database = database == null ? "postgresql" : database;
         this.warnings = warnings;
-        // ChartDB draws enum and composite types for PostgreSQL only (database-capabilities.ts).
-        this.customTypes = "postgresql".equals(this.database);
+        // The generator's DDL has no enum or composite type in any database: an enumeration is the
+        // VARCHAR of its stored code and an embedded value the columns of its holder's table.
+        this.customTypes = false;
     }
 
     /**
@@ -83,8 +84,26 @@ final class DslReader {
      *                      loaded either way: a reference into another domain has to resolve
      */
     static DslReader read(File blueprintRoot, String database, List<String> warnings, String onlyDomain) {
+        return read(blueprintRoot, database, warnings, onlyDomain, null);
+    }
+
+    /**
+     * @param architecture the project's architecture as its build says it (elasticore { architecture }):
+     *                     layered, ddd or hexagonal, and after a slash its language where that is not
+     *                     Java (layered/kotlin). Neither is in the blueprint, and both decide tables -
+     *                     {@code referenceColumn} is read by ddd and hexagonal only, and the Kotlin
+     *                     entities audit the column of a relation. Null is layered
+     */
+    static DslReader read(File blueprintRoot, String database, List<String> warnings, String onlyDomain,
+                          String architecture) {
         DslReader reader = new DslReader(database, warnings);
         reader.onlyDomain = onlyDomain;
+        String build = architecture == null ? "layered" : architecture.trim().toLowerCase();
+        // "layered/kotlin": the language after the architecture, as the build says both.
+        int slash = build.indexOf('/');
+        reader.architecture = slash < 0 ? build : build.substring(0, slash);
+        reader.kotlin = slash >= 0 && build.substring(slash + 1).startsWith("kot");
+        reader.auditSuffix = auditSuffixOf(blueprintRoot);
         // timestamp and blob are types the 3.0 rule engine resolves; read as it reads them.
         boolean before = BaseFieldType.ruleEngineTypes();
         BaseFieldType.ruleEngineTypes(true);
@@ -108,6 +127,28 @@ final class DslReader {
     }
 
     private String onlyDomain;
+    private String architecture = "layered";
+    private boolean kotlin;
+
+    /** org.hibernate.envers.audit_table_suffix of the application.yml (or .properties) the blueprint lies beside. */
+    private static String auditSuffixOf(File blueprintRoot) {
+        File resources = blueprintRoot.getAbsoluteFile().getParentFile();
+        if (resources == null) return "_aud";
+        java.util.regex.Pattern p = java.util.regex.Pattern.compile("audit_table_suffix\\s*[:=]\\s*[\"']?([A-Za-z0-9_]+)");
+        for (String name : new String[]{"application.yml", "application.yaml", "application.properties"}) {
+            File f = new File(resources, name);
+            if (!f.isFile()) continue;
+            try {
+                String text = new String(java.nio.file.Files.readAllBytes(f.toPath()),
+                        java.nio.charset.StandardCharsets.UTF_8);
+                java.util.regex.Matcher m = p.matcher(text);
+                if (m.find()) return m.group(1);
+            } catch (java.io.IOException e) {
+                // Unreadable settings are no settings: Envers' own suffix.
+            }
+        }
+        return "_aud";
+    }
 
     /** What the loader said about the DSL while reading it. */
     final List<String> dslMessages = new ArrayList<String>();
@@ -195,6 +236,20 @@ final class DslReader {
             if (keys == null) tablesByDomain.put(u.domain, keys = new ArrayList<String>());
             keys.add(u.key);
         }
+        for (Unit m : models) {
+            ctx = m.ctx;
+            outbox(m);
+        }
+        if (revisions) revisionTable();
+        for (Object[] d : derivedTables) {
+            Map<String, Object> t = ChartDbIo.map(d[1]);
+            t.put("order", tables.size());
+            tables.add(t);
+            if (d[0] == null) continue;
+            List<String> keys = tablesByDomain.get(String.valueOf(d[0]));
+            if (keys == null) tablesByDomain.put(String.valueOf(d[0]), keys = new ArrayList<String>());
+            keys.add(Names.key(t.get("schema"), t.get("name")));
+        }
         StringBuilder name = new StringBuilder();
         for (String d : domains) name.append(name.length() > 0 ? ", " : "").append(d);
         diagram.put("name", name.toString());
@@ -207,18 +262,65 @@ final class DslReader {
         diagram.put("notes", new ArrayList<Object>());
     }
 
-    /** An entity with a table of its own: not an abstract parent, not a value embedded in another's. */
+    /**
+     * An entity with a table of its own: not a value embedded in another's, not a plain {@code @abstract}
+     * frame, and of an {@code @abstract(entity)} root only one that maps JOINED - under TABLE_PER_CLASS
+     * the root has no table and each subclass's table has its columns.
+     */
     private static boolean isTable(Entity entity) {
-        return !entity.getMetaInfo().hasMetaAnnotation("abstract")
-                && !entity.getMetaInfo().hasMetaAnnotation("embeddable");
+        if (entity.getMetaInfo().hasMetaAnnotation("embeddable")) return false;
+        if (isFrame(entity)) return false;
+        return !isRoot(entity) || joined(entity);
+    }
+
+    /** A plain {@code @abstract}: no table, its columns are in the tables of what extends it. */
+    private static boolean isFrame(Entity entity) {
+        return entity.getMetaInfo().hasMetaAnnotation("abstract") && !isRoot(entity);
+    }
+
+    /** {@code @abstract(entity)}: the root of a hierarchy. */
+    private static boolean isRoot(Entity entity) {
+        String kind = entity.getMetaInfo().getMetaAnnotationValue("abstract");
+        return entity.getMetaInfo().hasMetaAnnotation("abstract") && kind != null && "entity".equalsIgnoreCase(kind.trim());
+    }
+
+    /** Whether a root maps JOINED, said on its {@code @jpa:Inheritance} (or {@code @entity:}) line. */
+    private static boolean joined(Entity root) {
+        Map<String, Annotation> meta = root.getMetaInfo().getMetaAnnotationMap();
+        if (meta == null) return false;
+        for (Map.Entry<String, Annotation> e : meta.entrySet()) {
+            boolean nativeLine = e.getKey().contains("jpa:") || e.getKey().contains("entity:");
+            if (nativeLine && String.valueOf(e.getValue()).contains("JOINED")) return true;
+        }
+        return false;
+    }
+
+    /** The entity {@code @extend} names, or null. */
+    private Entity parentOf(Entity entity) {
+        String parent = entity.getMetaInfo().getMetaAnnotationValue("extend");
+        if (parent == null || parent.trim().isEmpty()) return null;
+        return ctx.findModelComponent(parent.trim(), Entity.class);
+    }
+
+    /** The JOINED root above an entity - the table that holds the columns it inherits - or null. */
+    private Entity joinedRootAbove(Entity entity) {
+        Entity p = parentOf(entity);
+        for (int depth = 0; p != null && depth < 20; depth++) {
+            if (isRoot(p)) return joined(p) ? p : null;
+            p = parentOf(p);
+        }
+        return null;
     }
 
     private static String table(Unit u) {
-        // The prefix applies only where the DSL named no table - the answer the generated @Table gives.
-        String declared = u.entity.getMetaInfo().getMetaAnnotationValue("table");
-        if (declared != null) return declared;
+        // table.prefix goes before the name @table gives too: @table(products) with shop_ is shop_products.
         String prefix = u.model.getConfig("table.prefix");
-        return (prefix != null && !prefix.isEmpty() ? prefix : "") + u.entity.getTableName();
+        prefix = prefix != null ? prefix.trim() : "";
+        String declared = u.entity.getMetaInfo().getMetaAnnotationValue("table", "tbl");
+        if (declared != null && !declared.trim().isEmpty()) {
+            return prefix + unquote(declared).trim().toLowerCase(java.util.Locale.ROOT);
+        }
+        return prefix + u.entity.getTableName();
     }
 
     private static String schema(Unit u) {
@@ -241,24 +343,75 @@ final class DslReader {
 
         // The fields, keyed by column: a column is in a table once.
         Map<String, Map<String, Object>> fields = new LinkedHashMap<String, Map<String, Object>>();
-        List<Field> all = fieldsOf(entity);
+        List<Field> all = declarationOrder(entity);
+        // Under JOINED the columns a subclass inherits are in the root's table; its own holds the key.
+        Entity root = joinedRootAbove(entity);
+        Map<?, ?> inherited = root == null ? null : root.getAllFieldListMap();
+        List<Object> derivedIndexes = new ArrayList<Object>();
+        java.util.Set<String> notAudited = new java.util.HashSet<String>();
+        String tableName = table(u);
         for (Field f : all) {
             if (f.hasAnnotation("transient") || f.hasAnnotation("formula")) continue;
+            if (inherited != null && inherited.containsKey(f.getName())) continue;
+            java.util.Set<String> before = new java.util.HashSet<String>(fields.keySet());
             EnumModel en = enumOf(f);
             Entity target = en == null ? entityOf(f) : null;
             if (f.getTypeInfo().isList()) {
                 manyToMany(u, f, all);
             } else if (f.getTypeInfo().isBaseType() || en != null || target == null) {
-                put(fields, column(f, columnOf(f), en), f, entity);
+                String column = columnOf(f);
+                put(fields, column(f, column, en), f, entity);
                 foreignKey(u, f);
+                boolean login = f.hasAnnotation("login") && entity.getMetaInfo().hasMetaAnnotation("signin");
+                if ((unique(f) || login) && !isKey(f)) derivedIndexes.add(index("uk_", tableName, column, true));
+                if (f.hasAnnotation("encrypt")) blindIndex(fields, derivedIndexes, f, column, tableName);
             } else if (target.getMetaInfo().hasMetaAnnotation("embeddable")) {
                 embedded(fields, f, target, entity);
-            } else if (isTable(target)) {
+            } else if (!isFrame(target)) {
                 reference(u, fields, f, target, all);
+                if (f.hasAnnotation("onetoone")) {
+                    // One row on each side: the join column is unique.
+                    for (String column : fields.keySet()) {
+                        if (!before.contains(column)) derivedIndexes.add(index("uk_", tableName, column, true));
+                    }
+                }
+            }
+            if (f.hasAnnotation("notaudited")) {
+                for (String column : fields.keySet()) if (!before.contains(column)) notAudited.add(column);
             }
         }
+        if (root != null) {
+            Unit to = unitOf.get(root);
+            List<String> key = new ArrayList<String>();
+            List<String> referenced = new ArrayList<String>();
+            for (Field k : keysOf(root)) {
+                Map<String, Object> c = column(k, columnOf(k), null);
+                c.remove("increment");
+                c.remove("default");
+                put(fields, c, k, entity);
+                key.add(columnOf(k));
+                referenced.add(columnOf(k));
+            }
+            // The subclass's row is its parent's: a key that is a foreign key, one to one.
+            if (to != null && to.key != null) foreignKey(u, "parent", key, to, referenced, true);
+        }
+        for (String last : blindIndexes) fields.put(last, fields.remove(last));
+        blindIndexes.clear();
         t.put("fields", new ArrayList<Object>(fields.values()));
-        t.put("indexes", indexes(entity, fields));
+        List<Object> indexes = indexes(entity, fields);
+        for (Object derived : derivedIndexes) {
+            // Not twice what @Index already says: a unique index on that one column.
+            boolean said = false;
+            for (Object declared : indexes) {
+                Map<String, Object> d = ChartDbIo.map(declared), x = ChartDbIo.map(derived);
+                said |= String.valueOf(d.get("name")).equals(String.valueOf(x.get("name")))
+                        || Boolean.TRUE.equals(x.get("unique")) && Boolean.TRUE.equals(d.get("unique"))
+                        && d.get("fields").equals(x.get("fields"));
+            }
+            if (!said) indexes.add(derived);
+        }
+        t.put("indexes", indexes);
+        if (entity.getMetaInfo().hasMetaAnnotation("audited")) audit(u, fields, notAudited);
 
         List<Object> checks = values(entity.getMetaInfo().getMetaAnnotation("check"));
         if (!checks.isEmpty()) t.put("checkConstraints", checks);
@@ -271,6 +424,32 @@ final class DslReader {
         if (label != null) t.put("comments", label);
         t.put("order", order);
         return t;
+    }
+
+    /**
+     * The entity's fields as its class declares their columns: those of what it extends first, the
+     * topmost parent's before the next one's, then its own.
+     */
+    private List<Field> declarationOrder(Entity entity) {
+        List<Field> all = fieldsOf(entity);
+        List<Entity> chain = new ArrayList<Entity>();
+        Entity p = parentOf(entity);
+        for (int depth = 0; p != null && depth < 20; depth++) {
+            chain.add(0, p);
+            p = parentOf(p);
+        }
+        if (chain.isEmpty()) return all;
+        List<Field> ordered = new ArrayList<Field>();
+        for (Entity above : chain) {
+            ModelComponentItems<Field> own = above.getItems();
+            for (int i = 0; own != null && i < own.size(); i++) {
+                for (Field f : all) {
+                    if (own.get(i) != null && f.getName().equals(own.get(i).getName()) && !ordered.contains(f)) ordered.add(f);
+                }
+            }
+        }
+        for (Field f : all) if (!ordered.contains(f)) ordered.add(f);
+        return ordered;
     }
 
     @SuppressWarnings("unchecked")
@@ -304,6 +483,14 @@ final class DslReader {
 
     private static boolean isKey(Field f) {
         return f.isPrimaryKey() || f.hasAnnotation("id") || f.hasAnnotation("pk");
+    }
+
+    /** {@code @sequence} is an identity column; {@code @sequence(SEQUENCE)} (or TABLE) is numbered from outside the column. */
+    private static boolean identity(Field f) {
+        if (!f.hasAnnotation("sequence")) return false;
+        String how = f.getAnnotationValue("sequence");
+        return how == null || how.trim().isEmpty() || "identity".equalsIgnoreCase(how.trim())
+                || "auto".equalsIgnoreCase(how.trim());
     }
 
     private static boolean required(Field f) {
@@ -370,20 +557,70 @@ final class DslReader {
     /** A column type and its size: the one {@code @columnDef} names, or the one the DSL type stands for. */
     private SqlTypes.Column sqlType(Field f) {
         String declared = unquote(f.getAnnotationValue("columndef"));
-        if (declared != null && !declared.trim().isEmpty()) return SqlTypes.parse(declared);
+        if (declared != null && !declared.trim().isEmpty()) {
+            SqlTypes.Column c = SqlTypes.parse(declared);
+            String jdbc = unquote(f.getAnnotationValue("jdbctype"));
+            if (jdbc != null && jdbc.toUpperCase(java.util.Locale.ROOT).contains("VARCHAR")) {
+                // @jdbcType('LONG32VARCHAR') over the definition: the column is the long text Hibernate binds.
+                c.id = SqlTypes.canonical(database, SqlTypes.TEXT);
+                c.name = displayName(c.id);
+                c.length = null;
+            } else if ("postgresql".equals(database) && "json".equals(SqlTypes.normalize(c.id))) {
+                // SqlTypes.JSON is jsonb on PostgreSQL.
+                c.id = "jsonb";
+                c.name = "jsonb";
+            }
+            return c;
+        }
 
         String dsl = dslType(f);
         SqlTypes.Column c = new SqlTypes.Column();
         c.id = SqlTypes.canonical(database, dsl);
         c.name = displayName(c.id);
         BaseFieldType base = f.getTypeInfo().getBaseFieldType();
-        c.array = base == BaseFieldType.STRINGARRAY || base == BaseFieldType.INTEGERARRAY;
-        if (SqlTypes.STRING.equals(dsl) && f.getLength() > 0) c.length = String.valueOf(f.getLength());
-        if (SqlTypes.DECIMAL.equals(dsl) && f.getTypeInfo().getPrecision() > 0) {
-            c.precision = f.getTypeInfo().getPrecision();
-            c.scale = Math.max(f.getTypeInfo().getScale(), 0);
+        if (base != null && base.name().endsWith("ARRAY")) {
+            // An array is kept as one text through its converter (StringArrayConverter): a VARCHAR(255).
+            c.id = SqlTypes.canonical(database, SqlTypes.STRING);
+            c.name = displayName(c.id);
+            c.length = "255";
+            return c;
+        }
+        if (SqlTypes.STRING.equals(dsl)) {
+            int length = f.getLength() > 0 ? f.getLength() : sizeMax(f);
+            // JPA's default length where the DSL says none.
+            c.length = String.valueOf(length > 0 ? length : 255);
+            if (f.hasAnnotation("encrypt")) {
+                c.length = String.valueOf(io.elasticore.base.model.pub.rules.base.EncryptRules.columnLength(
+                        length > 0 ? length : 255));
+            }
+        }
+        if (SqlTypes.DECIMAL.equals(dsl)) {
+            if (f.getTypeInfo().getPrecision() > 0) {
+                c.precision = f.getTypeInfo().getPrecision();
+                c.scale = Math.max(f.getTypeInfo().getScale(), 0);
+            } else {
+                // Hibernate's default for a BigDecimal, and the value type's own for an amount.
+                c.precision = base == BaseFieldType.MONEY ? 19 : 38;
+                c.scale = 2;
+            }
+        }
+        if (SqlTypes.BIGINTEGER.equals(dsl)) {
+            c.precision = 38;
+            c.scale = 0;
         }
         return c;
+    }
+
+    /** The longest text {@code @size(max=200)} lets in, or 0. */
+    private static int sizeMax(Field f) {
+        Annotation size = f.getAnnotation("size");
+        if (size == null || size.getProperties() == null) return 0;
+        String max = size.getProperties().getProperty("max");
+        try {
+            return max == null ? 0 : Integer.parseInt(unquote(max).trim());
+        } catch (NumberFormatException e) {
+            return 0;
+        }
     }
 
     /** A type id as ChartDB shows it: the ids of two-word types join the words with an underscore. */
@@ -408,9 +645,7 @@ final class DslReader {
                 sql = new SqlTypes.Column();
                 sql.id = SqlTypes.canonical(database, SqlTypes.STRING);
                 sql.name = sql.id;
-                int longest = 1;
-                for (String v : enumValues(en)) longest = Math.max(longest, v.length());
-                sql.length = String.valueOf(longest);
+                sql.length = String.valueOf(storedLength(en));
                 c.put("type", type(sql.id, sql.name));
             }
         } else {
@@ -421,7 +656,7 @@ final class DslReader {
         c.put("primaryKey", key);
         c.put("unique", key || unique(f));
         c.put("nullable", !(key || required(f)));
-        if (f.hasAnnotation("sequence")) c.put("increment", true);
+        if (identity(f)) c.put("increment", true);
         if (sql != null) {
             if (sql.array) c.put("isArray", true);
             if (sql.length != null) c.put("characterMaximumLength", sql.length);
@@ -540,9 +775,40 @@ final class DslReader {
             if (!f.getTypeInfo().isBaseType() && en == null) continue;
             String column = prefix != null ? prefix + "_" + Names.snake(f.getName()) : columnOf(f);
             Map<String, Object> c = column(f, column, en);
-            if (!required(owner)) c.put("nullable", true);
+            if (heldOptionally(value)) c.put("nullable", true);
+            c.put("primaryKey", false);
+            c.put("unique", unique(f));
             put(fields, c, owner, entity);
         }
+    }
+
+    private final Map<Entity, Boolean> optionalHolders = new IdentityHashMap<Entity, Boolean>();
+
+    /**
+     * Whether some entity holds the value without {@code !}. The columns are declared once, in the
+     * value's class, so one optional holder leaves them nullable in every table that has them.
+     */
+    private boolean heldOptionally(Entity value) {
+        Boolean known = optionalHolders.get(value);
+        if (known != null) return known;
+        boolean optional = false;
+        String name = value.getIdentity().getName();
+        for (Entity holder : unitOf.keySet()) {
+            for (Field f : fieldsOf(holder)) {
+                if (f.getTypeInfo().isBaseType() || f.getTypeInfo().isList()) continue;
+                if (!name.equals(f.getTypeInfo().getBaseTypeName())) continue;
+                if (!required(f) || holder.getMetaInfo().hasMetaAnnotation("embeddable") && heldOptionallyGuarded(holder, value)) {
+                    optional = true;
+                }
+            }
+        }
+        optionalHolders.put(value, optional);
+        return optional;
+    }
+
+    /** A value inside an optionally held value is optional too; a value that holds itself is not followed. */
+    private boolean heldOptionallyGuarded(Entity holder, Entity value) {
+        return holder != value && heldOptionally(holder);
     }
 
     private String compositeType(Entity value) {
@@ -590,6 +856,25 @@ final class DslReader {
             out.add(valueOf(c, stored));
         }
         return out;
+    }
+
+    /**
+     * The length of an enumeration's column: that of the field {@code @db} names (code: string(2) is
+     * VARCHAR(2)), and the JPA default where the constant's name is stored.
+     */
+    private static int storedLength(EnumModel en) {
+        int stored = storedIndex(en);
+        if (stored < 0) return 255;
+        int i = 0;
+        for (Object o : en.getAllFieldListMap().values()) {
+            if (i++ == stored) {
+                int length = ((Field) o).getLength();
+                if (length > 0) return length;
+            }
+        }
+        int longest = 1;
+        for (String v : enumValues(en)) longest = Math.max(longest, v.length());
+        return longest;
     }
 
     private static String enumValue(EnumModel en, String constant) {
@@ -645,11 +930,9 @@ final class DslReader {
     private void reference(Unit u, Map<String, Map<String, Object>> fields, Field f, Entity target, List<Field> all) {
         if (f.hasAnnotation("onetomany") || f.hasAnnotation("manytomany")) return;
         Annotation oneToOne = f.getAnnotation("onetoone");
-        if (oneToOne != null && oneToOne.getProperties() != null
-                && oneToOne.getProperties().getProperty("mappedBy") != null) return;
         Unit to = unitOf.get(target);
         List<Field> keys = keysOf(target);
-        if (keys.isEmpty() || to == null || to.key == null) return;
+        if (keys.isEmpty()) return;
 
         String declared = f.getAnnotationValue("column", "col", "db");
         String joinBy = f.getAnnotationValue("joinby", "joinfield");
@@ -672,8 +955,10 @@ final class DslReader {
         if (from.size() != keys.size()) return;
 
         boolean one = oneToOne != null;
+        List<String> referenced = new ArrayList<String>();
         for (int i = 0; i < keys.size(); i++) {
             Field key = keys.get(i);
+            referenced.add(columnOf(key));
             if (!fields.containsKey(from.get(i))) {
                 // The join column: the key's type, never its sequence or its default.
                 Map<String, Object> c = new LinkedHashMap<String, Object>();
@@ -694,8 +979,39 @@ final class DslReader {
                 if (label != null) c.put("comments", label);
                 fields.put(from.get(i), c);
             }
-            relationship(u.key, from.get(i), to.key, key.getDbColumnName(), one ? "one" : "many", "one",
-                    schema(u), schema(to));
+        }
+        // The rows of a TABLE_PER_CLASS root are in its subclasses' tables: a column, and no key to one table.
+        if (to != null && to.key != null && isTable(target)) foreignKey(u, f.getName(), from, to, referenced, one);
+    }
+
+    /**
+     * A foreign key as the diagram's relationships, one a column, under the name the DDL gives the key
+     * (fk_{table}_{field}). As ChartDB reads a relationship: of many to one the source holds the key,
+     * of one to one the target does.
+     */
+    private void foreignKey(Unit holder, String field, List<String> columns, Unit to, List<String> referenced,
+                            boolean one) {
+        foreignKey(holder.key, schema(holder), field, columns, to.key, schema(to), referenced, one);
+    }
+
+    private void foreignKey(String holderKey, String holderSchema, String field, List<String> columns, String toKey,
+                            String toSchema, List<String> referenced, boolean one) {
+        String name = io.elasticore.base.model.pub.rules.schema.Table.constraintName("fk_", holderKey,
+                Names.snake(field));
+        for (int i = 0; i < columns.size(); i++) {
+            Map<String, Object> r = new LinkedHashMap<String, Object>();
+            r.put("name", name);
+            String sourceSchema = one ? toSchema : holderSchema;
+            String targetSchema = one ? holderSchema : toSchema;
+            if (sourceSchema != null) r.put("sourceSchema", sourceSchema);
+            r.put("sourceTable", one ? toKey : holderKey);
+            if (targetSchema != null) r.put("targetSchema", targetSchema);
+            r.put("targetTable", one ? holderKey : toKey);
+            r.put("sourceField", one ? referenced.get(i) : columns.get(i));
+            r.put("targetField", one ? columns.get(i) : referenced.get(i));
+            r.put("sourceCardinality", one ? "one" : "many");
+            r.put("targetCardinality", "one");
+            relationships.add(r);
         }
     }
 
@@ -775,8 +1091,8 @@ final class DslReader {
         int keys = 0;
         for (Field k : fieldsOf(u.entity)) if (isKey(k)) keys++;
         boolean one = unique(f) || isKey(f) && keys == 1;
-        relationship(u.key, columnOf(f), to.key, columnOf(targetField), one ? "one" : "many", "one",
-                schema(u), schema(to));
+        foreignKey(u, f.getName(), java.util.Collections.singletonList(columnOf(f)), to,
+                java.util.Collections.singletonList(columnOf(targetField)), one);
     }
 
     /** {@code List<Target> @ManyToMany}: a many-to-many line between the two keys. The join table is JPA's. */
@@ -790,10 +1106,193 @@ final class DslReader {
         List<Field> own = new ArrayList<Field>();
         for (Field k : all) if (isKey(k) && k.getTypeInfo().isBaseType()) own.add(k);
         List<Field> other = keysOf(target);
-        if (own.size() != 1 || other.size() != 1) return;
-        relationship(u.key, columnOf(own.get(0)), to.key, columnOf(other.get(0)), "many", "many",
-                schema(u), schema(to));
+        if (own.isEmpty() || other.isEmpty()) return;
+        // {owner's table}_{property}, the owner's key as {entity}_{key} and the other's as {property}_{key}.
+        String name = table(u) + "_" + Names.snake(f.getName());
+        String key = Names.key(schema(u), name);
+        String ownerName = Names.snake(u.entity.getIdentity().getName());
+        Map<String, Map<String, Object>> fields = new LinkedHashMap<String, Map<String, Object>>();
+        List<String> ownColumns = new ArrayList<String>(), ownKeys = new ArrayList<String>();
+        for (Field k : own) {
+            Map<String, Object> c = keyCopy(k, ownerName + "_" + columnOf(k));
+            fields.put(String.valueOf(c.get("name")), c);
+            ownColumns.add(String.valueOf(c.get("name")));
+            ownKeys.add(columnOf(k));
+        }
+        List<String> otherColumns = new ArrayList<String>(), otherKeys = new ArrayList<String>();
+        for (Field k : other) {
+            Map<String, Object> c = keyCopy(k, Names.snake(f.getName()) + "_" + columnOf(k));
+            fields.put(String.valueOf(c.get("name")), c);
+            otherColumns.add(String.valueOf(c.get("name")));
+            otherKeys.add(columnOf(k));
+        }
+        derived(u.domain, name, schema(u), fields, new ArrayList<Object>());
+        foreignKey(key, schema(u), u.entity.getIdentity().getName(), ownColumns, u.key, schema(u), ownKeys, false);
+        foreignKey(key, schema(u), f.getName(), otherColumns, to.key, schema(to), otherKeys, false);
     }
+
+    // ---- tables no entity stands for ----------------------------------------------------------
+
+    /** domain -> the tables the generated code makes beside the entities': join, audit and outbox tables. */
+    private final List<Object[]> derivedTables = new ArrayList<Object[]>();
+
+    private void derived(String domain, String name, String schema, Map<String, Map<String, Object>> fields,
+                         List<Object> indexes) {
+        Map<String, Object> t = new LinkedHashMap<String, Object>();
+        t.put("name", name);
+        if (schema != null) t.put("schema", schema);
+        t.put("x", 0);
+        t.put("y", 0);
+        t.put("fields", new ArrayList<Object>(fields.values()));
+        t.put("indexes", indexes);
+        t.put("color", DEFAULT_TABLE_COLOR);
+        t.put("isView", false);
+        derivedTables.add(new Object[]{domain, t});
+    }
+
+    /** A column that holds another table's key: its type, never its sequence, NOT NULL. */
+    private Map<String, Object> keyCopy(Field key, String name) {
+        Map<String, Object> c = column(key, name, null);
+        c.put("primaryKey", false);
+        c.put("unique", false);
+        c.put("nullable", false);
+        c.remove("increment");
+        c.remove("default");
+        c.remove("check");
+        c.remove("comments");
+        return c;
+    }
+
+    private Map<String, Object> plain(String name, String typeId, String length, boolean nullable, boolean key) {
+        Map<String, Object> c = new LinkedHashMap<String, Object>();
+        c.put("name", name);
+        c.put("type", type(typeId, displayName(typeId)));
+        c.put("primaryKey", key);
+        c.put("unique", key);
+        c.put("nullable", nullable);
+        if (length != null) c.put("characterMaximumLength", length);
+        return c;
+    }
+
+    private static Map<String, Object> index(String prefix, String table, String column, boolean unique) {
+        Map<String, Object> ix = new LinkedHashMap<String, Object>();
+        ix.put("name", io.elasticore.base.model.pub.rules.schema.Table.constraintName(prefix, table, column));
+        ix.put("unique", unique);
+        List<Object> names = new ArrayList<Object>();
+        names.add(column);
+        ix.put("fields", names);
+        return ix;
+    }
+
+    /** An {@code @encrypt} field searched by equality: its blind index, the column the search compares. */
+    private void blindIndex(Map<String, Map<String, Object>> fields, List<Object> indexes, Field f, String column,
+                            String table) {
+        String condition = io.elasticore.base.model.pub.rules.base.EncryptRules.searchCondition(f);
+        if (condition == null || !io.elasticore.base.model.pub.rules.base.EncryptRules.equality(condition)) return;
+        String name = column + "_bidx";
+        if (fields.containsKey(name)) return;
+        blindIndexes.add(name);
+        fields.put(name, plain(name, SqlTypes.canonical(database, SqlTypes.STRING),
+                String.valueOf(io.elasticore.base.model.pub.rules.base.EncryptRules.INDEX_LENGTH), true, false));
+        indexes.add(index("ix_", table, name, false));
+    }
+
+    private boolean revisions;
+    /** The blind index columns of the table being read: fields the model adds after the entity's own. */
+    private final List<String> blindIndexes = new ArrayList<String>();
+
+    /**
+     * Envers' audit table of an {@code @audited} entity: the revision and its type, the key, and every
+     * audited column, nullable - a revision of a deleted row holds the key alone.
+     */
+    private void audit(Unit u, Map<String, Map<String, Object>> columns, java.util.Set<String> notAudited) {
+        // @notaudited leaves a relation's column out where the entity carries Envers' @NotAudited: the
+        // Java entities do; with the mapping in orm.xml, and in Kotlin, the column is audited as the rest.
+        boolean xml = kotlin || "xml".equalsIgnoreCase(String.valueOf(u.model.getConfig("mapping")).trim());
+        String name = table(u) + auditSuffix;
+        Map<String, Map<String, Object>> fields = new LinkedHashMap<String, Map<String, Object>>();
+        fields.put("rev", plain("rev", SqlTypes.canonical(database, SqlTypes.INT), null, false, true));
+        fields.get("rev").put("unique", false);
+        fields.put("revtype", plain("revtype", "smallint", null, true, false));
+        // The key, the audited columns as the table has them, then those of the relations marked.
+        for (int pass = 0; pass < 3; pass++) {
+            for (Map<String, Object> column : columns.values()) {
+                boolean key = Boolean.TRUE.equals(column.get("primaryKey"));
+                boolean marked = !key && notAudited.contains(String.valueOf(column.get("name")));
+                if (marked && !xml) continue;
+                if ((key ? 0 : marked ? 2 : 1) != pass) continue;
+                Map<String, Object> c = new LinkedHashMap<String, Object>(column);
+                c.put("unique", false);
+                c.put("nullable", !key);
+                c.remove("increment");
+                c.remove("default");
+                c.remove("check");
+                fields.put(String.valueOf(c.get("name")), c);
+            }
+        }
+        derived(u.domain, name, schema(u), fields, new ArrayList<Object>());
+        revisions = true;
+        foreignKey(Names.key(schema(u), name), schema(u), "rev", java.util.Collections.singletonList("rev"),
+                "revinfo", null, java.util.Collections.singletonList("rev"), false);
+    }
+
+    /** Envers' revision table, one for the project. */
+    private void revisionTable() {
+        Map<String, Map<String, Object>> fields = new LinkedHashMap<String, Map<String, Object>>();
+        fields.put("rev", plain("rev", SqlTypes.canonical(database, SqlTypes.INT), null, false, true));
+        fields.put("revtstmp", plain("revtstmp", SqlTypes.canonical(database, SqlTypes.LONG), null, false, false));
+        derived(null, "revinfo", null, fields, new ArrayList<Object>());
+    }
+
+    /**
+     * The transactional outbox of a domain whose roots declare events (outbox: true, ddd and hexagonal):
+     * {prefix}outbox, the columns the generated outbox entity has and the index its relay reads by.
+     */
+    private void outbox(Unit m) {
+        if (!"true".equalsIgnoreCase(String.valueOf(m.model.getConfig("outbox")).trim()) || !domainModel(m.model)) return;
+        boolean events = false;
+        ModelComponentItems<Entity> items = m.model.getEntityModels() == null ? null : m.model.getEntityModels().getItems();
+        for (int i = 0; items != null && i < items.size(); i++) {
+            events |= items.get(i) != null && items.get(i).getMetaInfo().hasMetaAnnotation("event");
+        }
+        if (!events) return;
+        String prefix = m.model.getConfig("table.prefix");
+        String name = prefix != null && !prefix.trim().isEmpty() ? prefix.trim() + "outbox" : Names.snake(m.domain) + "_outbox";
+        String varchar = SqlTypes.canonical(database, SqlTypes.STRING);
+        String instant = SqlTypes.canonical(database, SqlTypes.TIMESTAMP);
+        Map<String, Map<String, Object>> fields = new LinkedHashMap<String, Map<String, Object>>();
+        fields.put("id", plain("id", SqlTypes.canonical(database, SqlTypes.LONG), null, false, true));
+        fields.get("id").put("increment", true);
+        fields.put("aggregate_type", plain("aggregate_type", varchar, "100", false, false));
+        fields.put("aggregate_id", plain("aggregate_id", varchar, "200", true, false));
+        fields.put("event_type", plain("event_type", varchar, "300", false, false));
+        fields.put("payload", plain("payload", varchar, "1000000", false, false));
+        fields.put("occurred_on", plain("occurred_on", instant, null, true, false));
+        fields.put("recorded_at", plain("recorded_at", instant, null, false, false));
+        fields.put("published_at", plain("published_at", instant, null, true, false));
+        fields.put("attempts", plain("attempts", SqlTypes.canonical(database, SqlTypes.INT), null, false, false));
+        fields.put("last_error", plain("last_error", varchar, "500", true, false));
+        Map<String, Object> pending = new LinkedHashMap<String, Object>();
+        pending.put("name", io.elasticore.base.model.pub.rules.schema.Table.constraintName("ix_", name, "pending"));
+        pending.put("unique", false);
+        List<Object> by = new ArrayList<Object>();
+        by.add("published_at");
+        by.add("id");
+        pending.put("fields", by);
+        List<Object> indexes = new ArrayList<Object>();
+        indexes.add(pending);
+        derived(m.domain, name, null, fields, indexes);
+    }
+
+    /** Whether a domain is generated as a domain model: the project's architecture, or the bundle its env.yml names. */
+    private boolean domainModel(ECoreModel model) {
+        if ("ddd".equals(architecture) || "hexagonal".equals(architecture)) return true;
+        String rules = String.valueOf(model.getConfig("publisher.rules"));
+        return rules.contains("ddd") || rules.contains("hexagonal");
+    }
+
+    /** Envers' audit_table_suffix, which the application's settings may change. */
+    private String auditSuffix = "_aud";
 
     private void relationship(String source, String sourceField, String target, String targetField,
                               String sourceCardinality, String targetCardinality, String sourceSchema,

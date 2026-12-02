@@ -45,6 +45,12 @@ test {
     systemProperty 'chartdb.petstore', project(':elasticore-project:elasticore-sample-petstore').file('src/main/resources/blueprint').absolutePath
     systemProperty 'chartdb.ddd', project(':elasticore-project:elasticore-template-ddd').file('src/main/resources/blueprint').absolutePath
     systemProperty 'chartdb.extra', System.getProperty('chartdb.extra', '')
+    // SchemaSqlTest: each sample's blueprint against its committed db/schema-postgresql.sql.
+    systemProperty 'chartdb.samples.root', rootProject.file('elasticore-project').absolutePath
+    ['elasticore-sample-petstore', 'elasticore-template', 'elasticore-template-ddd', 'elasticore-template-kt'].each { s ->
+        inputs.dir(rootProject.file("elasticore-project/${s}/src/main/resources/blueprint")).withPropertyName("${s}-blueprint")
+        inputs.file(rootProject.file("elasticore-project/${s}/src/main/resources/db/schema-postgresql.sql")).withPropertyName("${s}-ddl")
+    }
 }
 
 def converter = { String name, String command, List<String> keys ->

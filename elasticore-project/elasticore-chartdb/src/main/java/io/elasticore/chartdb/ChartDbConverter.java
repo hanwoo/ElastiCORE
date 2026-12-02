@@ -199,12 +199,18 @@ public final class ChartDbConverter {
     /** The named diagram of a blueprint: what its DSL says, with what its sidecar keeps or a layout of its own. */
     static Map<String, Object> named(File blueprintRoot, String database, String name, Result result)
             throws IOException {
+        return named(blueprintRoot, database, name, null, result);
+    }
+
+    /** @param architecture the project's architecture (layered, ddd, hexagonal), which the blueprint does not say */
+    static Map<String, Object> named(File blueprintRoot, String database, String name, String architecture,
+                                     Result result) throws IOException {
         Map<String, Object> sidecar = Sidecar.read(new File(blueprintRoot, Sidecar.FILE_NAME));
         Map<String, Object> side = sidecar == null ? null : ChartDbIo.map(sidecar.get("chartdb"));
         if (database == null && side != null && ChartDbIo.map(side.get("diagram")).get("databaseType") != null) {
             database = String.valueOf(ChartDbIo.map(side.get("diagram")).get("databaseType"));
         }
-        DslReader reader = DslReader.read(blueprintRoot, database, result.warnings, null);
+        DslReader reader = DslReader.read(blueprintRoot, database, result.warnings, null, architecture);
         result.dslMessages.addAll(reader.dslMessages);
         Map<String, Object> derived = reader.diagram();
 
