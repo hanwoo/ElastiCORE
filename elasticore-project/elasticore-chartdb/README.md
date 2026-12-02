@@ -91,6 +91,18 @@ A blueprint without a sidecar converts too: tables are laid out in columns and e
 - The blueprint written from the shop diagram is accepted by `elcore3`, and the generated code
   compiles (hexagonal and ddd on Spring Boot 4; layered on Spring Boot 3).
 
+## Checking against ChartDB itself
+
+```bash
+bash elasticore-project/elasticore-chartdb/tools/chartdb-check.sh elasticore-project/elasticore-sample-petstore hexagonal
+```
+
+Clones ChartDB (once), reads the blueprint's diagram with ChartDB's own import, checks that what
+ChartDB exports again changes nothing in the blueprint, and compares ChartDB's SQL export with the
+project's `db/schema-postgresql.sql`: tables, columns, keys, foreign keys, indexes. Needs git, Node.js
+and Python 3. Constraint names are ChartDB's own and are not compared; a sequence, which a diagram
+cannot hold, is reported and is no failure.
+
 ## Limits
 
 - ids are not kept: ChartDB assigns new ones on every import, so diagrams are compared by name.

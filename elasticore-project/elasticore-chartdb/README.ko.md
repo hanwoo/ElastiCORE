@@ -89,6 +89,16 @@ ChartDB 다이어그램 JSON  <--to-json--  같은 blueprint (사이드카가 �
 - 쇼핑몰 다이어그램에서 만든 blueprint를 `elcore3`이 받아들이고, 생성된 코드가 컴파일됩니다
   (Spring Boot 4에서 hexagonal·ddd, Spring Boot 3에서 layered).
 
+## ChartDB 자체 코드로 검증
+
+```bash
+bash elasticore-project/elasticore-chartdb/tools/chartdb-check.sh elasticore-project/elasticore-sample-petstore hexagonal
+```
+
+ChartDB를 clone해서(처음 한 번) 만든 JSON을 ChartDB의 import 코드로 읽고, ChartDB가 다시 내보낸 JSON이
+blueprint를 바꾸지 않는지, ChartDB의 SQL export가 프로젝트의 `db/schema-postgresql.sql`과 테이블·컬럼·키·FK·
+인덱스에서 일치하는지 확인합니다. git, Node.js, Python 3이 필요합니다. 자세한 내용은 [GUIDE.ko.md](GUIDE.ko.md) 6.1절.
+
 ## 한계
 
 - id는 보존하지 않습니다. ChartDB가 import할 때마다 새로 부여하므로 이름으로 비교합니다.
