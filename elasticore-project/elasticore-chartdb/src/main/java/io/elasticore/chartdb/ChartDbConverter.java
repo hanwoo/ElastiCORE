@@ -106,11 +106,11 @@ public final class ChartDbConverter {
             result = toYaml(new File(options.get("json")), new File(options.get("blueprint")), o,
                     "true".equals(options.get("force")));
         } else if ("to-json".equals(command) && options.containsKey("json") && options.containsKey("blueprint")) {
-            result = toJson(new File(options.get("blueprint")), new File(options.get("json")),
-                    options.get("database"), options.get("name"), options.get("architecture"));
+            result = toDiagram(new File(options.get("blueprint")), new File(options.get("json")), options.get("name"),
+                    Drawing.of(options));
         } else if ("sync".equals(command) && options.containsKey("json") && options.containsKey("blueprint")) {
-            result = sync(new File(options.get("json")), new File(options.get("blueprint")),
-                    options.get("architecture"), "true".equals(options.get("dryRun")));
+            result = sync(new File(options.get("json")), new File(options.get("blueprint")), Drawing.of(options),
+                    "true".equals(options.get("dryRun")));
         } else if ("verify".equals(command) && options.containsKey("json")) {
             result = verify(new File(options.get("json")),
                     new File(options.containsKey("work") ? options.get("work") : "build/chartdb-verify"));
@@ -120,9 +120,12 @@ public final class ChartDbConverter {
         } else {
             out.println("usage: to-yaml --json=<diagram.json> --blueprint=<dir> [--domain=erd] [--package=com.acme.erd]"
                     + " [--expose=20] [--force=true]\n"
-                    + "       to-json --blueprint=<dir> --json=<diagram.json> [--database=postgresql] [--name=...]"
-                    + " [--architecture=layered|ddd|hexagonal[/kotlin]]\n"
-                    + "       sync    --json=<diagram.json> --blueprint=<dir> [--architecture=...] [--dryRun=true]\n"
+                    + "       to-json --blueprint=<dir> --json=<diagram.json> [--database=postgresql|h2|oracle|sqlserver]"
+                    + " [--name=...]\n"
+                    + "               [--architecture=layered|ddd|hexagonal[/kotlin]] [--comments=false|true|all]"
+                    + " [--defaults=true] [--oracleVersion=23]\n"
+                    + "       sync    --json=<diagram.json> --blueprint=<dir> [the options to-json was given]"
+                    + " [--dryRun=true]\n"
                     + "       verify  --json=<diagram.json> [--work=<dir>]");
             System.exit(2);
             return;
@@ -212,8 +215,56 @@ public final class ChartDbConverter {
      */
     public static Result toJson(File blueprintRoot, File json, String database, String name, String architecture)
             throws IOException {
+        Drawing drawing = new Drawing();
+        drawing.database = database;
+        drawing.architecture = architecture;
+        return toDiagram(blueprintRoot, json, name, drawing);
+    }
+
+    /**
+     * What a blueprint does not say of its diagram, as the command line gives it. Null is unsaid: what the
+     * blueprint's sidecar recorded, else the default.
+     */
+    public static final class Drawing {
+        /** h2, postgresql (default), oracle, sqlserver: the database of the project's DDL the diagram is said for. */
+        public String database;
+        /** layered (default), ddd, hexagonal, with /kotlin: the build's architecture and language. */
+        public String architecture;
+        /** false (default), true (each column's label, as ddl { comments = true }), all (the entities' too). */
+        public String comments;
+        /** true draws {@code @default} as the column's DEFAULT, which the DDL does not have. */
+        public String defaults;
+        /** The Oracle the tables are for: from 23 a boolean is BOOLEAN. */
+        public String oracleVersion;
+
+        static Drawing of(Map<String, String> options) {
+            Drawing d = new Drawing();
+            d.database = options.get("database");
+            d.architecture = options.get("architecture");
+            d.comments = options.get("comments");
+            d.defaults = options.get("defaults");
+            d.oracleVersion = options.get("oracleVersion");
+            return d;
+        }
+
+        /** The same, with what a dialect settled said outright. */
+        Drawing settled(Dialect dialect) {
+            Drawing d = new Drawing();
+            d.architecture = architecture;
+            d.database = dialect.requested;
+            if (!dialect.ofDiagram) {
+                d.comments = dialect.comments;
+                d.defaults = String.valueOf(dialect.defaults);
+                d.oracleVersion = dialect.oracleVersion > 0 ? String.valueOf(dialect.oracleVersion) : null;
+            }
+            return d;
+        }
+    }
+
+    /** Writes the diagram of a blueprint for a database of the project's DDL (env guide 9-1). */
+    public static Result toDiagram(File blueprintRoot, File json, String name, Drawing drawing) throws IOException {
         Result result = new Result();
-        Map<String, Object> named = named(blueprintRoot, database, name, architecture, result);
+        Map<String, Object> named = named(blueprintRoot, name, drawing, result);
         long stamp = System.currentTimeMillis();
         Map<String, Object> sidecar = Sidecar.read(new File(blueprintRoot, Sidecar.FILE_NAME));
         if (sidecar != null && ChartDbIo.map(sidecar.get("chartdb")).get("stamp") instanceof Number) {
@@ -234,12 +285,18 @@ public final class ChartDbConverter {
     /** @param architecture the project's architecture (layered, ddd, hexagonal), which the blueprint does not say */
     static Map<String, Object> named(File blueprintRoot, String database, String name, String architecture,
                                      Result result) throws IOException {
+        Drawing drawing = new Drawing();
+        drawing.database = database;
+        drawing.architecture = architecture;
+        return named(blueprintRoot, name, drawing, result);
+    }
+
+    static Map<String, Object> named(File blueprintRoot, String name, Drawing drawing, Result result)
+            throws IOException {
         Map<String, Object> sidecar = Sidecar.read(new File(blueprintRoot, Sidecar.FILE_NAME));
         Map<String, Object> side = sidecar == null ? null : ChartDbIo.map(sidecar.get("chartdb"));
-        if (database == null && side != null && ChartDbIo.map(side.get("diagram")).get("databaseType") != null) {
-            database = String.valueOf(ChartDbIo.map(side.get("diagram")).get("databaseType"));
-        }
-        DslReader reader = DslReader.read(blueprintRoot, database, result.warnings, null, architecture);
+        Dialect dialect = Dialect.of(side, drawing.database, drawing.comments, drawing.defaults, drawing.oracleVersion);
+        DslReader reader = DslReader.read(blueprintRoot, dialect, result.warnings, null, drawing.architecture);
         result.dslMessages.addAll(reader.dslMessages);
         Map<String, Object> derived = reader.diagram();
 
@@ -301,10 +358,17 @@ public final class ChartDbConverter {
      * @param dryRun       say what would change, write nothing
      */
     public static Result sync(File json, File blueprintRoot, String architecture, boolean dryRun) throws IOException {
+        Drawing drawing = new Drawing();
+        drawing.architecture = architecture;
+        return sync(json, blueprintRoot, drawing, dryRun);
+    }
+
+    /** @param drawing what the diagram was written with (to-json); unsaid, the database is the diagram's */
+    public static Result sync(File json, File blueprintRoot, Drawing drawing, boolean dryRun) throws IOException {
         Result result = new Result();
         Map<String, Object> file = Json.parseObject(read(json));
         Map<String, Object> named = ChartDbIo.named(file, result.warnings);
-        Sync.Outcome outcome = Sync.run(named, ChartDbIo.stamp(file), blueprintRoot, architecture, dryRun);
+        Sync.Outcome outcome = Sync.run(named, ChartDbIo.stamp(file), blueprintRoot, drawing, dryRun);
         result.applied.addAll(outcome.applied);
         result.notApplied.addAll(outcome.notApplied);
         result.written.addAll(outcome.written);

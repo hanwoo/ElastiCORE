@@ -41,6 +41,8 @@ final class DslReader {
     static final String VIEW_COLOR = "#b0b0b0";
 
     private final String database;
+    /** The database the diagram is said for at the end, and how much of the model it draws. */
+    private final Dialect dialect;
     private final List<String> warnings;
     private final boolean customTypes;
 
@@ -80,8 +82,9 @@ final class DslReader {
         }
     }
 
-    private DslReader(String database, List<String> warnings) {
-        this.database = database == null ? "postgresql" : database;
+    private DslReader(Dialect dialect, List<String> warnings) {
+        this.dialect = dialect;
+        this.database = dialect.readerDatabase();
         this.warnings = warnings;
         // The generator's DDL has no enum or composite type in any database: an enumeration is the
         // VARCHAR of its stored code and an embedded value the columns of its holder's table.
@@ -95,7 +98,13 @@ final class DslReader {
      *                      loaded either way: a reference into another domain has to resolve
      */
     static DslReader read(File blueprintRoot, String database, List<String> warnings, String onlyDomain) {
-        return read(blueprintRoot, database, warnings, onlyDomain, null);
+        return read(blueprintRoot, Dialect.erd(database), warnings, onlyDomain, null);
+    }
+
+    /** The diagram for one of the generator's databases, as its DDL has the tables ({@link Dialect#ddl}). */
+    static DslReader read(File blueprintRoot, String database, List<String> warnings, String onlyDomain,
+                          String architecture) {
+        return read(blueprintRoot, Dialect.ddl(database, null, null, null), warnings, onlyDomain, architecture);
     }
 
     /**
@@ -105,9 +114,9 @@ final class DslReader {
      *                     {@code referenceColumn} is read by ddd and hexagonal only, and the Kotlin
      *                     entities audit the column of a relation. Null is layered
      */
-    static DslReader read(File blueprintRoot, String database, List<String> warnings, String onlyDomain,
+    static DslReader read(File blueprintRoot, Dialect dialect, List<String> warnings, String onlyDomain,
                           String architecture) {
-        DslReader reader = new DslReader(database, warnings);
+        DslReader reader = new DslReader(dialect, warnings);
         reader.onlyDomain = onlyDomain;
         String build = architecture == null ? "layered" : architecture.trim().toLowerCase();
         // "layered/kotlin": the language after the architecture, as the build says both.
@@ -271,6 +280,7 @@ final class DslReader {
         diagram.put("areas", new ArrayList<Object>());
         diagram.put("customTypes", new ArrayList<Object>(types.values()));
         diagram.put("notes", new ArrayList<Object>());
+        dialect.apply(diagram);
     }
 
     /**
@@ -694,6 +704,12 @@ final class DslReader {
         } else {
             sql = sqlType(f);
             c.put("type", type(sql.id, sql.name));
+            // For the dialect: a clob and a text are both PostgreSQL's TEXT, and are not the same elsewhere.
+            c.put(Dialect.DSL, dslType(f));
+            String jdbc = unquote(f.getAnnotationValue("jdbctype"));
+            // @jdbcType('LONG32VARCHAR'): the long text Hibernate binds, a lob elsewhere than on PostgreSQL.
+            if (jdbc != null && jdbc.toUpperCase(java.util.Locale.ROOT).contains("VARCHAR")
+                    && unquote(f.getAnnotationValue("columndef")) != null) c.put(Dialect.DSL, SqlTypes.CLOB);
         }
         boolean key = isKey(f);
         c.put("primaryKey", key);
@@ -1281,6 +1297,7 @@ final class DslReader {
     private void revisionTable() {
         Map<String, Map<String, Object>> fields = new LinkedHashMap<String, Map<String, Object>>();
         fields.put("rev", plain("rev", SqlTypes.canonical(database, SqlTypes.INT), null, false, true));
+        fields.get("rev").put(Dialect.NATIVE_KEY, true);
         fields.put("revtstmp", plain("revtstmp", SqlTypes.canonical(database, SqlTypes.LONG), null, false, false));
         derived(null, "revinfo", null, fields, new ArrayList<Object>());
     }

@@ -22,7 +22,9 @@ ChartDB 다이어그램 JSON  <--to-json--  같은 blueprint (사이드카가 �
 
 # blueprint -> 다이어그램
 ./gradlew :elasticore-project:elasticore-chartdb:chartdbToJson \
-    -Pblueprint=src/main/resources/blueprint -Pjson=shop.chartdb.json [-Pdatabase=postgresql] [-Pname=Shop]
+    -Pblueprint=src/main/resources/blueprint -Pjson=shop.chartdb.json [-Pname=Shop] \
+    [-Pdatabase=postgresql|h2|oracle|sqlserver] [-Parchitecture=hexagonal] \
+    [-Pcomments=true|all] [-Pdefaults=true] [-PoracleVersion=23]
 
 # 손으로 쓴 blueprint에서 만든 다이어그램을 고친 뒤, 고친 줄만 blueprint에 반영
 ./gradlew :elasticore-project:elasticore-chartdb:chartdbSync \
@@ -72,6 +74,12 @@ ChartDB 다이어그램 JSON  <--to-json--  같은 blueprint (사이드카가 �
   (`layered`/`ddd`/`hexagonal`, 코틀린은 `layered/kotlin`)는 프로젝트 `build.gradle`의 값을 줍니다.
   `SchemaSqlTest`가 petstore·template·template-ddd·template-kt의 `db/schema-postgresql.sql`과
   테이블·컬럼(순서 포함)·키·FK·인덱스가 일치하는지 검사합니다.
+- **DB별 다이어그램**: `-Pdatabase`(기본 `postgresql`, 그 밖에 `h2`, `oracle`, `sqlserver`)를 주면 프로젝트 DDL
+  (`elasticore-env-guide.md` 9-1절의 `db/schema-{db}.sql`)과 같은 표기로 그려서, ChartDB의 Export SQL이 그 DDL과 같은
+  테이블을 선언합니다. 타입은 생성기의 `Database.type()`으로 정합니다. DDL처럼 주석과 `DEFAULT`는 기본으로 없고
+  `-Pcomments`, `-Pdefaults`로 켭니다. 네 샘플 x 네 DB 모두 `SchemaSqlTest`와 `tools/chartdb-check-samples.sh`로
+  확인했습니다. ChartDB의 SQL에는 시퀀스가 없고, Oracle·H2에서는 이름의 따옴표를 지워야 실행할 수 있습니다
+  ([GUIDE.ko.md](GUIDE.ko.md) 5.1.1절).
 - **다이어그램 → 기존 blueprint**는 `chartdbSync`가 고친 사실을 선언하는 줄만 바꿉니다. 아무것도 고치지
   않았으면 파일을 쓰지 않고, 그림만 바뀌었으면 `chartdb.yml`만 씁니다. 한 줄로 되돌릴 수 없는 변경
   (임베디드·상속 컬럼, 생성기가 만드는 테이블, 테이블 삭제 등)은 적용하지 않고 `NOT APPLIED`로 알립니다.

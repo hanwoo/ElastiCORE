@@ -29,22 +29,53 @@ class SchemaSqlTest {
 
     /** What the sample's diagram and its DDL differ in. */
     static List<String> differences(String sample, String architecture) throws Exception {
+        return differences(sample, architecture, "postgresql", null);
+    }
+
+    /** @param db one of the databases the generator writes the project's DDL for: h2, postgresql, oracle, sqlserver */
+    static List<String> differences(String sample, String architecture, String db, String oracleVersion) throws Exception {
         File dir = sample(sample);
         ChartDbConverter.Result result = new ChartDbConverter.Result();
-        Map<String, Object> named = ChartDbConverter.named(
-                new File(dir, "src/main/resources/blueprint"), "postgresql", null, architecture, result);
-        String ddl = SchemaLines.read(new File(dir, "src/main/resources/db/schema-postgresql.sql"));
-        List<String> differences = SchemaLines.differences(SchemaLines.ofDdl(ddl), SchemaLines.ofDiagram(named));
+        ChartDbConverter.Drawing drawing = new ChartDbConverter.Drawing();
+        drawing.database = db;
+        drawing.architecture = architecture;
+        drawing.oracleVersion = oracleVersion;
+        Map<String, Object> named = ChartDbConverter.named(new File(dir, "src/main/resources/blueprint"), null, drawing, result);
+        String ddl = SchemaLines.read(new File(dir, "src/main/resources/db/schema-" + db + ".sql"));
+        List<String> differences = SchemaLines.differences(SchemaLines.ofDdl(ddl, db), SchemaLines.ofDiagram(named, db));
         if (differences.isEmpty()) differences.addAll(SchemaLines.orderDifferences(ddl, named));
+        // The DDL has no DEFAULT and, with ddl comments off, no comment: nor has the diagram.
+        for (Map<String, Object> t : ChartDbIo.maps(named.get("tables"))) {
+            if (t.get("comments") != null) differences.add("+ comment of " + t.get("name"));
+            for (Map<String, Object> f : ChartDbIo.maps(t.get("fields"))) {
+                if (f.get("default") != null) differences.add("+ " + t.get("name") + "." + f.get("name") + " DEFAULT " + f.get("default"));
+                if (f.get("comments") != null) differences.add("+ comment of " + t.get("name") + "." + f.get("name"));
+                for (String key : f.keySet()) if (key.startsWith("$")) differences.add("+ " + key + " left on " + f.get("name"));
+            }
+        }
         return differences;
     }
 
+    /** The diagram for each database the sample's DDL is written for is held to that database's DDL. */
     private static void assertSame(String sample, String architecture) throws Exception {
-        List<String> differences = differences(sample, architecture);
-        StringBuilder all = new StringBuilder();
-        for (String d : differences) all.append('\n').append(d);
-        System.out.println("[chartdb] " + sample + ": " + differences.size() + " difference(s)" + all);
-        assertEquals(new ArrayList<String>(), differences, sample + ": '-' is in the DDL only, '+' in the diagram only");
+        // The pet store's tables are for Oracle 23 (ddl { oracleVersion = 23 }): its booleans are BOOLEAN.
+        String oracleVersion = oracleVersionOf(sample);
+        StringBuilder failed = new StringBuilder();
+        for (String db : new String[]{"postgresql", "h2", "oracle", "sqlserver"}) {
+            List<String> differences = differences(sample, architecture, db, "oracle".equals(db) ? oracleVersion : null);
+            StringBuilder all = new StringBuilder();
+            for (String d : differences) all.append('\n').append(d);
+            System.out.println("[chartdb] " + sample + " " + db + ": " + differences.size() + " difference(s)" + all);
+            if (!differences.isEmpty()) failed.append('\n').append(db).append(": ").append(differences.size()).append(all);
+        }
+        assertEquals("", failed.toString(), sample + ": '-' is in the DDL only, '+' in the diagram only");
+    }
+
+    /** ddl { oracleVersion = 23 } of the sample's build.gradle, or null. */
+    private static String oracleVersionOf(String sample) throws Exception {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("oracleVersion\\s*=\\s*(\\d+)")
+                .matcher(SchemaLines.read(new File(sample(sample), "build.gradle")));
+        return m.find() ? m.group(1) : null;
     }
 
     @Test

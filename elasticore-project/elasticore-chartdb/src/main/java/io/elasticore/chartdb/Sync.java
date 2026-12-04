@@ -54,14 +54,17 @@ final class Sync {
 
     private final File blueprintRoot;
     private final String architecture;
+    private final ChartDbConverter.Drawing drawing;
+    private Dialect dialect;
     private final Outcome outcome = new Outcome();
     private YamlModel yaml;
     private DslReader reader;
     private String database;
 
-    private Sync(File blueprintRoot, String architecture) {
+    private Sync(File blueprintRoot, ChartDbConverter.Drawing drawing) {
         this.blueprintRoot = blueprintRoot;
-        this.architecture = architecture;
+        this.architecture = drawing.architecture;
+        this.drawing = drawing;
     }
 
     /**
@@ -71,15 +74,30 @@ final class Sync {
      */
     static Outcome run(Map<String, Object> named, long stamp, File blueprintRoot, String architecture, boolean dryRun)
             throws IOException {
-        Sync sync = new Sync(blueprintRoot, architecture);
+        ChartDbConverter.Drawing drawing = new ChartDbConverter.Drawing();
+        drawing.architecture = architecture;
+        return run(named, stamp, blueprintRoot, drawing, dryRun);
+    }
+
+    /** @param drawing the options the diagram was written with (to-json); unsaid, the database is the diagram's */
+    static Outcome run(Map<String, Object> named, long stamp, File blueprintRoot, ChartDbConverter.Drawing drawing,
+                       boolean dryRun) throws IOException {
+        Sync sync = new Sync(blueprintRoot, drawing);
         sync.apply(named, stamp, dryRun);
         return sync.outcome;
     }
 
     private void apply(Map<String, Object> incoming, long stamp, boolean dryRun) throws IOException {
-        database = String.valueOf(incoming.get("databaseType"));
+        File sidecarFile = new File(blueprintRoot, Sidecar.FILE_NAME);
+        Map<String, Object> kept = Sidecar.read(sidecarFile);
+        Map<String, Object> side = kept == null ? null : ChartDbIo.map(kept.get("chartdb"));
+        // The database, where neither the command nor a sidecar says it, is the one the diagram was drawn for.
+        String asked = drawing.database != null || side != null ? drawing.database
+                : Dialect.databaseOf(incoming.get("databaseType"));
+        dialect = Dialect.of(side, asked, drawing.comments, drawing.defaults, drawing.oracleVersion);
+        database = dialect.chartDbType();
         List<String> warnings = new ArrayList<String>();
-        reader = DslReader.read(blueprintRoot, database, warnings, null, architecture);
+        reader = DslReader.read(blueprintRoot, dialect, warnings, null, architecture);
         Map<String, Object> base = reader.diagram();
         yaml = YamlModel.read(blueprintRoot);
 
@@ -98,7 +116,7 @@ final class Sync {
         Map<String, Object> after = base;
         DslReader again = reader;
         if (!outcome.written.isEmpty()) {
-            again = DslReader.read(blueprintRoot, database, warnings, null, architecture);
+            again = DslReader.read(blueprintRoot, dialect, warnings, null, architecture);
             after = again.diagram();
         }
         outcome.dslMessages.addAll(again.dslMessages);
@@ -107,15 +125,17 @@ final class Sync {
 
         // The picture: positions, colours, areas, notes. Kept beside the blueprint only when the model is
         // the diagram's - a sidecar written over differences would say what the blueprint does not.
-        File sidecarFile = new File(blueprintRoot, Sidecar.FILE_NAME);
-        Map<String, Object> current = ChartDbConverter.named(blueprintRoot, database, null, architecture,
+        Map<String, Object> current = ChartDbConverter.named(blueprintRoot, null, drawing.settled(dialect),
                 new ChartDbConverter.Result());
         List<String> picture = new ArrayList<String>();
         Diff.of(comparable(incoming), comparable(current), "", picture);
         outcome.pictureChanged = !picture.isEmpty();
         outcome.picture.addAll(picture);
         if (outcome.pictureChanged && outcome.remaining.isEmpty() && !dryRun) {
-            Sidecar.write(sidecarFile, Sidecar.diff(incoming, after, new LinkedHashMap<String, String>(), stamp));
+            Map<String, Object> sidecar = Sidecar.diff(incoming, after, new LinkedHashMap<String, String>(), stamp);
+            // What the diagram was drawn with, for the next one to be drawn alike.
+            if (!dialect.ofDiagram) ChartDbIo.map(sidecar.get("chartdb")).put("derived", dialect.record());
+            Sidecar.write(sidecarFile, sidecar);
             outcome.written.add(sidecarFile.getPath());
         }
     }
@@ -345,6 +365,10 @@ final class Sync {
 
     /** {type word, size or null} for a column, or null where the database's type is none the DSL names. */
     private String[] dslWord(Map<String, Object> column) {
+        // A diagram of another of the DDL's databases: the DSL type the generator declares exactly so.
+        if (dialect.ddl != null && dialect.ddl != io.elasticore.base.model.pub.rules.schema.Database.POSTGRESQL) {
+            return Boolean.TRUE.equals(column.get("isArray")) ? null : dialect.dslWord(column);
+        }
         String id = SqlTypes.normalize(String.valueOf(ChartDbIo.map(column.get("type")).get("id")));
         if (Boolean.TRUE.equals(column.get("isArray"))) return null;
         String dsl = SqlTypes.dslOf(database, id);
@@ -522,6 +546,11 @@ final class Sync {
                 type.append('(').append(f.get("precision")).append(',').append(f.get("scale")).append(')');
             } else if (f.get("precision") != null) {
                 type.append('(').append(f.get("precision")).append(')');
+            }
+            else {
+                // A size ChartDB's export would drop is in the type's name: varchar2(50 char), datetime2(6).
+                String name = Dialect.withoutIdentity(String.valueOf(ChartDbIo.map(f.get("type")).get("name")).toLowerCase());
+                if (name.indexOf('(') > 0) type.append(name.substring(name.indexOf('(')));
             }
             if (Boolean.TRUE.equals(f.get("isArray"))) type.append("[]");
             return type.toString();

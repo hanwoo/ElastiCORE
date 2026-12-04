@@ -22,7 +22,9 @@ ChartDB diagram JSON  <--to-json--  the same blueprint, with or without the side
 
 # blueprint -> diagram
 ./gradlew :elasticore-project:elasticore-chartdb:chartdbToJson \
-    -Pblueprint=src/main/resources/blueprint -Pjson=shop.chartdb.json [-Pdatabase=postgresql] [-Pname=Shop]
+    -Pblueprint=src/main/resources/blueprint -Pjson=shop.chartdb.json [-Pname=Shop] \
+    [-Pdatabase=postgresql|h2|oracle|sqlserver] [-Parchitecture=hexagonal] \
+    [-Pcomments=true|all] [-Pdefaults=true] [-PoracleVersion=23]
 
 # a diagram written from a hand-written blueprint and edited: only the lines that declare the edits change
 ./gradlew :elasticore-project:elasticore-chartdb:chartdbSync \
@@ -74,6 +76,15 @@ A blueprint without a sidecar converts too: tables are laid out in columns and e
   `/kotlin` for Kotlin) is the value of the project's `build.gradle`. `SchemaSqlTest` holds the diagram
   to the committed `db/schema-postgresql.sql` of the pet store and the three JPA templates: tables,
   columns in order, keys, foreign keys, indexes.
+- **A diagram for each database of the DDL**: `-Pdatabase` (`postgresql` by default; `h2`, `oracle`,
+  `sqlserver`) says the columns in the words of the project's DDL for that database (env guide 9-1,
+  `db/schema-{db}.sql`), by the generator's own `Database.type()`, so the SQL ChartDB exports declares the
+  tables that DDL declares. As in the DDL there is no comment and no `DEFAULT` unless asked for
+  (`-Pcomments`, `-Pdefaults`); `-PoracleVersion=23` makes Oracle's boolean a `BOOLEAN`. H2 is a `generic`
+  diagram, and a size ChartDB's export would drop is in the type's name (`varchar2(30 char)`,
+  `datetime2(6)`). Held to all four DDLs of the four samples by `SchemaSqlTest` and
+  `tools/chartdb-check-samples.sh`. ChartDB's SQL has no sequence, and quotes every name: on Oracle and H2
+  remove the quotes before running it.
 - **Diagram to an existing blueprint** is `chartdbSync`: it changes the lines that declare what was
   edited and no other. Nothing edited, no file written; only the picture edited, only `chartdb.yml`
   written. What no single line declares (a column of an embedded value or of a parent, a table the

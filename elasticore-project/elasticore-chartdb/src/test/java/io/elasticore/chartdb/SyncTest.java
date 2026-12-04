@@ -116,6 +116,57 @@ class SyncTest {
         assertEquals(before, files(blueprint));
     }
 
+    /** For each database of the DDL: the diagram written for it, read back with nothing said but the file. */
+    @Test
+    void aDiagramOfAnyDatabaseOfTheDdlChangesNothing(@TempDir Path work) throws Exception {
+        File blueprint = blueprint(work);
+        Map<String, String> before = files(blueprint);
+        for (String database : new String[]{"h2", "oracle", "sqlserver"}) {
+            ChartDbConverter.Drawing drawing = new ChartDbConverter.Drawing();
+            drawing.database = database;
+            drawing.architecture = ARCHITECTURE;
+            File json = new File(work.toFile(), database + ".json");
+            ChartDbConverter.toDiagram(blueprint, json, null, drawing);
+
+            // The database is the diagram's: only the architecture, which no file holds, is said again.
+            ChartDbConverter.Result result = ChartDbConverter.sync(json, blueprint, ARCHITECTURE, false);
+
+            assertEquals(new ArrayList<String>(), result.applied, database);
+            assertEquals(new ArrayList<String>(), result.notApplied, database);
+            assertEquals(new ArrayList<String>(), result.differs, database);
+            assertEquals(new ArrayList<String>(), result.written, database);
+            assertEquals(before, files(blueprint), database);
+        }
+    }
+
+    /** A column made NOT NULL and one added in the diagram of another database than PostgreSQL. */
+    @Test
+    void anEditOfAnOracleDiagram(@TempDir Path work) throws Exception {
+        File blueprint = blueprint(work);
+        Map<String, String> before = files(blueprint);
+        ChartDbConverter.Drawing drawing = new ChartDbConverter.Drawing();
+        drawing.database = "oracle";
+        drawing.architecture = ARCHITECTURE;
+        Map<String, Object> named = ChartDbConverter.named(blueprint, null, drawing, new ChartDbConverter.Result());
+        Map<String, Object> item = table(named, "ps_item");
+        field(item, "image_path").put("nullable", false);
+        Map<String, Object> barcode = new LinkedHashMap<String, Object>(field(item, "image_path"));
+        barcode.put("name", "bar_code");
+        barcode.put("nullable", true);
+        Map<String, Object> type = new LinkedHashMap<String, Object>();
+        type.put("id", "varchar2");
+        type.put("name", "varchar2(20 char)");
+        barcode.put("type", type);
+        ChartDbIo.list(item.get("fields")).add(barcode);
+
+        Sync.Outcome outcome = Sync.run(named, 0L, blueprint, drawing, false);
+
+        assertEquals(new ArrayList<String>(), outcome.notApplied);
+        assertEquals(new ArrayList<String>(), outcome.remaining);
+        List<String> changed = changedLines(before.get("petstore/model/entity.yml"), files(blueprint).get("petstore/model/entity.yml"));
+        assertEquals("[- imagePath:   string(100), + imagePath:   string(100)!, + barCode: string(20)]", changed.toString());
+    }
+
     @Test
     void anEditChangesTheLineThatDeclaresIt(@TempDir Path work) throws Exception {
         File blueprint = blueprint(work);

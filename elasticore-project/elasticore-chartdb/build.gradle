@@ -72,9 +72,11 @@ def converter = { String name, String command, List<String> keys ->
 }
 converter('chartdbToYaml', 'to-yaml', ['json', 'blueprint', 'domain', 'package', 'expose', 'force'])
         .configure { description = 'Writes a blueprint from a ChartDB diagram JSON' }
-converter('chartdbToJson', 'to-json', ['blueprint', 'json', 'database', 'name', 'architecture'])
+converter('chartdbToJson', 'to-json', ['blueprint', 'json', 'database', 'name', 'architecture', 'comments', 'defaults',
+        'oracleVersion'])
         .configure { description = 'Writes a ChartDB diagram JSON from a blueprint' }
-converter('chartdbSync', 'sync', ['json', 'blueprint', 'architecture', 'dryRun'])
+converter('chartdbSync', 'sync', ['json', 'blueprint', 'database', 'architecture', 'comments', 'defaults',
+        'oracleVersion', 'dryRun'])
         .configure { description = 'Brings an edited ChartDB diagram back into the blueprint it was written from' }
 converter('chartdbVerify', 'verify', ['json', 'blueprint', 'work'])
         .configure { description = 'Converts there and back and reports what did not survive' }
