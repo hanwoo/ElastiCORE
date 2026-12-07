@@ -50,8 +50,8 @@ ChartDB 다이어그램 JSON  <--to-json--  같은 blueprint (사이드카가 �
 | 컬럼 타입, 길이, 정밀도 | DSL 타입, `string(40)`, `decimal(12.2)` |
 | DSL에 없는 타입(`jsonb`, `inet`, 배열 등) | 가장 가까운 DSL 타입 + `@columnDef('...')` |
 | NOT NULL / PK / 자동 증가 / UNIQUE | `!` / `@id` / `@sequence` / `@unique` |
-| 기본값 | `@default(...)` |
-| 컬럼·테이블 주석 | `-- 주석` |
+| 기본값 | `@default(...)` (손으로 쓴 blueprint → 다이어그램에서는 `-Pdefaults=true`일 때만) |
+| 컬럼·테이블 주석 | `-- 주석` (손으로 쓴 blueprint → 다이어그램에서는 `-Pcomments=true`/`all`일 때만) |
 | 외래 키(N:1, 1:1) | 엔티티 참조, `@OneToOne` |
 | 복합 키에 속한 외래 키 | `@id @fk(Entity.field)` |
 | N:M | `List<Entity> @ManyToMany` |
@@ -90,12 +90,16 @@ ChartDB 다이어그램 JSON  <--to-json--  같은 blueprint (사이드카가 �
 - `samples/shop/shop_chartdb.json`(온라인 쇼핑몰: 회원, 상품, 재고, 주문, 배송, 현황. 테이블 28, 관계 34,
   커스텀 타입 12, area 6, note 2, 뷰 dependency 4)이 blueprint로 갔다가 바이트 단위로 같게 돌아옵니다.
   이 파일은 `samples/shop/build_shop_erd.py`가 생성합니다.
+- petstore·template·template-ddd·template-kt의 blueprint로 만든 다이어그램이 `postgresql`, `h2`, `oracle`,
+  `sqlserver` 각각에서(16개 조합) ChartDB 자체 import를 통과하고, ChartDB가 다시 내보낸 JSON이 blueprint를 바꾸지
+  않으며, ChartDB의 SQL export가 `db/schema-{db}.sql`과 테이블·컬럼·키·FK·인덱스에서 일치합니다
+  (ChartDB 1.21.0, `tools/chartdb-check-samples.sh`).
 - ChartDB에 들어 있는 템플릿 다이어그램 50개가 차이 없이 왕복됩니다
-  (`./gradlew :elasticore-project:elasticore-chartdb:test -Dchartdb.extra=<json 폴더>`).
-- `elasticore-sample-petstore`, `elasticore-template-ddd`의 blueprint로 만든 다이어그램이 ChartDB 자체
-  import 스키마를 통과합니다.
+  (`./gradlew :elasticore-project:elasticore-chartdb:test -Dchartdb.extra=<json 폴더>`. 폴더는
+  `tools/templates.test.ts`로 만듭니다 - GUIDE 6절).
 - 쇼핑몰 다이어그램에서 만든 blueprint를 `elcore3`이 받아들이고, 생성된 코드가 컴파일됩니다
-  (Spring Boot 4에서 hexagonal·ddd, Spring Boot 3에서 layered).
+  (Spring Boot 4에서 hexagonal·ddd, Spring Boot 3에서 layered). 이 항목은 2026-11에 확인한 것이고, 그 뒤
+  upstream main을 합치고 변환기를 고친 다음에는 다시 돌리지 않았습니다.
 
 ## ChartDB 자체 코드로 검증
 
@@ -104,7 +108,7 @@ bash elasticore-project/elasticore-chartdb/tools/chartdb-check.sh elasticore-pro
 ```
 
 ChartDB를 clone해서(처음 한 번) 만든 JSON을 ChartDB의 import 코드로 읽고, ChartDB가 다시 내보낸 JSON이
-blueprint를 바꾸지 않는지, ChartDB의 SQL export가 프로젝트의 `db/schema-postgresql.sql`과 테이블·컬럼·키·FK·
+blueprint를 바꾸지 않는지, ChartDB의 SQL export가 프로젝트의 `db/schema-{db}.sql`(세 번째 인자로 DB, 기본 `postgresql`)과 테이블·컬럼·키·FK·
 인덱스에서 일치하는지 확인합니다. git, Node.js, Python 3이 필요합니다. 자세한 내용은 [GUIDE.ko.md](GUIDE.ko.md) 6.1절.
 
 ## 한계

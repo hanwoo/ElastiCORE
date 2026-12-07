@@ -585,7 +585,6 @@ final class Sync {
                 }
                 for (String index : indexes(t).keySet()) out.add("index " + table + " " + index);
             }
-            Map<String, Set<String>> keys = new LinkedHashMap<String, Set<String>>();
             for (Map<String, Object> r : ChartDbIo.maps(named.get("relationships"))) {
                 boolean manyToOne = "many".equals(r.get("sourceCardinality")) && "one".equals(r.get("targetCardinality"));
                 if ("many".equals(r.get("sourceCardinality")) && "many".equals(r.get("targetCardinality"))) {
@@ -596,12 +595,9 @@ final class Sync {
                 // As ChartDB's SQL export reads a relationship: the many side holds the key, else the target.
                 String holder = String.valueOf(r.get(manyToOne ? "sourceTable" : "targetTable"));
                 String to = String.valueOf(r.get(manyToOne ? "targetTable" : "sourceTable"));
-                String line = "foreign key " + holder + "." + r.get(manyToOne ? "sourceField" : "targetField") + " -> " + to
-                        + "." + r.get(manyToOne ? "targetField" : "sourceField");
-                Set<String> same = keys.get(line);
-                if (same == null) keys.put(line, same = new LinkedHashSet<String>());
+                out.add("foreign key " + holder + "." + r.get(manyToOne ? "sourceField" : "targetField") + " -> " + to
+                        + "." + r.get(manyToOne ? "targetField" : "sourceField"));
             }
-            out.addAll(keys.keySet());
             return out;
         }
 

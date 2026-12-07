@@ -762,18 +762,6 @@ final class DslReader {
         return unquote(raw);
     }
 
-    /** {@code @check("...")}, or the range {@code @min} and {@code @max} keep. */
-    private static String checkOf(Field f, String column) {
-        List<Object> declared = values(f.getAnnotation("check"));
-        if (!declared.isEmpty()) return String.valueOf(declared.get(0));
-        String min = first(f.getAnnotationValue("min"));
-        String max = first(f.getAnnotationValue("max"));
-        if (min != null && max != null) return column + " >= " + min + " AND " + column + " <= " + max;
-        if (min != null) return column + " >= " + min;
-        if (max != null) return column + " <= " + max;
-        return null;
-    }
-
     /** The number of {@code @min(1, 'message')}. */
     private static String first(String value) {
         if (value == null) return null;

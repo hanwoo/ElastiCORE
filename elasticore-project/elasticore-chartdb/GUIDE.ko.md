@@ -423,6 +423,15 @@ JSON → YAML → JSON을 한 번에 돌려서 달라진 것이 있는지 봅니
 ./gradlew :elasticore-project:elasticore-chartdb:test -Dchartdb.extra=<JSON이 든 폴더>
 ```
 
+ChartDB에 들어 있는 템플릿 다이어그램 50개를 그 폴더로 뽑으려면 ChartDB clone(6.1절이 받아 두는
+`build/chartdb-src`)에서 `tools/templates.test.ts`를 돌립니다.
+
+```bash
+cd elasticore-project/elasticore-chartdb/build/chartdb-src
+mkdir -p src/__ext && cp ../../tools/templates.test.ts src/__ext/
+CHARTDB_OUT=<JSON을 쓸 폴더(절대 경로)> npx vitest run src/__ext/templates.test.ts
+```
+
 ### 6.1 ChartDB 자체 코드로 검증하기 (tools/chartdb-check.sh)
 
 위 검증은 변환기끼리의 왕복입니다. 만든 JSON을 **ChartDB가 실제로 읽는지**, ChartDB가 그 JSON으로 만든
@@ -455,7 +464,7 @@ bash elasticore-project/elasticore-chartdb/tools/chartdb-check-samples.sh
 ```
 [check] ChartDB ee95448 chore(main): release 1.21.0 (#1121)
 [chartdb] 15 table(s), 10 relationship(s), 0 custom type(s)
-[check] import   ok: ChartDB reads the diagram (…/elasticore-sample-petstore.reexport.json, ….chartdb.sql)
+[check] import   ok: ChartDB reads the diagram (…/elasticore-sample-petstore-postgresql.reexport.json, ….chartdb.sql)
 [check] sync     ok: ChartDB's export changes nothing in the blueprint
 [check] sql      ok: ChartDB's SQL has the tables of schema-postgresql.sql
   column 91/91 (same 91), fk 10/10 (same 10), key 15/15 (same 15), sequence 1/0 (same 0), table 15/15 (same 15), unique 1/1 (same 1)
@@ -467,7 +476,7 @@ bash elasticore-project/elasticore-chartdb/tools/chartdb-check-samples.sh
 | `chartdbToJson` | 프로젝트의 blueprint로 JSON을 만듭니다 |
 | `import` | ChartDB의 "Import Diagram" 코드(`diagramFromJSONInput`)가 JSON을 받아들이고, 테이블·관계 수가 그대로이며 모든 관계·인덱스가 실제 테이블·필드를 가리키는지 |
 | `sync` | ChartDB의 "Export Diagram" 코드(`diagramToJSONOutput`)가 다시 쓴 JSON을 `chartdbSync -PdryRun=true`에 넣었을 때 바꿀 것이 없는지(아무것도 안 고친 ERD는 blueprint를 바꾸지 않음) |
-| `sql` | ChartDB의 SQL export(`exportBaseSQL`)와 프로젝트의 `db/schema-postgresql.sql`을 사실 단위로 비교 |
+| `sql` | ChartDB의 SQL export(`exportBaseSQL`)와 프로젝트의 `db/schema-{db}.sql`을 사실 단위로 비교 |
 
 `sql` 줄의 `column 91/91 (same 91)`은 "DDL의 컬럼 91개 / ChartDB SQL의 컬럼 91개 (일치 91개)"입니다. 그 아래
 `- …`는 DDL에만, `+ …`는 ChartDB SQL에만 있는 것입니다. 하나라도 어긋나면 종료 코드가 1입니다.
@@ -482,7 +491,7 @@ ChartDB의 SQL은 표기가 달라서 다음은 같은 것으로 봅니다.
 - 복합 PK의 컬럼 순서. ChartDB는 컬럼 순서대로(`("rev", "order_id")`), DDL은 `(order_id, rev)`로 씁니다.
 - 시퀀스(`- sequence …`)는 항상 DDL에만 나옵니다. ChartDB에 시퀀스 요소가 없기 때문이며 실패로 치지 않습니다.
 
-결과 파일은 `elasticore-chartdb/build/chartdb-check/`에 남습니다: `<프로젝트>.json`(만든 JSON),
+결과 파일은 `elasticore-chartdb/build/chartdb-check/`에 남습니다: `<프로젝트>-<db>.json`(만든 JSON),
 `.reexport.json`(ChartDB가 다시 쓴 JSON), `.chartdb.sql`(ChartDB의 SQL), `.sqlcmp.txt`, `.vitest.log`.
 
 > 프로젝트 폴더를 그대로 주세요. blueprint만 다른 곳에 복사하면 `application.yml`의 설정
@@ -494,7 +503,9 @@ ChartDB의 SQL은 표기가 달라서 다음은 같은 것으로 봅니다.
 |---|---|
 | `chartdb-check.sh` | 위 순서를 한 번에 실행 |
 | `validate.test.ts` | ChartDB clone의 `src/__ext/`에 복사되어 vitest로 도는 검사. 직접 쓰려면 `CHARTDB_FILES="a.json;b.json" npx vitest run src/__ext/validate.test.ts` |
-| `sqlcmp.py` | `python sqlcmp.py <DDL.sql> <ChartDB.sql>` — 두 SQL을 사실 단위로 비교 |
+| `sqlcmp.py` | `python sqlcmp.py <DDL.sql> <ChartDB.sql> [postgresql\|h2\|oracle\|sqlserver]` — 두 SQL을 사실 단위로 비교 |
+| `chartdb-check-samples.sh` | DDL을 커밋한 샘플 4개 x DB 4개에 `chartdb-check.sh`를 실행 |
+| `templates.test.ts` | ChartDB의 템플릿 다이어그램 50개를 JSON으로 내보냄(6절의 `-Dchartdb.extra`용) |
 
 ## 7. 일상 작업 순서
 
@@ -548,8 +559,8 @@ DSL 이름에서 생성기가 유도하는 DB 이름이 원래 이름과 다르�
 | 기본 키 | `@id` |
 | 자동 증가 | `@sequence` |
 | UNIQUE 컬럼 | `@unique` |
-| 기본값 | `@default(...)` (enum 컬럼은 `@default(EnumName.CONSTANT)`) |
-| 테이블·컬럼 주석 | `-- 주석` |
+| 기본값 | `@default(...)` (enum 컬럼은 `@default(EnumName.CONSTANT)`). 손으로 쓴 blueprint → JSON에서는 `-Pdefaults=true`일 때만 그림 |
+| 테이블·컬럼 주석 | `-- 주석`. 손으로 쓴 blueprint → JSON에서는 `-Pcomments=true`/`all`일 때만 그림 (5.1.1절) |
 | 인덱스 | `@Index(name="…", columnList="a,b", unique="true")` |
 | 테이블 check 제약 | DSL에 단어가 없어 `chartdb.yml`에만 보관 |
 | 컬럼 check | 범위이면 `@min`/`@max`. 제약 자체는 `chartdb.yml`에만 보관 |
@@ -695,6 +706,9 @@ Jackson(databind, dataformat-yaml)이 필요합니다.
 
 ```
 io.elasticore.chartdb.ChartDbConverter to-yaml --json=… --blueprint=… [--domain=…] [--package=…] [--expose=20] [--force=true]
-io.elasticore.chartdb.ChartDbConverter to-json --blueprint=… --json=… [--database=postgresql] [--name=…]
+io.elasticore.chartdb.ChartDbConverter to-json --blueprint=… --json=… [--database=postgresql|h2|oracle|sqlserver] [--name=…]
+                                               [--architecture=layered|ddd|hexagonal[/kotlin]] [--comments=false|true|all]
+                                               [--defaults=true] [--oracleVersion=23]
+io.elasticore.chartdb.ChartDbConverter sync    --json=… --blueprint=… [to-json에 준 옵션] [--dryRun=true]
 io.elasticore.chartdb.ChartDbConverter verify  --json=… [--work=build/chartdb-verify]
 ```
