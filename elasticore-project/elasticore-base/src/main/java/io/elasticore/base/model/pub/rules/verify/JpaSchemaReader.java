@@ -58,6 +58,17 @@ public final class JpaSchemaReader {
         return warnings;
     }
 
+    /**
+     * The columns left out because their type has no column type - a type that did not resolve, most
+     * often - by field (Board.pinnedMemo) to the column's name (pinned_memo). A run that drops such a
+     * column from a migration history would add it again once the type is fixed (issue 447).
+     */
+    private final Map<String, String> leftOut = new LinkedHashMap<String, String>();
+
+    Map<String, String> leftOutColumns() {
+        return leftOut;
+    }
+
     private void warnOnce(String w) {
         if (!warnings.contains(w)) warnings.add(w);
     }
@@ -897,6 +908,7 @@ public final class JpaSchemaReader {
                 return lob ? Column.of(name, ColumnType.LONG_BINARY) : Column.of(name, ColumnType.BINARY).length(length > 0 ? length : 255);
             default:
                 warnings.add(owner.simple + "." + f.name + ": no column type for " + f.type + " - left out");
+                leftOut.put(owner.simple + "." + f.name, name);
                 return null;
         }
     }

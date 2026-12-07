@@ -578,6 +578,8 @@ public final class RulesGenRunner {
             SpecFactory.compatibleServer(false);
             // Nor where it wrote the lifecycles (issue 320).
             SpecFactory.lifecyclesInService(false);
+            // Nor what it found 3.1 changes (issue 406).
+            io.elasticore.base.model.pub.rules.UpgradeNotes.reset();
         }
     }
 
@@ -587,6 +589,7 @@ public final class RulesGenRunner {
 
         // What an earlier run in this JVM found is not this run's to report.
         io.elasticore.base.model.pub.rules.ModelCheck.reset();
+        io.elasticore.base.model.pub.rules.UpgradeNotes.reset();
         io.elasticore.base.model.pub.rules.SourceCode.resetWarnings();
         SpecFactory.applicationSignIns(-1, null);
         io.elasticore.base.model.pub.rules.mybatis.MyBatisTables.forgetOutboxes();
@@ -660,8 +663,10 @@ public final class RulesGenRunner {
         String modulePaths = System.getProperty("elasticore.modules");
 
         if (checking && (typescript || kotlin)) {
-            io.elasticore.base.util.ConsoleLog.printWarn("[elcore3] the migration check reads a project 2.x generated,"
-                    + " which is Java - not " + (kotlin ? "Kotlin" : "the TypeScript client"));
+            io.elasticore.base.util.ConsoleLog.printWarn("[elcore3] the migration check reads a Java project - not "
+                    + (kotlin
+                            ? "Kotlin: run elcoreValidate, which lists the files the build would change"
+                            : "the TypeScript client"));
             return 1;
         }
         if (typescript || kotlin) {
@@ -1798,6 +1803,13 @@ public final class RulesGenRunner {
             if (!typescript || !Boolean.getBoolean("elasticore.rules.tsWithBuild")) {
                 RemovedDsl.record(RemovedDsl.of(model.getInternalDomainName(), model, specs), deprecationsSaid);
             }
+            if (preview != null && !typescript) {
+                try {
+                    noteInverseOneToOnes(model, specs);
+                } catch (RuntimeException | StackOverflowError e) {
+                    // The report is a help: what it cannot say never fails the check (issue 406).
+                }
+            }
             // The rule sets a selection names are the run's own: publisher.rules.ts is the client's.
             if (captured == null) {
                 RemovedDsl.record(
@@ -2106,6 +2118,8 @@ public final class RulesGenRunner {
                 // Over MongoDB a search is the repository's Criteria, read off
                 // the same conditions MyBatis reads; the mapper gets no toSpec.
                 if (!searchDtoWritten) return;
+                // Read as MyBatis reads them; what the rules say names this mode.
+                spec.config(io.elasticore.base.model.pub.rules.mybatis.MyBatisSearchRules.MODE, "mongo");
                 SourceCode conditions = sectionEngine("mybatis-search")
                         .run(spec, io.elasticore.base.model.pub.rules.mybatis.MyBatisSearchRules.TARGET);
                 mongoSearch.put(
@@ -2790,6 +2804,31 @@ public final class RulesGenRunner {
 
     /** The migrations elcoreValidate found the build would write. */
     private final List<String> wouldMigrate = new ArrayList<String>();
+
+    /**
+     * The files the DDL step and orm.xml write, by canonical file: the full schema of each database, each
+     * module's orm.xml (or elasticore-orm.xml beside one of the developer's). elcoreMigrationCheck runs neither
+     * step, so these are not among the files it produced - and not stale for that (issue 448).
+     */
+    private java.util.Set<File> ddlAndOrmFiles() {
+        final java.util.Set<File> out = new java.util.HashSet<File>();
+        new DdlRun(
+                        ddlParts,
+                        projectRoot,
+                        java.util.Collections.<String>emptyList(),
+                        (root, dir, name, ext, content) -> {
+                            ArtifactTarget at =
+                                    ArtifactTarget.resource("src/main/resources", ext, dir.replace('/', '.'), name);
+                            out.add(canonical(new File(root + "/" + at.relativePath())));
+                        })
+                .schemaFiles(projectDdl());
+        for (Map.Entry<String, OrmMapping> en : ormByRoot.entrySet()) {
+            if (en.getValue().isEmpty()) continue;
+            out.add(canonical(new File(en.getKey() + "/src/main/resources/META-INF/orm.xml")));
+            out.add(canonical(new File(en.getKey() + "/src/main/resources/META-INF/elasticore-orm.xml")));
+        }
+        return out;
+    }
 
     /**
      * Each source root's src/main as the run would leave it, under a directory
@@ -5826,6 +5865,9 @@ public final class RulesGenRunner {
         for (Map.Entry<File, String> en : unedited.entrySet()) staleStamped.put(canonical(en.getKey()), en.getValue());
     }
 
+    /** Set by elcoreMigrationCheck, which runs neither the DDL step nor orm.xml (issue 448). */
+    private boolean ddlNotRun;
+
     /** Unedited stale files, by canonical file: stamped ones (removeStale) with their path, merged ones with their cache key. */
     private final Map<File, String> staleStamped = new java.util.LinkedHashMap<File, String>();
     private final Map<File, String> staleMerged = new java.util.LinkedHashMap<File, String>();
@@ -5847,9 +5889,18 @@ public final class RulesGenRunner {
         for (Map.Entry<File, File> en : used.entrySet()) keptNames.put(baseName(en.getKey()), en.getValue());
         int removed = 0;
         int removedMerged = 0;
+        // elcoreMigrationCheck runs neither the DDL step nor orm.xml: what they write is not stale for that.
+        java.util.Set<File> notRun =
+                preview != null && ddlNotRun ? ddlAndOrmFiles() : java.util.Collections.<File>emptySet();
         for (File f : all) {
             boolean merged = staleMerged.containsKey(f);
             String label = merged ? staleMerged.get(f) : staleStamped.get(f);
+            if (notRun.contains(f)) {
+                preview.notChecked(label);
+                System.out.println("  " + label + "  not checked (the DDL step or orm.xml writes it; the check runs"
+                        + " neither)");
+                continue;
+            }
             File user = used.get(f);
             String n = f.getName();
             // The browser copy of a specification is the project's whatever JVM class shares its name.
@@ -6088,12 +6139,14 @@ public final class RulesGenRunner {
         String databases = System.getProperty("elasticore.ddl.databases");
         if ((databases != null && !databases.trim().isEmpty()) || runner.xmlMapping()) {
             // The build writes these before it removes what is stale, and a failure there keeps the files.
-            preview.note("The check does not write the DDL or orm.xml. Should the build's DDL step fail its model"
+            preview.note("The check does not write the DDL or orm.xml; what they write is listed as not checked."
+                    + " Should the build's DDL step fail its model"
                     + " check, the build keeps the files listed as removed until that is fixed.");
         }
         if (runner.succeeded() && modelChecked) {
             runner.removeStale();
             runner.removeStaleMerged();
+            runner.ddlNotRun = true;
             runner.removeUnused();
             runner.findLeftBehind();
             runner.checkAdviceOrder();
@@ -6103,9 +6156,23 @@ public final class RulesGenRunner {
                     + " are of what was generated before it stopped.");
         }
         runner.printSummary();
+        // Read before they are printed: printing clears them.
+        List<String> warned = io.elasticore.base.util.ConsoleLog.storedLogs("DSL_WARN");
+        List<String> notices = io.elasticore.base.util.ConsoleLog.storedLogs(RemovedDsl.NOTICE);
         io.elasticore.base.util.ConsoleLog.printRemainingAsOrphans(
                 "DSL_WARN", "[elcore3] DSL validation warnings:", "  ", true);
         RemovedDsl.print();
+        // A project 2.x generated gets its first 3.0 build; one 3.x generated is told what 3.1 changes (issue 406).
+        if (runner.upgradeBases != null) {
+            preview.firstThreeZeroBuild();
+        } else {
+            try {
+                preview.upgrade(runner.upgradeSection(basePath, warned, notices).render());
+            } catch (RuntimeException | StackOverflowError e) {
+                preview.upgrade("\n## " + UpgradeSection.HEADING + "\n\nCould not be listed (" + e + "); see "
+                        + UpgradeSection.GUIDE + ".\n");
+            }
+        }
         System.setOut(shown);
         MigrationPreview done = preview;
         preview = null;
@@ -6125,6 +6192,91 @@ public final class RulesGenRunner {
             System.out.println(text);
         }
         return runner.succeeded() && modelChecked ? 0 : 1;
+    }
+
+    /**
+     * For elcoreMigrationCheck (issue 406): the @OneToOne(mappedBy) sides the 3.0 JPA code - layered, ddd or
+     * hexagonal, Java - gives no column of its own since 3.1 (issue 407). Not under MyBatis or MongoDB, which read
+     * the line as the inverse side already, nor in the 2.x-compatible output, which keeps both columns.
+     */
+    private void noteInverseOneToOnes(ECoreModel model, List<EntitySpec> specs) {
+        String mode = model.getConfig("mode");
+        if (RulesConfig.mybatis(mode)
+                || RulesConfig.mongo(mode)
+                || contributingRules().contains("jpa-springboot")) {
+            return;
+        }
+        for (EntitySpec e : specs) {
+            for (io.elasticore.base.model.pub.rules.FieldSpec f : e.fields()) {
+                String mappedBy =
+                        io.elasticore.base.model.pub.rules.base.JpaEntityAnnotationRules.inverseOneToOne(e, f);
+                if (mappedBy == null) continue;
+                io.elasticore.base.model.pub.rules.UpgradeNotes.record(
+                        io.elasticore.base.model.pub.rules.UpgradeNotes.Kind.INVERSE_ONE_TO_ONE,
+                        "[" + e.domainClassName() + "] " + e.getName() + "." + f.name(),
+                        e.tableName() + "\t" + f.coreItemType() + "." + mappedBy);
+            }
+        }
+    }
+
+    /** Search DTOs whose properties differ from the merge base 3.x wrote, by cache key (issue 406). */
+    private final Map<String, String> searchDtoChanges = new java.util.TreeMap<String, String>();
+
+    /** A search DTO the migration check would write: what it gains and loses against the base. */
+    private void noteSearchDto(String key, String base, String generated) {
+        try {
+            String change = UpgradeSection.searchDtoChange(key, base, generated);
+            if (change != null) searchDtoChanges.put(key, change);
+        } catch (RuntimeException | StackOverflowError e) {
+            // The report is a help: what it cannot read never fails the check (issue 406).
+        }
+    }
+
+    /**
+     * What 3.1 writes differently from 3.0 in a project 3.x generated (issue 406), from what the run found: the
+     * rules' records, the search DTOs against the merge base, the owned services, the root env.yml, the stored
+     * warnings and notices, the statuses.
+     */
+    UpgradeSection upgradeSection(String basePath, List<String> warned, List<String> notices) {
+        UpgradeSection s = new UpgradeSection();
+        Map<String, String> carried = io.elasticore.base.model.pub.rules.UpgradeNotes.of(
+                io.elasticore.base.model.pub.rules.UpgradeNotes.Kind.CARRIED_ROW);
+        s.carriedRows.putAll(carried);
+        s.searchCompared = cache != null && cache.existed();
+        s.searchDtos.putAll(searchDtoChanges);
+        Map<String, String> pairs = io.elasticore.base.model.pub.rules.UpgradeNotes.of(
+                io.elasticore.base.model.pub.rules.UpgradeNotes.Kind.CLEAN_PAIR);
+        if (!pairs.isEmpty()) {
+            Map<String, String> sources = new java.util.TreeMap<String, String>();
+            for (Map.Entry<File, String> en : projectSources().entrySet())
+                sources.put(relative(en.getKey()), en.getValue());
+            s.cleanClashes.addAll(UpgradeSection.cleanClashes(pairs, sources));
+        }
+        java.util.Set<File> blueprints = new java.util.LinkedHashSet<File>();
+        blueprints.add(canonical(new File(basePath, "src/main/resources/blueprint")));
+        for (String r : moduleRoots.values()) blueprints.add(canonical(new File(r, "src/main/resources/blueprint")));
+        for (File dir : blueprints) {
+            File root = io.elasticore.base.model.loader.RootEnv.fileIn(dir);
+            if (root != null) s.rootEnvs.add("`" + relative(root) + "`");
+        }
+        for (String n : notices) s.notices.add(n.trim());
+        s.inverseOneToOnes.putAll(io.elasticore.base.model.pub.rules.UpgradeNotes.of(
+                io.elasticore.base.model.pub.rules.UpgradeNotes.Kind.INVERSE_ONE_TO_ONE));
+        s.lifecycles.putAll(io.elasticore.base.model.pub.rules.UpgradeNotes.of(
+                io.elasticore.base.model.pub.rules.UpgradeNotes.Kind.LAYERED_LIFECYCLE));
+        s.wordsSearches.putAll(io.elasticore.base.model.pub.rules.UpgradeNotes.of(
+                io.elasticore.base.model.pub.rules.UpgradeNotes.Kind.WORDS_SEARCH));
+        for (String w : warned) {
+            if (w.contains(UpgradeSection.UNKNOWN_ANNOTATION)) s.unknownAnnotations.add(w.trim());
+        }
+        for (Map.Entry<String, String> en : preview.statuses().entrySet()) {
+            String status = en.getValue();
+            if (en.getKey().endsWith("ApiErrors.java")
+                    && (status.startsWith("KEPT") || status.startsWith("SKIP") || status.startsWith("CONFLICT"))) {
+                s.apiErrorsKept.add("`" + en.getKey() + "` (" + status + ")");
+            }
+        }
+        return s;
     }
 
     /**
@@ -6606,7 +6758,8 @@ public final class RulesGenRunner {
     private static Map<String, String> captured;
 
     /**
-     * elcoreMigrationCheck: the first 3.0 build of a project 2.x generated, run
+     * elcoreMigrationCheck: the next build - the first 3.0 build of a project
+     * 2.x generated, or the 3.1 build of one 3.x generated (issue 406) - run
      * with nothing written - no source, no delete, no cache, no DDL - and a
      * report of what it would do (build/elasticore/migration-check.md).
      */
@@ -6924,6 +7077,7 @@ public final class RulesGenRunner {
         String generated = content.replace("\r\n", "\n");
         boolean skeleton = owned(generated);
         String base = cache.get(key);
+        if (preview != null && upgradeBases == null && cache.existed()) noteSearchDto(key, base, generated);
         String disk = null;
         if (file.isFile()) {
             disk = readLf(file);

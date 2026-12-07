@@ -419,6 +419,58 @@ public abstract class ShopApi {
                 jdbc.queryForObject("SELECT serial_no FROM gadget WHERE gadget_id = ?", String.class, id)));
     }
 
+    /**
+     * Issues 355 and 392: Contact.account is @Mask(DIGITS, tail = 4) - masked in every answer; Contact.tel is
+     * @Mask(PHONE, scope = LIST) - plain in one row's answer, masked in a search and in the export. Sent back as
+     * either answer showed them, an update keeps the stored values (issue 270); a new value replaces them.
+     */
+    @Test
+    public void aMaskWithOptionsAndAListScopeOverHttp() throws Exception {
+        String tag = unique().substring(0, 10);
+        long id = id(create("contact", "{\"name\":\"" + tag + "\",\"account\":\"110-123-456789\","
+                + "\"tel\":\"010-1234-5678\"}"), "contactId");
+
+        com.fasterxml.jackson.databind.node.ObjectNode read =
+                (com.fasterxml.jackson.databind.node.ObjectNode) body(perform(get(API + "/contact/" + id), 200));
+        assertEquals("***-***-**6789", read.get("account").asText(), read.toString());
+        assertEquals("010-1234-5678", read.get("tel").asText(), read.toString());
+
+        JsonNode found = body(perform(post(API + "/contact/search").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"" + tag + "\"}"), 200));
+        com.fasterxml.jackson.databind.node.ObjectNode row =
+                (com.fasterxml.jackson.databind.node.ObjectNode) found.get("content").get(0);
+        assertEquals("***-***-**6789", row.get("account").asText(), found.toString());
+        assertEquals("010-****-5678", row.get("tel").asText(), found.toString());
+
+        MvcResult file = perform(post(API + "/contact/export").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"search\":{\"name\":\"" + tag + "\"},\"columns\":[\"contactId\",\"tel\",\"account\"]}"), 200);
+        String csv = new String(file.getResponse().getContentAsByteArray(), java.nio.charset.StandardCharsets.UTF_8);
+        assertEquals("\uFEFFcontactId,tel,account\r\n" + id + ",010-****-5678,***-***-**6789\r\n", csv);
+
+        // The single row sent back (account masked, tel plain), then the list's row (both masked): kept.
+        read.put("name", tag + " a");
+        JsonNode updated = body(perform(put(API + "/contact").contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(read)), 200));
+        row.put("name", tag + " b");
+        perform(put(API + "/contact").contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(row)), 200);
+        assertEquals(
+                "110-123-456789",
+                jdbc.queryForObject("SELECT account FROM contact WHERE contact_id = ?", String.class, id));
+        assertEquals(
+                "010-1234-5678", jdbc.queryForObject("SELECT tel FROM contact WHERE contact_id = ?", String.class, id));
+        assertEquals(tag + " b", jdbc.queryForObject("SELECT name FROM contact WHERE contact_id = ?", String.class, id));
+
+        // A new value replaces the stored one.
+        row.put("account", "220-333-444444");
+        row.put("tel", "010-9999-0000");
+        perform(put(API + "/contact").contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(row)), 200);
+        assertEquals(
+                "220-333-444444",
+                jdbc.queryForObject("SELECT account FROM contact WHERE contact_id = ?", String.class, id));
+        assertEquals(
+                "010-9999-0000", jdbc.queryForObject("SELECT tel FROM contact WHERE contact_id = ?", String.class, id));
+    }
+
     // ---- export (issue 271) --------------------------------------------------------
 
     /**

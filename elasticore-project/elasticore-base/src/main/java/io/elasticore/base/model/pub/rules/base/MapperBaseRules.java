@@ -241,12 +241,20 @@ public class MapperBaseRules implements CodeRules {
             // The relation's ENTITY type: the entity's field list names it,
             // while the DTO's own list carries the relation as its DTO.
             String relType = null;
+            FieldSpec relation = null;
             for (FieldSpec rel : e.allFields()) {
                 if (rel.name().equals(relField)) {
                     relType = rel.typeName();
+                    relation = rel;
                     break;
                 }
             }
+            // The side of a one-to-one the other row holds the key of (@OneToOne(mappedBy=...)): JPA
+            // does not write it, so a key sent for it would be dropped on save. Not written in v3; the
+            // 2.x output, which gives that side a column, still writes it.
+            boolean inverseKey = !code.compatible()
+                    && relation != null
+                    && JpaEntityAnnotationRules.inverseOneToOne(e, relation) != null;
             if (relType == null) relType = e.typeOfField(relField);
             String pk = relType == null ? null : e.pkFieldOf(relType);
             if (pk == null) pk = globalPkOf(relType);
@@ -266,6 +274,7 @@ public class MapperBaseRules implements CodeRules {
                     }
                 }
             } else if (pk != null && pk.equals(childField)) {
+                if (inverseKey) continue;
                 // An abstract entity cannot be made to hold the key: only a real proxy points at one.
                 boolean noStub = !code.compatible() && abstractEntityNamed(e, relType);
                 pkRefWriteBack(code, REV_TAIL, f, relField, childField, relType, false, noStub);

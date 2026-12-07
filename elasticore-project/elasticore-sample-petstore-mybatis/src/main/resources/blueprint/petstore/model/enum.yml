@@ -15,8 +15,8 @@ enumeration:
       code:  string(1) @code
       label: string(20)
     enum:
-      USER:  U, User
-      ADMIN: A, Administrator
+      MEMBER: U, Member          # not USER: user is a level of @access, and a role of that name cannot be named there
+      ADMIN:  A, Administrator
 
   OrderStatus:
     meta: enum @db(code) @json(code) -- 주문 상태

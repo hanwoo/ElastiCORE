@@ -13,8 +13,8 @@ CREATE TABLE cms_article (
     title NVARCHAR(300) NOT NULL,
     slug NVARCHAR(300) NOT NULL,
     summary NVARCHAR(500),
-    body NVARCHAR(MAX),
-    body_text NVARCHAR(MAX),
+    body VARCHAR(MAX),
+    body_text VARCHAR(MAX),
     publish_date DATETIME2(6),
     view_count BIGINT,
     featured BIT,
@@ -42,8 +42,8 @@ CREATE TABLE cms_article_aud (
     title NVARCHAR(300),
     slug NVARCHAR(300),
     summary NVARCHAR(500),
-    body NVARCHAR(MAX),
-    body_text NVARCHAR(MAX),
+    body VARCHAR(MAX),
+    body_text VARCHAR(MAX),
     publish_date DATETIME2(6),
     view_count BIGINT,
     featured BIT,
@@ -98,7 +98,7 @@ CREATE TABLE cms_content_category (
     category_id BIGINT IDENTITY(1,1) NOT NULL,
     name NVARCHAR(100) NOT NULL,
     slug NVARCHAR(100) NOT NULL,
-    description NVARCHAR(MAX),
+    description NVARCHAR(1000),
     sort_order INT,
     parent_category_id BIGINT,
     PRIMARY KEY (category_id)
@@ -127,7 +127,7 @@ CREATE TABLE hr_department (
     code NVARCHAR(10) NOT NULL,
     name NVARCHAR(100) NOT NULL,
     name_insensitive NVARCHAR(100),
-    description NVARCHAR(MAX),
+    description NVARCHAR(1000),
     budget DECIMAL(14,2),
     head_count INT,
     max_capacity INT,
@@ -229,8 +229,8 @@ CREATE TABLE intg_api_log (
     log_id BIGINT IDENTITY(1,1) NOT NULL,
     endpoint NVARCHAR(500) NOT NULL,
     method NVARCHAR(10) NOT NULL,
-    request_body NVARCHAR(MAX),
-    response_body NVARCHAR(MAX),
+    request_body VARCHAR(MAX),
+    response_body VARCHAR(MAX),
     status_code INT,
     duration BIGINT,
     created_at DATETIME2(6),
@@ -246,7 +246,7 @@ CREATE TABLE intg_sync_record (
     entity_id NVARCHAR(100),
     sync_status NVARCHAR(3),
     sync_date DATETIME2(6),
-    error_message NVARCHAR(MAX),
+    error_message VARCHAR(MAX),
     retry_count INT,
     PRIMARY KEY (record_id)
 );
@@ -254,7 +254,7 @@ CREATE TABLE intg_sync_record (
 CREATE TABLE blog_post (
     id BIGINT IDENTITY(1,1) NOT NULL,
     title NVARCHAR(200) NOT NULL,
-    content NVARCHAR(MAX),
+    content VARCHAR(MAX),
     summary NVARCHAR(500),
     status NVARCHAR(20),
     view_count INT,
@@ -333,6 +333,7 @@ CREATE TABLE shop_agent (
     secret NVARCHAR(255) NOT NULL,
     grade NVARCHAR(10),
     phone NVARCHAR(147),
+    address NVARCHAR(200),
     phone_bidx NVARCHAR(22),
     PRIMARY KEY (agent_id)
 );
@@ -344,7 +345,7 @@ CREATE TABLE shop_category (
     last_modified_date DATETIME2(6),
     cat_id BIGINT IDENTITY(1,1) NOT NULL,
     name NVARCHAR(100) NOT NULL,
-    description NVARCHAR(MAX),
+    description NVARCHAR(1000),
     sort_order INT,
     active BIT,
     parent_category_cat_id BIGINT,
@@ -389,7 +390,7 @@ CREATE TABLE shop_order (
     state NVARCHAR(50),
     zip_code NVARCHAR(10),
     country NVARCHAR(50),
-    notes NVARCHAR(MAX),
+    notes VARCHAR(MAX),
     tracking_number NVARCHAR(50),
     version BIGINT,
     PRIMARY KEY (order_id)
@@ -412,7 +413,7 @@ CREATE TABLE shop_order_aud (
     state NVARCHAR(50),
     zip_code NVARCHAR(10),
     country NVARCHAR(50),
-    notes NVARCHAR(MAX),
+    notes VARCHAR(MAX),
     tracking_number NVARCHAR(50),
     version BIGINT,
     customer_customer_id BIGINT,
@@ -438,7 +439,7 @@ CREATE TABLE shop_products (
     product_id NVARCHAR(36) NOT NULL,
     name NVARCHAR(200) NOT NULL,
     sku NVARCHAR(50) NOT NULL,
-    description NVARCHAR(MAX),
+    description VARCHAR(MAX),
     price DECIMAL(12,2) NOT NULL,
     cost_price DECIMAL(12,2),
     stock_quantity INT,
@@ -448,9 +449,9 @@ CREATE TABLE shop_products (
     launch_date DATE,
     last_restocked DATETIME2(6),
     uuid NVARCHAR(36),
-    metadata NVARCHAR(MAX),
+    metadata VARCHAR(MAX),
     thumbnail NVARCHAR(500),
-    manual_content NVARCHAR(MAX),
+    manual_content VARCHAR(MAX),
     metadata_raw NVARCHAR(MAX),
     old_payload NVARCHAR(MAX),
     custom_xml XML,
@@ -470,7 +471,7 @@ CREATE TABLE shop_products_aud (
     last_modified_date DATETIME2(6),
     name NVARCHAR(200),
     sku NVARCHAR(50),
-    description NVARCHAR(MAX),
+    description VARCHAR(MAX),
     price DECIMAL(12,2),
     cost_price DECIMAL(12,2),
     stock_quantity INT,
@@ -480,9 +481,9 @@ CREATE TABLE shop_products_aud (
     launch_date DATE,
     last_restocked DATETIME2(6),
     uuid NVARCHAR(36),
-    metadata NVARCHAR(MAX),
+    metadata VARCHAR(MAX),
     thumbnail NVARCHAR(500),
-    manual_content NVARCHAR(MAX),
+    manual_content VARCHAR(MAX),
     metadata_raw NVARCHAR(MAX),
     old_payload NVARCHAR(MAX),
     custom_xml XML,
@@ -496,6 +497,7 @@ CREATE TABLE shop_ticket (
     ticket_id NVARCHAR(36) NOT NULL,
     agent_agent_id BIGINT,
     subject NVARCHAR(100) NOT NULL,
+    contact_tel NVARCHAR(20),
     status NVARCHAR(3),
     billing NVARCHAR(3),
     closed_at DATETIMEOFFSET(6),
@@ -520,7 +522,6 @@ CREATE TABLE shop_vip_profile (
     tier NVARCHAR(20),
     discount_rate FLOAT(53),
     enroll_date DATE,
-    customer_customer_id BIGINT,
     PRIMARY KEY (profile_id)
 );
 
@@ -564,7 +565,6 @@ ALTER TABLE shop_products_aud ADD CONSTRAINT fk_shop_products_aud_rev FOREIGN KE
 ALTER TABLE shop_ticket ADD CONSTRAINT fk_shop_ticket_agent FOREIGN KEY (agent_agent_id) REFERENCES shop_agent (agent_id);
 ALTER TABLE shop_ticket_entry ADD CONSTRAINT fk_shop_ticket_entry_ticket FOREIGN KEY (ticket_ticket_id) REFERENCES shop_ticket (ticket_id);
 ALTER TABLE shop_ticket_entry ADD CONSTRAINT fk_shop_ticket_entry_product FOREIGN KEY (product_product_id) REFERENCES shop_products (product_id);
-ALTER TABLE shop_vip_profile ADD CONSTRAINT fk_shop_vip_profile_customer FOREIGN KEY (customer_customer_id) REFERENCES shop_customer (customer_id);
 
 CREATE UNIQUE INDEX idx_cms_art_slug ON cms_article (slug);
 CREATE INDEX idx_cms_art_pub_date ON cms_article (publish_date);
@@ -579,5 +579,4 @@ CREATE UNIQUE INDEX idx_shop_cust_email ON shop_customer (email);
 CREATE UNIQUE INDEX uk_shop_customer_vip__362bcb6a ON shop_customer (vip_profile_profile_id) WHERE vip_profile_profile_id IS NOT NULL;
 CREATE INDEX idx_shop_ord_date ON shop_order (order_date);
 CREATE UNIQUE INDEX idx_shop_prod_sku ON shop_products (sku);
-CREATE UNIQUE INDEX uk_shop_vip_profile_cu_78d8533 ON shop_vip_profile (customer_customer_id) WHERE customer_customer_id IS NOT NULL;
 CREATE INDEX ix_shop_outbox_pending ON shop_outbox (published_at, id);

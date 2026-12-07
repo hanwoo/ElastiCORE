@@ -92,8 +92,18 @@ final class MongoKotlinRepository {
                 .append("?, owner: Any?): Criteria {\n")
                 .append(i3)
                 .append("val and = ArrayList<Criteria>()\n");
-        if (!conditions.isEmpty()) {
+        List<String[]> unstored = MongoRepositoryRules.unstored(e);
+        if (!conditions.isEmpty() || !unstored.isEmpty()) {
             body.append(i3).append("if (s != null) {\n");
+            for (String[] u : unstored) {
+                body.append(i3)
+                        .append(I)
+                        .append("if (s.")
+                        .append(u[0])
+                        .append(" != null) throw BadRequestException(")
+                        .append(quote(MongoRepositoryRules.unstoredRefusal(e, u)))
+                        .append(")\n");
+            }
             for (MongoRepositoryRules.Condition cond : conditions) write(cond, body, i3 + I);
             body.append(i3).append("}\n");
         }
@@ -264,6 +274,9 @@ final class MongoKotlinRepository {
             out.add(read(c, "To") + " != null");
         } else if ("isnull".equals(c.op)) {
             out.add(read(c, "Empty") + " != null");
+        } else if (c.isWords()) {
+            // A text of white space alone has no word: it narrows nothing.
+            out.add(TEXT + ".words(" + read(c, "") + ").isNotEmpty()");
         } else {
             out.add(hasValue(c, read(c, "")));
         }
@@ -271,6 +284,16 @@ final class MongoKotlinRepository {
     }
 
     private static void write(MongoRepositoryRules.Condition c, StringBuilder b, String indent) {
+        if (c.isWords()) {
+            b.append(indent)
+                    .append(read(c, ""))
+                    .append("?.let { v -> for (w in ")
+                    .append(TEXT)
+                    .append(".words(v)) and.add(")
+                    .append(c.wordsCriteria("w").replace("$", "\\$"))
+                    .append(") }\n");
+            return;
+        }
         String where = "Criteria.where(\"" + c.path + "\")";
         if ("between".equals(c.op)) {
             // Read once into a value: Spring Data MongoDB 5 (Boot 4) declares the operand non-null,

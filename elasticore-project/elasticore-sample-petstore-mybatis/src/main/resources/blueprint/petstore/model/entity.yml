@@ -77,7 +77,7 @@ entity:
       telephone:   string(30)
       email:       string(100) @email
       dateOfBirth: date @past
-      role:        UserRole @default(UserRole.USER) @access(admin)   # 관리자만 바꿈
+      role:        UserRole @default(UserRole.MEMBER) @access(admin)   # 관리자만 바꿈
       homeAddress: Address! @Embedded             # 집 주소는 필수 (기본 배송지)
 
   # ---- orders -----------------------------------------------------------------

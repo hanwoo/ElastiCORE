@@ -53,6 +53,7 @@ type Agent {
   login: String
   grade: String
   phone: String
+  address: String
 }
 
 type Category {
@@ -151,6 +152,7 @@ type Ticket {
   entries: [TicketEntry]
   ticketId: String
   subject: String
+  contactTel: String
   closedAt: Instant
   deletedAt: Instant
   total: BigDecimal
@@ -180,6 +182,7 @@ input AgentInput {
   secret: String
   grade: String
   phone: String
+  address: String
 }
 
 input AgentSrchInput {
@@ -187,6 +190,7 @@ input AgentSrchInput {
   login: String
   grade: String
   phone: String
+  address: String
   sortCode: String
   pageNumber: Int
   pageSize: Int
@@ -385,6 +389,7 @@ input TicketInput {
   entries: [TicketEntryInput]
   ticketId: String
   subject: String
+  contactTel: String
   agentId: Long
 }
 
@@ -393,6 +398,7 @@ input TicketSrchInput {
   billing: BillingStatus
   ticketId: String
   subject: String
+  contactTel: String
   closedAt: Instant
   total: BigDecimal
   agentId: Long

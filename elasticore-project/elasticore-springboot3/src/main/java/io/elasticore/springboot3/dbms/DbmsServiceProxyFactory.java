@@ -169,11 +169,8 @@ public class DbmsServiceProxyFactory {
                 if ((method.getName().equals("getPageable") || method.getName().equals("pageable"))
                         && Pageable.class.isAssignableFrom(method.getReturnType())
                         && method.getParameterCount() == 0) {
-                    try {
-                        return (Pageable) method.invoke(input);
-                    } catch (Exception e) {
-
-                    }
+                    Pageable fromInput = io.elasticore.springboot3.bean.PortRows.askedPage(method, input);
+                    if (fromInput != null) return fromInput;
                 }
             }
 

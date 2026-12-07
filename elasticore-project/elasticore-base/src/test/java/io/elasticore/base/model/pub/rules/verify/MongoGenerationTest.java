@@ -351,6 +351,168 @@ public class MongoGenerationTest {
         assertTrue(service.contains(".findAllByLogin(email);"), service);
     }
 
+    /**
+     * @expose derives a condition for every field without a @search. One MongoDB cannot apply - on a @formula, on one
+     * element of a collection - is left out without a word; a @search the developer wrote still says why (issue 408).
+     */
+    @Test
+    public void aConditionExposeDerivedThatMongoCannotApplyIsLeftOutSilently() throws Exception {
+        File derived = project(
+                String.join(
+                        "\n",
+                        "entity:",
+                        "  Shelf:",
+                        "    meta: entity @expose(20) @access(*=public)",
+                        "    fields:",
+                        "      shelfId: long @id @sequence",
+                        "      label: string(40)",
+                        "      rating: int @formula(\"(select 5)\")",
+                        "      tags: List<String>",
+                        ""),
+                "mongo");
+        String log = run(derived, 0);
+        assertFalse(log.contains("Shelf.rating"), log);
+        assertFalse(log.contains("Shelf.tags"), log);
+        String repo = read(derived, "ShelfRepository.java");
+        assertTrue(repo.contains("Criteria.where(\"label\")"), repo);
+        assertFalse(repo.contains("Criteria.where(\"rating\")"), repo);
+
+        File written = project(
+                String.join(
+                        "\n",
+                        "entity:",
+                        "  Rack:",
+                        "    meta: entity @expose(20) @access(*=public)",
+                        "    fields:",
+                        "      rackId: long @id @sequence",
+                        "      rating: int @formula(\"(select 5)\") @search(eq)",
+                        "      tags: List<String> @search(eq)",
+                        ""),
+                "mongo");
+        String said = run(written, 0);
+        assertTrue(said.contains("Rack.rating: a @formula field is not searched"), said);
+        assertTrue(said.contains("Rack.tags: a search on one element of a collection is not written"), said);
+    }
+
+    /** MongoDB reads its search conditions as MyBatis does; what it says of them names mode: mongo. */
+    @Test
+    public void whatTheSearchSaysUnderMongoNamesMongo() throws Exception {
+        File written = project(
+                String.join(
+                        "\n",
+                        "entity:",
+                        "  Rack:",
+                        "    meta: entity @expose(20) @access(*=public)",
+                        "    fields:",
+                        "      rackId: long @id @sequence",
+                        "      rating: int @formula(\"(select 5)\") @search(eq)",
+                        "      tags: List<String> @search(eq)",
+                        ""),
+                "mongo");
+        String said = run(written, 0);
+        assertTrue(
+                said.contains("Rack.rating: a @formula field is not searched under mode: mongo"
+                        + " - it is not a value of the document."),
+                said);
+        assertTrue(
+                said.contains("Rack.tags: a search on one element of a collection is not written for MongoDB"), said);
+        assertFalse(said.contains("mode: mybatis"), said);
+        assertFalse(said.contains("for MyBatis"), said);
+    }
+
+    /**
+     * The search DTO flattens every relation's id onto itself, searchable by equality. The inverse side of a
+     * one-to-one stores nothing in its document, so MongoDB cannot apply that condition: it is left out without a
+     * word, and the build goes on - the model is valid under JPA and MyBatis. A @search the developer wrote on the
+     * relation is said, and still does not stop the build.
+     */
+    @Test
+    public void anInverseOneToOnesFlattenedIdIsLeftOutOfTheSearch() throws Exception {
+        // Valid where the row is searched through a join.
+        run(project(inverseOneToOne(""), "mybatis"), 0);
+
+        File derived = project(inverseOneToOne(""), "mongo");
+        String log = run(derived, 0);
+        assertFalse(log.contains("Holder.card"), log);
+        assertFalse(log.contains("is not stored in the Holder document"), log);
+        String repo = read(derived, "HolderRepository.java");
+        assertTrue(repo.contains("Criteria.where(\"name\")"), repo);
+        assertFalse(repo.contains("Criteria.where(\"card"), repo);
+        // Sent anyway, it is refused rather than left out: left out, an update by name and card would reach every
+        // Holder of that name.
+        String refusal = "if (s.getCardCardId() != null) throw new BadRequestException(\"Holder cannot be searched by"
+                + " cardCardId under MongoDB: the Holder document does not store card, the other side holds it\");";
+        assertTrue(repo.contains(refusal), repo);
+        assertFalse(repo.substring(repo.indexOf("static boolean hasCondition(")).contains("cardCardId"), repo);
+        // The owning side stores the reference, and still searches by it.
+        String cards = read(derived, "CardRepository.java");
+        assertTrue(cards.contains("getHolderHolderId()"), cards);
+        assertFalse(cards.contains("BadRequestException(\"Card cannot be searched by"), cards);
+
+        File written = project(inverseOneToOne(" @search"), "mongo");
+        String said = run(written, 0);
+        assertTrue(said.contains("Holder.card.cardId is not stored in the Holder document"), said);
+        assertTrue(said.contains("a search that sends cardCardId is refused (400)"), said);
+        assertTrue(read(written, "HolderRepository.java").contains(refusal), said);
+
+        // Kotlin alike.
+        File kt = project(inverseOneToOne(""), "mongo");
+        System.setProperty("elasticore.language", "kotlin");
+        run(kt, 0);
+        String ktRepo = readKt(kt, "HolderRepository.kt");
+        assertTrue(
+                ktRepo.contains("if (s.cardCardId != null) throw BadRequestException(\"Holder cannot be searched by"
+                        + " cardCardId under MongoDB"),
+                ktRepo);
+        assertFalse(ktRepo.contains("Criteria.where(\"card"), ktRepo);
+    }
+
+    /**
+     * A relation read through @joinBy is not the inverse side: its key is a value of the document, and a search past
+     * it still stops the build, as before - only the inverse side of a one-to-one is left out.
+     */
+    @Test
+    public void aJoinByRelationsFlattenedIdStillStopsTheBuild() throws Exception {
+        File joined = project(
+                String.join(
+                        "\n",
+                        "entity:",
+                        "  Visit:",
+                        "    meta: entity @expose(20) @access(*=public)",
+                        "    fields:",
+                        "      visitId: long @id @sequence",
+                        "      guestId: long",
+                        "      guest: Guest @ManyToOne @joinBy(guestId)",
+                        "  Guest:",
+                        "    meta: entity @expose(20) @access(*=public)",
+                        "    fields:",
+                        "      guestId: long @id @sequence",
+                        "      name: string(20)",
+                        ""),
+                "mongo");
+        String log = run(joined, 1);
+        assertTrue(log.contains("guest.guestId is not stored in the Visit document"), log);
+    }
+
+    private static String inverseOneToOne(String cardSearch) {
+        return String.join(
+                "\n",
+                "entity:",
+                "  Holder:",
+                "    meta: entity @expose(20) @access(*=public)",
+                "    fields:",
+                "      holderId: long @id @sequence",
+                "      name: string(40)",
+                "      card: Card @OneToOne(mappedBy=\"holder\")" + cardSearch,
+                "  Card:",
+                "    meta: entity @expose(20) @access(*=public)",
+                "    fields:",
+                "      cardId: long @id @sequence",
+                "      number: string(20)",
+                "      holder: Holder @OneToOne @JoinColumn(\"holder_id\")",
+                "");
+    }
+
     @Test
     public void whatMongoDoesNotWriteYetIsRefused() throws Exception {
         File project = project(

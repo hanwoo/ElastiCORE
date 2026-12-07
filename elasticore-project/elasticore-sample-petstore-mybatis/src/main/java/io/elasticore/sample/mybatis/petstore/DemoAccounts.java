@@ -34,7 +34,7 @@ class DemoAccounts implements ApplicationRunner {
     public void run(ApplicationArguments args) {
         CurrentUser.runAsSystem(() -> {
             create("admin", "Admin", "The Admin Alley", UserRole.ADMIN);
-            create("user", "User", "The User Boulevard", UserRole.USER);
+            create("user", "User", "The User Boulevard", UserRole.MEMBER);
         });
     }
 

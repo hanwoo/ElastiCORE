@@ -130,8 +130,12 @@ public class OssieFormulaDialectTest {
         String field = field("item_count");
         // Kept as a dialect entry, with no top-level sql: the spec makes sql
         // authoritative when both are there, and this SQL is not portable.
-        assertTrue(field.contains("        expression:\n          dialects:\n            - dialect: ANSI_SQL\n"
-                + "              expression: \"" + SUBQUERY + "\"\n"), field);
+        // The list is nonportable_dialects since apache/ossie #817.
+        assertTrue(
+                field.contains("        expression:\n          nonportable_dialects:\n            - dialect: ANSI_SQL\n"
+                        + "              expression: \"" + SUBQUERY + "\"\n"),
+                field);
+        assertTrue(!field.contains(" dialects:"), "the key Ossie renamed in #817:\n" + field);
         assertEquals("ANSI_SQL", dialectOf(field), field);
         assertTrue(!field.contains(" sql: "), "a subquery claimed to be in the Ossie language:\n" + field);
         assertTrue(!field.contains("OSSIE_SQL_2026"), "a subquery claimed to be in the Ossie language:\n" + field);

@@ -1,4 +1,196 @@
-# ElastiCORE 2.x → 3.0 Migration Guide
+# ElastiCORE Migration Guide: 2.x → 3.0, and 3.0 → 3.1
+
+A project 3.0 generated that moves to 3.1 starts at "3.0 → 3.1" just below. A project on 2.x starts at "Summary: there is
+nothing to fix" after it: everything from there on is about 2.x → 3.0.
+
+## 3.0 → 3.1
+
+3.1 is numbered `3.1.0`, `3.1.1`, ... (3.0 kept `3.0.YYMMDD`). Moving a project from 3.0 to 3.1 changes what is generated in
+the places below. Each says who it affects, what you see, what to do, and how to keep the 3.0 behaviour where a setting or a
+DSL form does. They are in the order of how likely they break the build or a client: the most likely first.
+
+### Checklist
+
+1. **Versions.** Raise the plugin and every ElastiCORE library to the same 3.1 version: `id 'io.elasticore' version '3.1.0'`,
+   `io.elasticore:elasticore-base`, and `elasticore-springboot3` or `elasticore-springboot4`. The generated code calls runtime
+   classes of its own version, so an older runtime does not compile it.
+2. **Check.** `./gradlew elcoreMigrationCheck` runs the next build with nothing written and writes
+   `build/elasticore/migration-check.md`. For a project 3.0 generated, its section "Changes 3.1 makes in this project" lists
+   what the subsections below find in your project, each with its subsection's title; the sections after it list conflicts,
+   files kept as yours and files removed, as for 2.x. The check does not run the DDL step or write `orm.xml`
+   (`mapping: xml`): the files they write (`db/schema-<db>.sql`, `META-INF/orm.xml`) are listed under "Not checked", not
+   as removed. The items come from the model, so a project already built with 3.1
+   sees them again; once done, they need nothing more. The check reads a Java project; for a Kotlin project,
+   `./gradlew elcoreValidate` lists the files the build would change.
+3. **Build.** `./gradlew build`. Fix what does not compile (the first subsection), resolve each `CONFLICT`, and take over what
+   a `KEPT` line names. The notices under "DSL no longer read since 3.1" do not fail the build.
+4. **Test.** Run your tests and call the API from your clients. Commit the sources with `.elasticore/generated-base.zip`.
+
+### html fields: the clean and plain methods
+
+**Who:** an entity with an `html` field (#217). **What you see:** its CoreService gets a pair per field that does what
+`@safe` and `@plain` say - `protected String cleanContent(Post row, String html)` and, where `@plain` names a copy,
+`plainContent` (Kotlin: `protected open fun cleanContent(row: Post, html: String?): String?`). The service cleans the field
+after the request (or the command) changed the row, and only where the field changed: an unchanged field is no longer
+cleaned again. The entity keeps `cleanHtml()` for code of yours that calls it.
+**What to do:** your `XxxService` (it extends `XxxCoreService`) may already have a method of that name:
+- the same parameters (`Post`, `String`), but another return type, weaker access (package-private, `private`), `static`
+  or a checked `throws`: it does not compile - rename it (in Kotlin, `html: String` clashes as `String?` does);
+- the same parameters, `protected` or `public`, returning `String`: it becomes the override and now does the cleaning - keep
+  it only if that is what it is for; in Kotlin it needs `override`, or it does not compile;
+- other parameters: an overload, which compiles; rename it if it reads like the cleaning.
+A value stored before the field became `html` is not cleaned again until it changes. Override the pair to keep markup your
+way (the annotation guide, "html / @safe / @plain"). **The 3.0 behaviour:** no setting; the pair does what 3.0 did, and
+that an unchanged field is not cleaned again has no setting either.
+
+### @OneToOne(mappedBy) under JPA: the inverse column
+
+**Who:** the JPA code (Java or Kotlin, any architecture) with a line such as
+`customer: Customer @OneToOne(mappedBy="vipProfile")` (#407). **What you see:** that side is the inverse side -
+`@OneToOne(mappedBy = "vipProfile")` with no column of its own. The project DDL (`db/schema-*.sql`) no longer has the inverse
+table's column (`shop_vip_profile.customer_customer_id`), its foreign key or its unique index, and the mapper no longer
+writes the DTO's key of that side (`VipProfileDTO.customerCustomerId` is read, not written). The relation is the owning
+side's column (`shop_customer.vip_profile_profile_id`). 3.0 had two columns, which JPA mapped as two separate relations.
+**What to do:** where only the inverse column was filled (a pair linked through `VipProfile.customer` or its DTO key), copy
+it to the owning side before you drop it. A generated Flyway migration does not drop it by itself: it lists the
+`DROP COLUMN` among the commented changes to review.
+
+```sql
+-- H2, PostgreSQL, Oracle
+UPDATE shop_customer c SET vip_profile_profile_id = (SELECT v.profile_id FROM shop_vip_profile v WHERE v.customer_customer_id = c.customer_id) WHERE c.vip_profile_profile_id IS NULL AND EXISTS (SELECT 1 FROM shop_vip_profile v WHERE v.customer_customer_id = c.customer_id);
+-- SQL Server
+UPDATE c SET vip_profile_profile_id = v.profile_id FROM shop_customer c JOIN shop_vip_profile v ON v.customer_customer_id = c.customer_id WHERE c.vip_profile_profile_id IS NULL;
+```
+
+Then drop the column's foreign key, its unique index and the column. A column made `NOT NULL` (the field was required, `!`)
+refuses every new row until it is dropped or made nullable. A client that linked the pair through the inverse DTO key sets
+the owning side's key instead. **The 3.0 behaviour:** none in the 3.0 code (the 2.x-compatible output, `output = 'v2'`,
+keeps both columns). A `mappedBy` that names no to-one field back is a DSL warning, and that field keeps its column.
+
+### Layered states: commands and read-only fields
+
+**Who:** a layered entity (JPA, MyBatis or MongoDB; Java or Kotlin) with `states:` and a service (`@expose` or `@service`)
+(#320). 3.0 wrote its initial state only. **What you see:** for each move, the CoreService gets `ship(id)` - the row read
+(404), `@access` checked, the state checked (409 `state.<Entity>.<field>.ship`), the move, the `@stamp` times, an empty
+`onShip(entity)` your service may override, the save - and the API gets `POST /{id}/ship` (a GraphQL mutation where GraphQL
+is on, `canShip`/`ship` in the TypeScript client). `delete:` is checked before a delete (409 `state.<Entity>.<field>.delete`).
+The state field and the `@stamp` fields are read-only in requests: an update that sends them changes nothing.
+Not written (a warning says so): a move whose command takes parameters, an entity without a service, a `@readonly` one, a
+composite key.
+**What to do:** a client that changed the state with an update calls the command instead; a delete in a state `delete:`
+does not list is refused. **The 3.0 behaviour:** no setting - declaring `states:` is the opt-in; without `states:` the entity
+gets no initial state either.
+
+### Nested rows for the holder's readers
+
+**Who:** the 3.0 code (every mode, language and architecture) with a DTO that carries a whole row of another entity
+(`product: Product @ManyToOne @dtype(ProductDTO)`) not everyone may read, where every reader of the holder may read it
+(#321) - a `Coverage` and its `Product` both read at `read=MANAGER`. **What you see:** read one, search and export answer
+the row (3.0 left it out); the TypeScript type and the sortable paths gain it. Create, update, a command, `me()` and sign-in
+answer it as `null`, and a row sent in a create or update never writes the referenced entity. The identifier stays.
+**What to do:** check that your clients accept the field. **The 3.0 behaviour:** `config: nestedRows: public` in the
+domain's `env.yml` (domain-wide). A domain that said `nestedRows: readers` in 3.0 sees no change and may drop the line.
+
+### Search DTO properties
+
+**Who:** a project whose search DTOs depended on the order of the entities or the files (#376): an `@expose` entity and a
+`@service` entity on the same `@extend` parent, or a `@searchable(entity=X)` DTO written in the DSL for an `@expose` X.
+**What you see:** a search DTO that came before its `@expose` sibling gains the parent's fields (the mapper's `toSpec`, the
+TypeScript type); a search DTO written in the DSL and built after X's loses X's own fields that have no `@search` of their
+own. A request that still sends a lost property is not refused: the property is ignored, so the search finds more rows.
+**What to do / the 3.0 behaviour:** to keep an own field, give it a `@search` on the entity (`price: int @search(eq)`); to
+keep a parent's field out, mark it `@searchBypass` on the parent (it then leaves every search DTO of the entities that
+extend that parent, `@expose` ones too). The check lists each search DTO whose properties differ from
+`.elasticore/generated-base.zip`.
+
+### Words search under MyBatis and MongoDB
+
+**Who:** `mode: mybatis` or `mode: mongo` with `@search(words: ...)` on a search DTO field
+(`keyword: string(50) @search(words: name, description, category.name)`) (#410). **What you see:** 3.0 left the condition
+out with a warning, so the search box matched every row; 3.1 searches it as the JPA code does - every word in one of the
+paths, ignoring case (`LIKE` under MyBatis, a regex under MongoDB). A search that sends the property now narrows.
+A path the mode cannot reach (MyBatis: a relation of a joined row or of a collection's row; MongoDB: a path through a
+reference) is a DSL warning and is left out; with none left, a DSL warning says the box narrows nothing. Under JPA, a path
+through a relation carried with `@dtype` is now searched too. **What to do:** check the screens that use the search box.
+**The 3.0 behaviour:** no setting.
+
+### Misspelled annotations and @relation
+
+**Who:** a model with a word after `@` that ElastiCORE does not read (#399), or `@relation(mappedBy=...)` copied from older
+guides (#403). **What you see:** a DSL warning - `Category.description: @requird is not an annotation ElastiCORE reads - did
+you mean @required?`, and for `@relation` `did you mean @OneToMany(mappedBy=...)?` (or `@OneToOne`). Nothing generated
+changes and the build goes on, but `elcoreValidate -Pstrict` fails on it.
+**What to do:** fix the spelling - the annotation then applies, so the generated code changes (`@required` is a `NOT NULL`
+column and `@NotNull`). `@relation` was never read: write what it meant, which changes the mapping (see the `@OneToOne`
+subsection above), or delete it to keep the field as it is generated. **The 3.0 behaviour:** a word of your own (read by a
+rule set of yours) is not warned once the domain's `env.yml` declares it under `annotations:`.
+
+### Removed DSL: domainService, processManager, @specification
+
+**Who:** ddd and hexagonal projects with `domainService:`, `processManager:`, `@specification` or
+`namespace.processManager` (#370). **What you see:** none of them is generated. The build passes and prints one notice for
+each under `[elcore3] DSL no longer read since 3.1 - remove it (a notice: -Pstrict does not count it):`, naming the code to
+write. A class 3.0 generated for them that your code still uses or extends is kept (`... still uses it - kept`); one you
+edited is yours (`... it is yours now; delete it, or move what you wrote.`, said once); an unused, unedited one is removed.
+`src/main/ts/XxxSpecifications.ts` is handed over to you.
+**What to do:** write the replacements, then delete the declarations and `namespace.processManager` (keep
+`namespace.domainService`); the kept classes go on a later build once nothing uses them. A domain service is a `@Service`
+in the `domain.service` package that takes the repository ports in its constructor; a specification is a static
+`Predicate<Order> highValue()` in a class of your own. A process manager is a listener - copy what its base did:
+
+```java
+@Component
+public class LoyaltyListener {
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
+    @Transactional(propagation = Propagation.REQUIRES_NEW)   // where the handler writes
+    public void on(OrderPlaced event) { ... }
+}
+```
+
+Without `fallbackExecution` an event published outside a transaction is dropped; without `REQUIRES_NEW` a write after the
+commit joins the finished transaction and is not committed. A plain `@EventListener` runs in the caller's transaction.
+
+### The root blueprint/env.yml
+
+**Who:** a project with `src/main/resources/blueprint/env.yml` (#248), which 3.0 did not read. **What you see:** its keys
+apply to every domain of that folder, below each domain's own `env.yml`; the build prints
+`[ElastiCORE] blueprint/env.yml: N settings inherited by M domains`, and `-PlistRules` marks those settings with `*`.
+`domainName` and `enable` there are warned about and ignored. **What to do:** if the file is a leftover, delete it or move
+it. **The 3.0 behaviour:** without the file, every domain is read as before (`elasticore-env-guide.md` 1-1).
+
+### fieldErrors: values and labels
+
+**Who:** every 3.0 application that answers a 400 with `fieldErrors` (#398). **What you see:** each entry gains `values`, what
+the constraint declares (`"values": {"max": 50}`); a message of yours written with `{0}` (`Size.keyword={0}: up to {1}
+characters`) says the field's label in the response's language instead of the property name; a parameter constraint's
+built-in message is said in the request's language. The TypeScript `ApiError` gains `fieldValues`.
+`<Domain>ApiErrors` is generate-once: one you never edited is rewritten with the change; an edited one keeps answering
+without `values` until you take over the one-line change per handler (`elasticore-rule-guide.md`, 400 field validation).
+**The 3.0 behaviour:** a client that reads `field`, `code` and `message` is unaffected. To keep the property name in `{0}`,
+name the field in your messages Spring's way (`keyword=keyword`), or set `spring.messages.use-code-as-default-message=true`.
+
+### TypeScript client: XxxColumns
+
+**Who:** the TypeScript client of an enumeration with columns besides its codes and labels (#397). **What you see:** the
+enumeration's `.ts` gains `XxxColumns`, those columns by value (`NotificationKindColumns[NotificationKind.COMMENT].mutable`);
+nothing already there changes. A value not of its column's type is `null` with a DSL warning. **What to do:** nothing; a
+list you keep by hand on a screen can read it instead (`elasticore-dsl-guide.md`, "5. Enumeration definition").
+
+### Smaller changes
+
+- MyBatis and MongoDB: a search condition `@expose` derived that the mode cannot apply is left out without a warning; the
+  generated files are the same (#408).
+- MongoDB: a model with an inverse one-to-one (`card: Card @OneToOne(mappedBy="holder")`) that stopped the build now builds;
+  a search that sends the inverse side's id (`cardCardId`) is refused with 400 (#422).
+- Contract tests (`testCode: contract`): a layered lifecycle move gets `@access` cases (#409); a member sent with a new row
+  carries a created row of each entity it refers to, and a row made for another entity passes that entity's `@invariant`s
+  (#422). Where your application refuses a row made that way, your support class's `new<Entity>Row()` decides how it is made.
+- `@Mask` options (`DIGITS(head, tail)`, `PARTS`, `ALL`, `using`, `scope = MaskScope.LIST`, #355 and #392) are new and
+  opt-in: a project that writes only `@Mask(MaskType.X)` generates the same files and answers the same JSON. A contract
+  support class you keep as your own lacks `assertExportedMasked` for a `LIST` field until you add it from
+  `build/elasticore/contract/`; until then the run leaves that entity's export tests out and says so.
+
+---
 
 ## Summary: there is nothing to fix
 
@@ -7,7 +199,7 @@ as they are.
 
 ```gradle
 - implementation      'io.elasticore:elasticore-base:2.2.260703'
-+ implementation      'io.elasticore:elasticore-base:3.0.261119'
++ implementation      'io.elasticore:elasticore-base:3.0.261203'
 ```
 
 **The generated source code does not change** - only a few places where a 2.x defect was fixed differ, and the list is in

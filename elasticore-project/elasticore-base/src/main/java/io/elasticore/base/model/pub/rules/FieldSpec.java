@@ -160,6 +160,25 @@ public final class FieldSpec {
         return searchedAsInherited;
     }
 
+    private boolean flattenedUnsearched;
+
+    /**
+     * Internal - not for rule authors: set by SpecFactory where a search DTO's spec is built, and
+     * public only because that package is not this one. A rule reads {@link #flattenedUnsearched()}.
+     *
+     * True for a relation's id the search DTO flattened onto itself (customerCustomerId) when the
+     * relation carries no @search of its own: its equality condition is the generator's, not the
+     * developer's - a mode that cannot apply it leaves it out without a word.
+     */
+    public FieldSpec flattenedUnsearched(boolean flattened) {
+        this.flattenedUnsearched = flattened;
+        return this;
+    }
+
+    public boolean flattenedUnsearched() {
+        return flattenedUnsearched;
+    }
+
     private String derivedSearch;
 
     /**

@@ -216,6 +216,155 @@ public final class FieldFacts {
         return texts == null ? Collections.<String, String>emptyMap() : texts;
     }
 
+    /**
+     * The columns of an enumeration a screen has no other name for (issue 397):
+     * every declared column but the code the wire carries (@json), the code
+     * the database stores (@db), the label column and its label_&lt;language&gt;
+     * translations - in the order they are declared. Empty when there is none.
+     *
+     * The @db code is left out where it differs from @json: it is how the
+     * database stores the value, which the browser never sends or receives.
+     */
+    public static List<FieldSpec> enumColumns(EnumSpec e) {
+        List<io.elasticore.base.model.entity.Field> raw = new ArrayList<io.elasticore.base.model.entity.Field>();
+        for (FieldSpec f : e.fields()) raw.add(f.raw());
+        FieldSpec wire = e.field(e.jsonFieldName());
+        io.elasticore.base.model.entity.Field label =
+                EnumLabelColumns.labelColumn(raw, wire == null ? null : wire.name());
+        java.util.Collection<Integer> translations = EnumLabelColumns.columns(
+                        raw, label, e.jsonFieldName(), e.dbFieldName())
+                .values();
+        int wireAt = wire == null ? -1 : e.fields().indexOf(wire);
+        int labelAt = label == null ? -1 : raw.indexOf(label);
+        List<FieldSpec> out = new ArrayList<FieldSpec>();
+        for (int i = 0; i < e.fields().size(); i++) {
+            FieldSpec f = e.fields().get(i);
+            boolean code = i == wireAt || f.name().equals(e.dbFieldName());
+            if (code || i == labelAt || translations.contains(i)) continue;
+            out.add(f);
+        }
+        return out;
+    }
+
+    /**
+     * What kind of value an enumeration's column holds, as a screen reads it:
+     * "boolean", "number" (the integer types, the floating ones, decimal) or
+     * "string" (text, dates and every other type).
+     */
+    public static String enumColumnKind(FieldSpec f) {
+        if (f.isStringType()) return "string";
+        String t = Syntax.TYPESCRIPT.typeName(f.typeName());
+        return "boolean".equals(t) || "number".equals(t) ? t : "string";
+    }
+
+    /**
+     * A constant's value in one column, as the Java enum's constructor receives
+     * it: a Boolean, a BigDecimal, a String, or null. A text column's value is
+     * read as the Java literal it becomes - a bare value is put between quotes
+     * as it stands, so its backslashes are escapes too, and null is the text
+     * "null". A value of another column that is null, or not of the column's
+     * kind (TRUE, Integer.MAX_VALUE for a number; for a date or another
+     * enumeration anything but a quoted text, as LocalDate.MIN or
+     * PetStatus.SOLD), is null; the latter is said once (DSL_WARN).
+     */
+    public static Object enumColumnValue(EnumSpec e, EnumSpec.Constant c, FieldSpec f) {
+        int at = e.fields().indexOf(f);
+        String v = at >= 0 && at < c.values().size() ? c.values().get(at) : null;
+        if (v == null) return null;
+        String kind = enumColumnKind(f);
+        if (f.isStringType()) return javaText(v);
+        if ("null".equals(v)) return null;
+        Object value;
+        if ("boolean".equals(kind)) {
+            value = "true".equals(v) ? Boolean.TRUE : "false".equals(v) ? Boolean.FALSE : null;
+        } else if ("number".equals(kind)) {
+            value = javaNumber(v);
+        } else {
+            // A date or another enumeration is Java code here (PetStatus.SOLD); only a quoted text is read.
+            value = v.length() > 1 && v.charAt(0) == '"' && v.charAt(v.length() - 1) == '"' ? javaText(v) : null;
+        }
+        if (value == null) {
+            SourceCode.dslWarnOnce(String.format(
+                    "enum %s: column '%s' of %s is %s, which is not a %s - a screen reads null"
+                            + " (the TypeScript client's %sColumns)",
+                    e.getName(), f.name(), c.name(), v, "string".equals(kind) ? "quoted text" : kind, e.getName()));
+        }
+        return value;
+    }
+
+    /** What a Java string literal holds: its quotes taken off, its escapes read. */
+    static String javaText(String literal) {
+        String s = literal;
+        if (s.length() > 1 && s.charAt(0) == '"' && s.charAt(s.length() - 1) == '"') s = s.substring(1, s.length() - 1);
+        StringBuilder out = new StringBuilder();
+        int i = 0;
+        while (i < s.length()) {
+            char ch = s.charAt(i);
+            if (ch != '\\' || i + 1 >= s.length()) {
+                out.append(ch);
+                i++;
+                continue;
+            }
+            char next = s.charAt(i + 1);
+            int u = i + 1;
+            while (u < s.length() && s.charAt(u) == 'u') u++;
+            if (u > i + 1 && u + 4 <= s.length() && isHex(s.substring(u, u + 4))) {
+                out.append((char) Integer.parseInt(s.substring(u, u + 4), 16));
+                i = u + 4;
+                continue;
+            }
+            int octal = i + 1;
+            int limit = next <= '3' ? 3 : 2;
+            while (octal < s.length() && octal - i - 1 < limit && s.charAt(octal) >= '0' && s.charAt(octal) <= '7') {
+                octal++;
+            }
+            if (octal > i + 1) {
+                out.append((char) Integer.parseInt(s.substring(i + 1, octal), 8));
+                i = octal;
+                continue;
+            }
+            String escapes = "btnfrs\"'\\";
+            String values = "\b\t\n\f\r \"'\\";
+            int k = escapes.indexOf(next);
+            out.append(k < 0 ? "\\" + next : String.valueOf(values.charAt(k)));
+            i += 2;
+        }
+        return out.toString();
+    }
+
+    private static boolean isHex(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            if (Character.digit(s.charAt(i), 16) < 0) return false;
+        }
+        return true;
+    }
+
+    /** A Java number literal's value (10L, 1_000, 0x10, 010, 0b11, 1.5e2, 2.5f), or null when it is none. */
+    static java.math.BigDecimal javaNumber(String literal) {
+        String s = literal.replace("_", "");
+        String sign = "";
+        if (s.startsWith("-") || s.startsWith("+")) {
+            sign = s.startsWith("-") ? "-" : "";
+            s = s.substring(1);
+        }
+        String lower = s.toLowerCase(Locale.ROOT);
+        if (lower.matches("0x[0-9a-f]+l?"))
+            return whole(sign, lower.substring(2).replace("l", ""), 16);
+        if (lower.matches("0b[01]+l?")) return whole(sign, lower.substring(2).replace("l", ""), 2);
+        if (lower.matches("0[0-7]+l?")) return whole(sign, lower.substring(1).replace("l", ""), 8);
+        if (lower.matches("[0-9]+l?")) return whole(sign, lower.replace("l", ""), 10);
+        // The exponent stays within what a double holds, so the plain form stays short.
+        if (lower.matches("([0-9]+\\.?[0-9]*|\\.[0-9]+)(e[+-]?[0-9]{1,3})?[fd]?")) {
+            String digits = lower.endsWith("f") || lower.endsWith("d") ? lower.substring(0, lower.length() - 1) : lower;
+            return new java.math.BigDecimal(sign + digits);
+        }
+        return null;
+    }
+
+    private static java.math.BigDecimal whole(String sign, String digits, int radix) {
+        return new java.math.BigDecimal(new java.math.BigInteger(sign + digits, radix));
+    }
+
     private static FieldSpec labelField(EnumSpec e) {
         FieldSpec wire = e.field(e.jsonFieldName());
         List<io.elasticore.base.model.entity.Field> fields = new ArrayList<io.elasticore.base.model.entity.Field>();

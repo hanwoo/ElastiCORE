@@ -534,6 +534,15 @@ abstract class ShopContractSupport {
     private fun unguarded(cell: String): String =
         if (cell.length > 1 && cell[0] == '\'' && "=+-@\t\r".indexOf(cell[1]) >= 0) cell.substring(1) else cell
 
+    /** The file holds the row of this key, its second column - the field asked for - masked. */
+    protected fun assertExportedMasked(result: MvcResult, id: Any?, masked: String) {
+        Assertions.assertTrue(exportedKeys(result).contains(id.toString())) { "the export does not hold $id" }
+        for (row in records(result).drop(1)) {
+            if (unguarded(row[0]) != id.toString()) continue
+            Assertions.assertEquals(masked, if (row.size > 1) unguarded(row[1]) else null) { "the export does not show it masked: $row" }
+        }
+    }
+
     protected fun post(path: String, body: Any?): MvcResult =
         perform(MockMvcRequestBuilders.post(path).contentType(MediaType.APPLICATION_JSON).content(json(body)))
 

@@ -142,7 +142,15 @@ public class ScreenLabelsGenerationTest {
             assertTrue(
                     ts.contains("[PetStatus.AVAILABLE]: { en: \"Available\", ja: \"販売中\", \"zh-TW\": \"販售中\" },"), ts);
             assertTrue(ts.contains("[PetStatus.SOLD]: { en: \"Sold\" },"), ts);
-            assertFalse(ts.contains("long"), ts);
+            String labels = ts.substring(ts.indexOf("PetStatusLabels"), ts.indexOf("PetStatusColumns"));
+            assertFalse(labels.contains("long"), "label_long is no language:\n" + ts);
+            // An ordinary column (issue 397); SOLD leaves it out, so the constant's name stands in, as in Java.
+            assertTrue(
+                    ts.contains("export const PetStatusColumns: Record<PetStatus, { label_long: string }> = {\n"
+                            + "    [PetStatus.AVAILABLE]: { label_long: \"for sale now\" },\n"
+                            + "    [PetStatus.SOLD]: { label_long: \"SOLD\" },\n"
+                            + "};"),
+                    ts);
 
             String dto = read(find(project, "PetDTO.ts"));
             assertTrue(
@@ -265,6 +273,54 @@ public class ScreenLabelsGenerationTest {
             assertTrue(dto.contains("from './PetMeta'"), dto);
             assertFalse(dto.contains("export const PetMeta"), dto);
             assertTrue(dto.contains("export const PetFields"), dto);
+        } finally {
+            delete(project);
+        }
+    }
+
+    /** Issue 397: a column besides the code and the labels, which the server reads. */
+    private static final String OTHER_COLUMNS = String.join(
+            "\n",
+            "enumeration:",
+            "  NotificationKind:",
+            "    meta: enum @db(code) @json(code)",
+            "    fields:",
+            "      code:     string(3) @code",
+            "      label:    string(30)",
+            "      label_en: string(40)",
+            "      mutable:  boolean",
+            "      note:     string(40)",
+            "    enum:",
+            // The loader reads a quoted value only where the quote follows the comma at once.
+            "      COMMENT:  CMT, 내 글에 댓글, Comments on my posts, true,'a, b'",
+            "      VERIFIED: VOK, 인증 승인, Verification approved, false",
+            "entity:",
+            "  Notice:",
+            "    meta: entity @root @expose(20)",
+            "    fields:",
+            "      noticeId: long @id @sequence",
+            "      kind:     NotificationKind",
+            "");
+
+    @Test
+    public void theOtherColumnsAreTheTypeScriptColumnsAsJavaHasThem() throws Exception {
+        File project = Files.createTempDirectory("elcore-enum-columns-ts").toFile();
+        try {
+            generateInto(project, OTHER_COLUMNS, "java", false);
+            generateInto(project, OTHER_COLUMNS, "java", true);
+            String ts = read(find(project, "NotificationKind.ts"));
+            assertTrue(
+                    ts.contains("\n\n/** The enumeration's other columns, by value. */\n"
+                            + "export const NotificationKindColumns: Record<NotificationKind, { mutable: boolean; note: string }> = {\n"
+                            + "    [NotificationKind.COMMENT]: { mutable: true, note: \"a, b\" },\n"
+                            + "    [NotificationKind.VERIFIED]: { mutable: false, note: \"VERIFIED\" },\n"
+                            + "};"),
+                    ts);
+            assertTrue(ts.contains("[NotificationKind.COMMENT]: { en: \"Comments on my posts\" },"), ts);
+            // The same values the Java enum's constructor receives.
+            String javaEnum = read(find(project, "NotificationKind.java"));
+            assertTrue(javaEnum.contains(",true,\"a, b\")"), javaEnum);
+            assertTrue(javaEnum.contains(",false,\"VERIFIED\")"), javaEnum);
         } finally {
             delete(project);
         }

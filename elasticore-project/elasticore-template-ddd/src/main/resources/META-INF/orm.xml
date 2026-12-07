@@ -87,7 +87,7 @@
                 <convert converter="io.elasticore.sample.ddd.shop.infrastructure.persistence.PaymentMethodConverter"/>
             </basic>
             <basic name="notes">
-                <column name="notes" column-definition="TEXT"/>
+                <column name="notes" length="2000"/>
             </basic>
             <basic name="trackingNumber">
                 <column name="tracking_number" length="50"/>
@@ -202,7 +202,7 @@
                 <column name="name" nullable="false" length="100"/>
             </basic>
             <basic name="description">
-                <column name="description" column-definition="TEXT"/>
+                <column name="description" length="1000"/>
             </basic>
             <basic name="sortOrder">
                 <column name="sort_order"/>
@@ -245,7 +245,7 @@
                 <column name="sku" nullable="false" length="50"/>
             </basic>
             <basic name="description">
-                <column name="description" column-definition="TEXT"/>
+                <column name="description" length="4000"/>
             </basic>
             <basic name="price">
                 <column name="price" nullable="false" precision="12" scale="2"/>
@@ -275,13 +275,13 @@
                 <column name="uuid" length="36"/>
             </basic>
             <basic name="metadata">
-                <column name="metadata" column-definition="TEXT"/>
+                <column name="metadata" length="4000"/>
             </basic>
             <basic name="thumbnail">
                 <column name="thumbnail" length="500"/>
             </basic>
             <basic name="manualContent">
-                <column name="manual_content" column-definition="TEXT"/>
+                <column name="manual_content" length="4000"/>
             </basic>
             <basic name="tags">
                 <column name="tags"/>
@@ -326,7 +326,7 @@
             <basic name="enrollDate">
                 <column name="enroll_date"/>
             </basic>
-            <one-to-one name="customer"/>
+            <one-to-one name="customer" mapped-by="vipProfile"/>
         </attributes>
     </entity>
 

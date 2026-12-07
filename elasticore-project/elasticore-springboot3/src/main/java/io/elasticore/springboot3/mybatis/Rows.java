@@ -1,6 +1,9 @@
 package io.elasticore.springboot3.mybatis;
 
+import io.elasticore.springboot3.mapper.Words;
 import java.lang.reflect.Field;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -81,5 +84,18 @@ public final class Rows {
             sb.append(ch);
         }
         return sb.append(after == null ? "" : after).toString();
+    }
+
+    /**
+     * The LIKE patterns of a words search ({@code @search(words: ...)}), one per word: the text split as the JPA
+     * code splits it (Words.of - on white space, each word once, the first five), each word lower-cased and
+     * escaped as like() escapes it, between two %. The statement compares each with LOWER(column) ... ESCAPE '!'.
+     * Empty for a text without a word, which narrows nothing.
+     */
+    public static List<String> words(Object text, String databaseId) {
+        List<String> out = new ArrayList<String>();
+        if (text == null) return out;
+        for (String word : Words.of(text.toString())) out.add(like(word, "%", "%", true, databaseId));
+        return out;
     }
 }

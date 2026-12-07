@@ -150,9 +150,9 @@ repositories {
 
 dependencies {
     // Use the same ElastiCORE version as id 'io.elasticore' version in the root build.gradle
-    compileOnly 'io.elasticore:elasticore-base:3.0.261119'
+    compileOnly 'io.elasticore:elasticore-base:3.1.0-rc1'
 
-    testImplementation 'io.elasticore:elasticore-base:3.0.261119'
+    testImplementation 'io.elasticore:elasticore-base:3.1.0-rc1'
     testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.10.2'
 }

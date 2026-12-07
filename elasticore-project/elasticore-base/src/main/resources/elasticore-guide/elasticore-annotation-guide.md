@@ -3,7 +3,7 @@
 > **Version notation**: An annotation marked `Since: x.x` is available only from that version on. An annotation without a mark is available from ElastiCORE 1.0.
 A section marked **Works in:** works only there; **Not in:** says what happens elsewhere - the build stops, a warning, or nothing is generated.
 
-A word after `@` on a field or `meta:` line that ElastiCORE does not read is a DSL warning in the 3.0 code (`elcore3`; `elcoreValidate -Pstrict` fails on it) that names the field and the annotation most likely meant (`[petstore] Category.description: @requird is not an annotation ElastiCORE reads - did you mean @required?`) - except a name with `:` or `.` (`@jpa:Version`, `@dto:...Mask(...)`), a name env.yml `annotations:` declares, and every word of a project that adds rule sets of its own (its own markers).
+A word after `@` on a field or `meta:` line that ElastiCORE does not read is a DSL warning in the 3.0 code (`elcore3`; `elcoreValidate -Pstrict` fails on it) that names the field and the annotation most likely meant (`[petstore] Category.description: @requird is not an annotation ElastiCORE reads - did you mean @required?`) - except a name with `:` or `.` (`@jpa:Version`, `@dto:...Mask(...)`), a name env.yml `annotations:` declares, and every word of a project that adds rule sets of its own (its own markers). An annotation whose `(` is not closed is a DSL warning too - its arguments are not read (`[shop] Product.name: @length( is not closed - its arguments are not read`); a bracket inside a quoted value (`@pattern("^(A|B)$")`) is not.
 
 ## 1. Entity Meta Annotations
 
@@ -16,6 +16,28 @@ Product:
   meta: entity @expose(pageSize=30)  # generates full CRUD including the Controller; a search page holds 30 (20 if left out)
 ```
 `@expose(30)` (2.x) is the same page size. With other values, name each: `@expose(pageSize=30, methods="...")`.
+
+#### @expose(maxPageSize=N) - the largest page a search answers
+> **Since: 3.0** (the 3.0 release after 3.0.261203. 3.0 rule engine and the runtime library's `PageableObject`)
+> **Works in:** v3 (JPA, MyBatis, MongoDB), Kotlin, layered/ddd/hexagonal · **Not in:** 2.x-compatible output (output = 'v2'), 2.x generator (no upper bound)
+
+A search answers a `pageSize` of at most **1000**; a larger one is a 400 with `pageSize must be at most 1000, not 5000`,
+as a `pageSize` below 1 is. Without it, `POST /search {"pageSize":100000000}` read the whole table in one request - and a
+public search needs no account. `maxPageSize` sets another maximum for one entity:
+```yaml
+AuditLog:
+  meta: entity @expose(pageSize=50, maxPageSize=200)   # pages of 50 by default, 200 at most
+```
+- The maximum is never below the search's own default page size: `@expose(2000)` answers up to 2000, so a search that
+  names no `pageSize` still answers.
+- The search DTO says it in `maxPageSize()` (an override of `PageableObject`'s, written only when it is not 1000);
+  `getPageable()` checks it, so every search - JPA, MyBatis, MongoDB, the ports that page with a search DTO - is bounded.
+- `POST /export` (`methods="...,export"`) reads the rows in pages no larger than `maxPageSize`; its own row limit is unchanged.
+- A value that is not a whole number 1 or more is a DSL warning, and the search keeps 1000.
+- On the runtime library's `io.elasticore.springboot3.dto.PageableObject` (`interface.pageable` in env.yml) every 3.0
+  search DTO writes its `maxPageSize()`, 1000 included; the interface's own has no bound, so 2.x code on it pages as before.
+- A project that names its own pageable interface in env.yml (`interface.pageable`, not the runtime library's)
+  bounds its pages in that interface; `maxPageSize` is not written there.
 
 #### @expose(methods="...") - the endpoints the Controller serves
 > **Since: 3.0** (3.0.261105-rc10. 3.0 rule engine. The 2.x generator does not read it)
@@ -709,6 +731,9 @@ roles: List<Role> @ManyToMany @cascade(ALL)
 # @OneToOne
 profile: UserProfile @OneToOne @cascade(ALL)
 
+# @OneToOne, the other side (on VipProfile): no column here; Customer.vipProfile holds the key
+customer: Customer @OneToOne(mappedBy="vipProfile")
+
 # @Embedded
 address: Address @Embedded
 
@@ -716,6 +741,22 @@ address: Address @Embedded
 # shows it as @relation(mappedBy="board"), but @relation is not an annotation the DSL reads.
 ```
 cascade types: `ALL`, `PERSIST`, `MERGE`, `REMOVE`
+
+`@OneToOne(mappedBy="...")` marks the side of a one-to-one that does not hold the key. `mappedBy` names the field of the
+other entity that holds it (`vipProfile: VipProfile @OneToOne` on `Customer`), so the pair has one column: `vip_profile_profile_id`.
+> **Works in:** JPA v3 bundles (Java and Kotlin; layered, DDD, hexagonal), MyBatis (mode: mybatis), MongoDB (mode: mongo) · **Not in:** the 2.x-compatible bundle (`jpa-springboot`), which still gives both sides a column
+
+- The v3 JPA code writes that side `@OneToOne(mappedBy = "vipProfile")`, with its `@cascade` and with no `@JoinColumn`.
+  `vipProfile.getCustomer()` is read through `Customer`'s column: save the pair through `Customer.vipProfile`, and a reload finds the customer.
+  A value set only on `VipProfile.customer` is not saved - set the relation on the side that holds the key. The mapper does not write the DTO's key of that side (`customerCustomerId`).
+- MyBatis reads that side by joining the other row on its column, and MongoDB and schema.yml read the line the same
+  way; the DDL has no column on that side.
+- `mappedBy` must name a to-one field of the other entity that points back and holds the key (no `mappedBy` or `@joinBy`
+  of its own). Otherwise the build says a DSL warning,
+  `[Shop] VipProfile.customer: @OneToOne(mappedBy="vipProfil") names no field of Customer; the field keeps a column of its own. ...`,
+  and the field is written as without `mappedBy`. A required (`!`) inverse side is a DSL warning too: it has no column to be `NOT NULL`.
+- Before 3.1 the v3 JPA code gave this side a column of its own (`customer_customer_id`) that nothing filled
+  when the pair was saved through `Customer.vipProfile`. That column is no longer mapped; see the upgrade note in the history.
 
 When a relation with cascade is carried whole in the DTO (`member: QmMember @OneToOne @cascade(merge) @dtype(QmMemberDTO)`, a `List<...> @OneToMany @cascade` of an entity in another
 domain), on update (DTO -> entity) the row the request sent is attached to the relation, and the save writes that row too through the cascade.
@@ -1276,6 +1317,7 @@ dto:
     meta: dto @searchable(entity=User, pageSize=25)
 ```
 With pageSize set, it implements the `PageableObject` interface. Generated fields: `pageNumber` (default 0), `pageSize` (the set value), `sortCode`.
+A request's `pageSize` is at most the entity's `@expose(maxPageSize=N)`, 1000 without it (3.0 code; see [@expose(maxPageSize=N)](#exposemaxpagesizen---the-largest-page-a-search-answers)).
 Declare it in the domain of its entity: a search DTO is searched only there. One whose `entity` is in another domain gets no `toSpec`, and
 the build says so (v3): `[search] OrderSearchDTO @searchable(entity=PurchaseOrder): PurchaseOrder is declared in domain 'shop', ... Declare OrderSearchDTO in domain 'shop'.`
 Which fields it searches (as the search DTO of a `@service` entity does): the fields it declares, its entity's own fields only when they have a `@search` of their own, and the fields the entity inherits through `@extend` when the search DTO of some `@expose` entity, in any domain, has the same field - so `@expose` on another entity with the same parent adds them; the search DTO of an `@expose` entity searches every field. To keep a parent's field out, mark it `@searchBypass` on the parent: it then leaves every search DTO, the `@expose` one's too.
@@ -1356,7 +1398,7 @@ public java.util.Set<String> sortableProperties() {
   `elasticore-template-mongo` `ClubApi` / `ShopApi` and `elasticore-template-kt-mongo` `ClubApi` (MongoDB).
 
 ### 4.2.2 @search(words:...) - one search box over several fields
-> **Works in:** v3, Kotlin (JPA) · **Not in:** MyBatis (mode: mybatis) - a warning, not searched; 2.x-compatible output (output = 'v2') - a warning, the property is left out; 2.x generator (not generated)
+> **Works in:** v3, Kotlin (JPA), MyBatis, MongoDB (Java, Kotlin) · **Not in:** 2.x-compatible output (output = 'v2') - a warning, the property is left out; 2.x generator (not generated)
 A field of a search DTO whose text is split on white space: every word has to be found, and each word may be in any of the fields.
 ```yaml
 dto:
@@ -1369,8 +1411,9 @@ Write no space after `words:` - YAML reads `: ` as a key and the file does not l
 `sp = sp.and((r,q,c) -> io.elasticore.springboot3.mapper.Words.match(r, q, c, keyword, "name", "description", "category.name"));`
 - Each word is a contains ignoring case, its `%` and `_` characters (as `@search(like)`). The first five words are searched; `(50)` bounds the text.
 - A relation path (`category.name`) is joined LEFT, so a product without a category is still found by its name. Through a collection (`products.name`) each word is asked with EXISTS: it may be in another member, and each row comes once.
+- MyBatis (mapper XML) and MongoDB (the repository's `Criteria`) split the text by the same rules. MyBatis writes per word, in outline, `AND (LOWER(t.name) LIKE #{w} ESCAPE '!' OR ...)`, through the joins the mapper has and EXISTS for a collection; a path further than the joined row is a DSL warning and left out. With no path left it is a DSL warning (the search box narrows nothing), not a stop. MongoDB writes an `$and` of `$or`s of case-insensitive regexes over the stored fields, embedded values and members the document holds; a path through a reference (`category.name`) is a DSL warning and left out - the document stores only the other one's id.
 - A path that is not a text field of the entity (`x is not text`, `Product has no field x`) is said by a DSL warning and left out; when no path is left, the build stops (the field would match every row).
-- Declaring the search DTO replaces the one `@expose` derives: declare the other conditions the screen sends too. The runtime class is in `elasticore-springboot3`/`-4` of the same version. Pet Store `WordsSearchCheck`, on H2, PostgreSQL, Oracle and SQL Server.
+- Declaring the search DTO replaces the one `@expose` derives: declare the other conditions the screen sends too. The runtime class is in `elasticore-springboot3`/`-4` of the same version. Pet Store `WordsSearchCheck` (JPA), on H2, PostgreSQL, Oracle and SQL Server; the MyBatis pet store's `ShopFlow` and `elasticore-template-ddd-mybatis` `DomainOnDatabase`, on H2 and in `dbTest`.
 
 ### 4.3 @searchBypass
 When a search DTO is generated, excludes the field from the search conditions.
@@ -1618,7 +1661,7 @@ port:
 - `@fetchjoin`: Use it on related entities that you always load together. It is excluded from count queries automatically.
 - `table.autoJoin=true` (env.yml): Applies fetchjoin to every entity reference field automatically. No per-field setting is needed.
 - `@cascade(ALL)`: Use it only for entities with the same lifecycle. For large collections, consider the performance impact.
-- `@pageable` / `@expose` pageSize: An excessive value increases memory use.
+- `@pageable` / `@expose` pageSize: An excessive value increases memory use. A request asks for at most 1000 rows a page, or `@expose(maxPageSize=N)` (3.0 code).
 
 ### Choosing a search condition
 - **Exact code/ID search**: `eq` or `=` (default)

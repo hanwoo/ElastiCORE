@@ -196,6 +196,19 @@ public class SchemaSearchTest {
         assertEquals(entry("item.name", null), f.get("itemName"));
     }
 
+    /** A words search under MyBatis or MongoDB says the fields its query looks in (issue 410). */
+    @Test
+    public void aQuerysWordsSayTheFieldsItLooksIn() {
+        List<SearchProperty> props = properties("keyword", "string(50) @search(words:name, item.name, owner.name)");
+        List<String[]> conditions =
+                Collections.singletonList(new String[] {"words", "name,item.name", "keyword", "String"});
+        Map<String, Object> f = fields(SchemaSearch.of(
+                new SchemaSearch.Dto(props, 20, null),
+                true,
+                new SchemaSearch.Query(conditions, Collections.<String>emptyList())));
+        assertEquals(entry(Arrays.asList("name", "item.name"), "words"), f.get("keyword"));
+    }
+
     @Test
     public void everyOperatorOfAQueryInTheDslsWords() {
         String[][] words = {

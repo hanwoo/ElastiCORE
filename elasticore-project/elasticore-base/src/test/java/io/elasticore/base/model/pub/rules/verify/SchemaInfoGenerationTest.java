@@ -86,8 +86,8 @@ public class SchemaInfoGenerationTest {
     }
 
     /**
-     * The search part: what POST /search takes, as each mode applies it - JPA's mapper searches the words, MyBatis
-     * and MongoDB do not (op null; the build says so). The page size and what a sort may name.
+     * The search part: what POST /search takes, as each mode applies it - JPA's mapper, MyBatis's XML and MongoDB's
+     * Criteria search the words (issue 410). The page size and what a sort may name.
      */
     @Test
     public void theSearchAsEachModeAppliesIt() throws Exception {
@@ -95,10 +95,10 @@ public class SchemaInfoGenerationTest {
             {"jpa", "hexagonal", "java", "words"},
             {"jpa", "ddd", "kotlin", "words"},
             {"jpa", "layered", "java", "words"},
-            {"mybatis", "layered", "java", "null"},
-            {"mybatis", "hexagonal", "java", "null"},
-            {"mongo", "layered", "java", "null"},
-            {"mongo", "layered", "kotlin", "null"},
+            {"mybatis", "layered", "java", "words"},
+            {"mybatis", "hexagonal", "java", "words"},
+            {"mongo", "layered", "java", "words"},
+            {"mongo", "layered", "kotlin", "words"},
         };
         for (String[] run : runs) {
             String what = String.join("/", run);
@@ -133,9 +133,7 @@ public class SchemaInfoGenerationTest {
                 assertTrue(item.contains(property("noteEmpty", "\"note\"", "\"isnull\"", "")), what + "\n" + item);
                 // Sorted by what the response shows - and, under MyBatis and MongoDB, what the query has.
                 assertTrue(item.contains("          \"name\",\n"), what + "\n" + item);
-                if (!run[0].equals("jpa")) {
-                    assertTrue(log.contains("@search(words: ...) is not searched under mode: mybatis"), what);
-                }
+                assertFalse(log.contains("@search(words: ...) is not searched under mode:"), what);
             } finally {
                 delete(project);
             }

@@ -16,18 +16,31 @@ import org.springframework.data.domain.Sort;
  */
 public interface PageableObject extends SortableObject {
 
-    /** The page asked for. A negative page or an empty one is the caller's mistake: a 400. */
+    /**
+     * The page asked for. A negative page, an empty one or one larger than maxPageSize() is the caller's
+     * mistake: a 400.
+     */
     @Schema(hidden = true)
     default Pageable getPageable() {
         if (getPageNumber() < 0)
             throw new BadRequestException("pageNumber must be 0 or more, not " + getPageNumber());
         if (getPageSize() < 1)
             throw new BadRequestException("pageSize must be 1 or more, not " + getPageSize());
+        if (getPageSize() > maxPageSize())
+            throw new BadRequestException("pageSize must be at most " + maxPageSize() + ", not " + getPageSize());
         Sort sort = getSort();
         if (sort != null)
             return PageRequest.of(getPageNumber(), getPageSize(), sort);
         else
             return PageRequest.of(getPageNumber(), getPageSize());
+    }
+
+    /**
+     * The largest page a search answers: 1000, or what the search DTO says - @expose(maxPageSize=N), never
+     * less than its own default page size.
+     */
+    default int maxPageSize() {
+        return 1000;
     }
 
     int getPageNumber();

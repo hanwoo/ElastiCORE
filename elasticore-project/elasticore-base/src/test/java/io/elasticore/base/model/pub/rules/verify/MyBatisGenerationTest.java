@@ -374,6 +374,56 @@ public class MyBatisGenerationTest {
     }
 
     /**
+     * @expose derives a condition for every field without a @search. One the mode cannot apply - on a @formula, by
+     * equality on a large value - is left out without a word: the developer wrote no search to change (issue 408).
+     * Left out all the same: the XML searches by neither.
+     */
+    @Test
+    public void aConditionExposeDerivedThatMyBatisCannotApplyIsLeftOutSilently() throws Exception {
+        File project = project(
+                String.join(
+                        "\n",
+                        "entity:",
+                        "  Shelf:",
+                        "    meta: entity @expose(20) @access(*=public)",
+                        "    fields:",
+                        "      shelfId: long @id @sequence",
+                        "      label: string(40)",
+                        "      rating: int @formula(\"(select 5)\")",
+                        "      image: blob",
+                        ""),
+                "mybatis");
+        String log = run(project, 0);
+        assertFalse(log.contains("Shelf.rating"), log);
+        assertFalse(log.contains("Shelf.image"), log);
+        String xml =
+                new String(Files.readAllBytes(findResource(project, "ShelfRepository.xml")), StandardCharsets.UTF_8);
+        assertTrue(xml.contains("s.label"), xml);
+        assertFalse(xml.contains("s.rating"), xml);
+        assertFalse(xml.contains("s.image"), xml);
+    }
+
+    /** The same fields with a @search the developer wrote: each still says why it is not searched. */
+    @Test
+    public void aWrittenSearchMyBatisCannotApplyStillWarns() throws Exception {
+        File project = project(
+                String.join(
+                        "\n",
+                        "entity:",
+                        "  Rack:",
+                        "    meta: entity @expose(20) @access(*=public)",
+                        "    fields:",
+                        "      rackId: long @id @sequence",
+                        "      rating: int @formula(\"(select 5)\") @search(eq)",
+                        "      image: blob @search(eq)",
+                        ""),
+                "mybatis");
+        String log = run(project, 0);
+        assertTrue(log.contains("Rack.rating: a @formula field is not searched under mode: mybatis"), log);
+        assertTrue(log.contains("Rack.image is a large value (a LOB on Oracle), searched by text only"), log);
+    }
+
+    /**
      * Every like condition of the search looks for the value as written: the
      * runtime's Rows.like escapes its own % and _ with !, between the
      * wildcards the condition adds (issue 159).

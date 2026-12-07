@@ -160,12 +160,13 @@ class ${className}(validator: ObjectProvider<jakarta.validation.Validator>,
      * which field was wrong or the message the DSL gave it.
      *
      * "errors" is the readable list; "fieldErrors" says each one as data -
-     * field, constraint code (NotNull, Size ...) and message - so a client can
-     * put the message next to the input it is about.
+     * field, constraint code (NotNull, Size ...), message and the constraint's
+     * values ({"max": 50}) - so a client can put the message next to the input
+     * it is about, or say it in its own words.
      */
     @ExceptionHandler(MethodArgumentNotValidException::class)
     fun invalidBody(ex: MethodArgumentNotValidException): ProblemDetail {
-        val fieldErrors = ex.bindingResult.fieldErrors.map { fieldError(it.field, it.code, messages.text(it)) }
+        val fieldErrors = ex.bindingResult.fieldErrors.map { messages.fieldError(it) }
         val errors = fieldErrors.map { it["field"].toString() + ": " + it["message"] } +
             ex.bindingResult.globalErrors.map { messages.text(it) ?: "" }
         val body = problem(HttpStatus.BAD_REQUEST, "invalid", "Invalid request", errors.joinToString("; "))
@@ -176,22 +177,15 @@ class ${className}(validator: ObjectProvider<jakarta.validation.Validator>,
 
     @ExceptionHandler(ConstraintViolationException::class)
     fun invalid(ex: ConstraintViolationException): ProblemDetail {
-        val fieldErrors = ex.constraintViolations.map {
-            val field = it.propertyPath.toString()
-            val code = it.constraintDescriptor.annotation.annotationClass.java.simpleName
-            // Translated by the same key a @Valid error is: <Constraint>.<field> (Size.lines);
-            // a built-in message no one translated is said again in the request's language.
-            fieldError(field, code, messages.violation(code + "." + field, it, it.message))
-        }
+        // Translated by the same key a @Valid error is: <Constraint>.<field> (Size.lines);
+        // a built-in message no one translated is said again in the request's language.
+        val fieldErrors = ex.constraintViolations.map { messages.fieldError(it) }
         val errors = fieldErrors.map { it["field"].toString() + ": " + it["message"] }
         val body = problem(HttpStatus.BAD_REQUEST, "invalid", "Invalid request", errors.joinToString("; "))
         body.setProperty("errors", errors)
         body.setProperty("fieldErrors", fieldErrors)
         return body
     }
-
-    private fun fieldError(field: String, code: String?, message: String?): Map<String, Any?> =
-        linkedMapOf("field" to field, "code" to code, "message" to message)
 
     /**
      * A broken invariant. Spring matches an @ExceptionHandler against the

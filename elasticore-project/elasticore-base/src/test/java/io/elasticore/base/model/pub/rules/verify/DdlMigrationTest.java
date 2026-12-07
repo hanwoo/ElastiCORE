@@ -653,6 +653,100 @@ public class DdlMigrationTest {
         assertTrue(new File(project, "src/main/resources/db/schema-oracle.sql").isFile());
     }
 
+    private static String board(String pinnedMemoType) {
+        return String.join(
+                "\n",
+                "entity:",
+                "  Board:",
+                "    meta: entity @expose(20) @access(*=public)",
+                "    fields:",
+                "      boardId: long @id @sequence",
+                "      title: string(100)!",
+                "      pinnedMemo: " + pinnedMemoType,
+                "");
+    }
+
+    /**
+     * Issue 447: a field whose type does not resolve has no column. With a migration history that holds its
+     * column, the run writes nothing - no migration that drops it, the state as it was - and says why; the run
+     * after the type is fixed has nothing to add.
+     */
+    @Test
+    public void aColumnNotReadIsNotMigratedAsADrop() throws Exception {
+        File project = project(board("boolean"), "jpa");
+        File model = new File(project, "src/main/resources/blueprint/dgshop/model/model.yml");
+        System.setProperty(DdlConfig.DATABASES, "h2,postgresql");
+        System.setProperty(DdlConfig.MIGRATION, "flyway");
+        System.setProperty("elasticore.ddl.now", "20260101000001");
+        run(project);
+        File migration = new File(project, "src/main/resources/db/migration");
+        File state = new File(migration, "schema-state.json");
+        String stateBefore = read(state);
+        assertTrue(stateBefore.contains("pinned_memo"), stateBefore);
+        String schemaBefore = read(new File(project, "src/main/resources/db/schema-postgresql.sql"));
+        assertTrue(schemaBefore.contains("pinned_memo"), schemaBefore);
+
+        // The type mistyped: no column for it.
+        Files.write(model.toPath(), board("PinnedKind!").getBytes(StandardCharsets.UTF_8));
+        System.setProperty("elasticore.ddl.now", "20260101000002");
+        String log = run(project);
+        assertTrue(
+                log.contains("Board.pinnedMemo (board.pinned_memo) has no column type, so its column was not read, and"
+                        + " src/main/resources/db/migration/schema-state.json holds it - a migration now would drop it;"
+                        + " no migration was written for the project and the state is as it was"),
+                log);
+        for (String db : new String[] {"h2", "postgresql"}) {
+            assertEquals(
+                    Arrays.asList("V20260101000001__init.sql"),
+                    Arrays.asList(new File(migration, db).list()),
+                    db + "\n" + log);
+        }
+        assertEquals(stateBefore, read(state));
+        assertFalse(log.contains("REVIEW"), log);
+        // The schema file, written again on every run, is the model as it was read.
+        assertFalse(read(new File(project, "src/main/resources/db/schema-postgresql.sql"))
+                .contains("pinned_memo"));
+
+        // Fixed: the column was never dropped, so there is nothing to add.
+        Files.write(model.toPath(), board("boolean").getBytes(StandardCharsets.UTF_8));
+        System.setProperty("elasticore.ddl.now", "20260101000003");
+        log = run(project);
+        for (String db : new String[] {"h2", "postgresql"}) {
+            assertEquals(
+                    Arrays.asList("V20260101000001__init.sql"),
+                    Arrays.asList(new File(migration, db).list()),
+                    db + "\n" + log);
+        }
+        assertEquals(stateBefore, read(state));
+        assertEquals(schemaBefore, read(new File(project, "src/main/resources/db/schema-postgresql.sql")));
+    }
+
+    /**
+     * Issue 447, without a migration history: the schema is written again on every run, the column left out
+     * while its type does not resolve and back once it does - there is no history for it to break.
+     */
+    @Test
+    public void withoutMigrationsAColumnNotReadIsLeftOutOfTheSchemaUntilItsTypeIsFixed() throws Exception {
+        File project = project(board("boolean"), "jpa");
+        File model = new File(project, "src/main/resources/blueprint/dgshop/model/model.yml");
+        File schema = new File(project, "src/main/resources/db/schema-h2.sql");
+        System.setProperty(DdlConfig.DATABASES, "h2");
+        System.clearProperty(DdlConfig.MIGRATION);
+        run(project);
+        assertTrue(read(schema).contains("pinned_memo"), read(schema));
+
+        Files.write(model.toPath(), board("PinnedKind!").getBytes(StandardCharsets.UTF_8));
+        String log = run(project);
+        assertTrue(log.contains("Board.pinnedMemo: no column type for PinnedKind - left out"), log);
+        assertFalse(log.contains("no migration was written"), log);
+        assertFalse(read(schema).contains("pinned_memo"), read(schema));
+        assertFalse(new File(project, "src/main/resources/db/migration").exists());
+
+        Files.write(model.toPath(), board("boolean").getBytes(StandardCharsets.UTF_8));
+        run(project);
+        assertTrue(read(schema).contains("pinned_memo"), read(schema));
+    }
+
     private File project(String model) throws IOException {
         return project(model, "mybatis");
     }

@@ -127,6 +127,8 @@ public class SearchDtoCleanFileRules implements CodeRules {
         body.add((Object) "private String sortColumn; // Column to sort by");
         body.add((Object) "private Boolean sortAscending; // Sort order (true: ascending, false: descending)");
 
+        SearchDtoFileRules.maxPageSize(e, body);
+
         java.util.List<String> sortable = SearchSortList.listed(e);
         if (sortable == null) return;
         body.add((Object) "");

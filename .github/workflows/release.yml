@@ -38,8 +38,14 @@ jobs:
           set -euo pipefail
           tag="$GITHUB_REF_NAME"
           version="${tag#v}"
-          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]{6}(-(alpha|beta|rc)[0-9]+)?$ ]]; then
-            echo "::error::A release tag is v{major}.{minor}.{YYMMDD}, optionally -alpha{n}, -beta{n} or -rc{n}; $tag is not"
+          # 3.0 is numbered by date (3.0.261127); 3.1 on by semantic versioning (3.1.0, 3.1.1).
+          # Either may carry -alpha{n}, -beta{n} or -rc{n} (RELEASING.md).
+          case "$version" in
+            3.0.*) third='[0-9]{6}'; form='v3.0.{YYMMDD}' ;;
+            *)     third='(0|[1-9][0-9]{0,4})'; form='v{major}.{minor}.{patch} (3.1 on)' ;;
+          esac
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.${third}(-(alpha|beta|rc)[0-9]+)?$ ]]; then
+            echo "::error::A release tag is $form, optionally -alpha{n}, -beta{n} or -rc{n}; $tag is not"
             exit 1
           fi
           for property in elasticoreVersion elasticoreReleasedVersion; do

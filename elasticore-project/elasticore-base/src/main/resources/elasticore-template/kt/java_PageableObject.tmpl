@@ -23,13 +23,21 @@ interface PageableObject : SortableObject {
 
     @Schema(hidden = true)
     fun getPageable(): Pageable {
-        // A negative page or an empty one is the caller's mistake: a 400.
+        // A negative page, an empty one or one larger than maxPageSize() is the caller's mistake: a 400.
         if (pageNumber < 0)
             throw io.elasticore.springboot3.validation.BadRequestException("pageNumber must be 0 or more, not $pageNumber")
         if (pageSize < 1)
             throw io.elasticore.springboot3.validation.BadRequestException("pageSize must be 1 or more, not $pageSize")
+        if (pageSize > maxPageSize())
+            throw io.elasticore.springboot3.validation.BadRequestException("pageSize must be at most " + maxPageSize() + ", not $pageSize")
         val sort = getSort()
         return if (sort != null) PageRequest.of(pageNumber, pageSize, sort)
         else PageRequest.of(pageNumber, pageSize)
     }
+
+    /**
+     * The largest page a search answers: 1000, or what the search DTO says - @expose(maxPageSize=N), never
+     * less than its own default page size.
+     */
+    fun maxPageSize(): Int = 1000
 }

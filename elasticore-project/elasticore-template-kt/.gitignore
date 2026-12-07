@@ -9,6 +9,8 @@ src/main/kotlin/**
 !src/main/kotlin/io/elasticore/blueprint/domain/shop/domainservice/PricingService.kt
 !src/main/kotlin/io/elasticore/blueprint/domain/shop/entity/OrderRules.kt
 !src/main/kotlin/io/elasticore/blueprint/domain/shop/service/LoyaltyListener.kt
+# ... and Agent.address's mask, the project's own class (@Mask(using), issue 355).
+!src/main/kotlin/io/elasticore/blueprint/domain/shop/mask/BaseAddressMask.kt
 src/test/kotlin/io/**
 # ... but the contract tests' support class, which the sample edited (it names the application).
 !src/test/kotlin/io/**/

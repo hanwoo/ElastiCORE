@@ -1,9 +1,11 @@
 package io.elasticore.springboot3.mask;
 
 import java.util.List;
+import java.util.function.UnaryOperator;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import tools.jackson.core.JsonGenerator;
+import tools.jackson.core.TokenStreamContext;
 import tools.jackson.databind.BeanDescription;
 import tools.jackson.databind.JacksonModule;
 import tools.jackson.databind.SerializationConfig;
@@ -38,7 +40,7 @@ public class MaskJackson {
                 for (BeanPropertyWriter property : properties) {
                     Mask mask = property.getAnnotation(Mask.class);
                     if (mask != null && !property.hasSerializer()) {
-                        property.assignSerializer(new MaskSerializer(mask.value()));
+                        property.assignSerializer(new MaskSerializer(mask));
                     }
                 }
                 return properties;
@@ -49,16 +51,33 @@ public class MaskJackson {
 
     static final class MaskSerializer extends StdSerializer<Object> {
 
-        private final MaskType type;
+        private final UnaryOperator<String> mask;
 
-        MaskSerializer(MaskType type) {
+        /** {@link MaskScope#LIST}: masked only inside a list. */
+        private final boolean inListOnly;
+
+        MaskSerializer(Mask mask) {
             super(Object.class);
-            this.type = type;
+            this.mask = Masks.of(mask);
+            this.inListOnly = mask.scope() == MaskScope.LIST;
         }
 
         @Override
         public void serialize(Object value, JsonGenerator gen, SerializationContext context) {
-            gen.writeString(type.apply(String.valueOf(value)));
+            if (inListOnly && !inList(gen, context)) {
+                context.writeValue(gen, value);
+                return;
+            }
+            gen.writeString(mask.apply(String.valueOf(value)));
+        }
+
+        /** Written inside a JSON array at any depth, or by a writer that says it writes a list (the export). */
+        static boolean inList(JsonGenerator gen, SerializationContext context) {
+            if (Boolean.TRUE.equals(context.getAttribute(Masks.LIST))) return true;
+            for (TokenStreamContext c = gen.streamWriteContext(); c != null; c = c.getParent()) {
+                if (c.inArray()) return true;
+            }
+            return false;
         }
     }
 }

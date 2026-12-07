@@ -495,7 +495,7 @@ entity:
 
 #### 4. 이동에 일을 더 하고 싶을 때
 
-이동 자체는 생성 코드가 하고, 더 할 일(배송 번호 기록 등)은 행위 클래스에서 override 합니다. 엔티티의 필드와 같은 이름·같은 타입의 명령 파라미터(필드 `rejectReason` 옆의 `reject: rejectReason: string(500)!`)는 3.0.261117-rc17 부터 이동이 직접 저장하고, 그 밖의 파라미터는 이동이 저장하지 않는다고 빌드가 경고합니다:
+이동 자체는 생성 코드가 하고, 더 할 일(배송 번호 기록 등)은 행위 클래스에서 override 합니다. 엔티티의 필드와 같은 이름·같은 타입의 명령 파라미터(필드 `rejectReason` 옆의 `reject: rejectReason: string(500)!`)는 3.0.261117-rc17 부터 이동이 직접 저장합니다. 단 `@password`·`@writeonly`·`@nooutput` 필드는 예외입니다: 그 이름의 파라미터(탈퇴할 때 확인용으로 받는 `password` 등)는 이동이 저장하지 않으므로, 비밀번호가 해시 없이 받은 그대로 저장되지 않습니다. 새 비밀번호를 정하는 명령은 직접 작성한 코드에서 `PasswordHasher` 로 해시해 저장합니다. 그 밖의 파라미터와 이 파라미터는 이동이 저장하지 않는다고 빌드가 경고합니다:
 
 ```java
 public class PurchaseOrder extends PurchaseOrderBase {
@@ -920,7 +920,8 @@ Ossie 의 DataType 은 10개뿐입니다: `String`, `Integer`, `Decimal`, `Float
 - **표에 없는 타입은 쓰지 않습니다.** 같은 뜻을 이미 표의 타입이 말합니다: `short`·`byte` 는 `int`, `char` 는 `string(1)`,
   `OffsetDateTime`·`ZonedDateTime` 은 `timestamp`, UUID 키는 `string @id @genid` (길이를 주지 않으면 `UUID.randomUUID()`).
 - 위 표의 모든 타입은 `elasticore-template-ddd` 의 `catalog/model/reading.yml` 에서 생성·저장·HTTP 왕복으로
-  검증됩니다 (`TypeRoundTripTest`; 쓸 때 걸러지는 `html` 은 `board` 의 `BoardHtmlTest`). 이전 버전에서는 `timestamp`, `clob`, `json`, `blob`, `decimal`(크기 없이)이
+  검증됩니다 (`TypeRoundTripTest`; 쓸 때 걸러지는 `html` 과 `text`(그 `contentText`)는 `board` 의 `BoardHtmlTest`:
+  이 모듈은 TEXT 가 없는 Oracle 을 DDL 대상에 두므로 `reading.yml` 에 `text` 필드가 없습니다). 이전 버전에서는 `timestamp`, `clob`, `json`, `blob`, `decimal`(크기 없이)이
   엔티티에 DSL 단어 그대로 쓰여(`private timestamp at;`) 컴파일되지 않았습니다 - 3.0.260925 에서 고쳤습니다.
 - 표는 3.0 규칙 엔진(`elcore3`) 기준입니다. 2.x 생성기(`elcore`)의 출력은 바뀌지 않았습니다
   (`timestamp` 는 2.x 에서도 `Instant`). `clob`·`blob` 은 PostgreSQL 에서 text·bytea, Oracle 에서 clob·blob 으로 행 안에 저장됩니다 - `@Lob` 이 아닙니다 (3.0.261116-rc16 전에는 `@Lob` 이라 PostgreSQL 에 번호만 남았음).
@@ -1095,6 +1096,43 @@ enumeration:
 > **값은 필드에 맞아야 합니다.** `code: string(2)` 에 `CANCELLED: CXL,Cancelled` 를 적으면 빌드가 멈춥니다. `elcore`(2.x 코드)는
 > `[shop] enum OrderStatus.CANCELLED: field 'code' value 'CXL' (length 3) exceeds max length 2` 라고 하고, `elcore3`(3.0 코드; 3.0.261119 까지는 경고만)는
 > 같은 문장 뒤에 `Make field 'code' at least 3 characters long or shorten the value.` 를 붙여 알립니다. 줄에 값을 빠뜨리면 상수 이름이 대신 들어가며, 그렇다고 알립니다: `field 'code' has no value on the line, so the constant's name 'CANCELLED' (length 9) stands in ...`.
+
+### TypeScript 클라이언트에서
+> **Works in:** TypeScript client (`elcore3ts`) · **Not in:** 2.x generator (no TypeScript client)
+
+`elcore3ts` 는 enumeration 하나마다 `.ts` 하나를 씁니다: 상수(`@json` 값, 없으면 상수 이름), `xxxOf(value)`,
+`XxxLabel` (라벨 컬럼), 그리고 `label_<언어>` 컬럼이 있으면 `XxxLabels` (위). 그 밖의 모든 컬럼 - `@json` 코드,
+`@db` 코드, 라벨 컬럼과 그 번역이 아닌 컬럼 - 은 값별로 `XxxColumns` 에 들어갑니다:
+
+```yaml
+NotificationKind:
+  meta: enum @db(code) @json(code)
+  fields:
+    code:     string(3) @code
+    label:    string(30)
+    label_en: string(40)
+    mutable:  boolean
+  enum:
+    COMMENT:  CMT, 내 글에 댓글, Comments on my posts, true
+    VERIFIED: VOK, 인증 승인, Verification approved, false
+```
+```ts
+/** The enumeration's other columns, by value. */
+export const NotificationKindColumns: Record<NotificationKind, { mutable: boolean }> = {
+    [NotificationKind.COMMENT]: { mutable: true },
+    [NotificationKind.VERIFIED]: { mutable: false },
+};
+```
+
+- 화면은 `NotificationKindColumns[value].mutable` 을 읽습니다 - 서버가 `getMutable()` 로 읽는 바로 그 컬럼입니다.
+- 타입은 컬럼을 따릅니다: `boolean`; `int`, `long`, `double`, `decimal` 은 `number`; 텍스트, 날짜와 그 밖의 타입은
+  `string`. 값은 Java enum 이 받는 그대로입니다: `10L`, `1_000`, `0x10` 은 숫자, 텍스트는 따옴표 안의 것
+  (`"say \"hi\""`)이고, 텍스트 컬럼의 `null` 은 Java 처럼 텍스트 `"null"` 입니다.
+- `null`, 컬럼 타입이 아닌 값(`TRUE`; `Integer.MAX_VALUE`, `Boolean.TRUE` 같은 Java 상수; 날짜·enumeration 컬럼의 따옴표
+  없는 값), 숫자·boolean 컬럼에서 줄이 빠뜨린 값은 `null` 이고 컬럼 타입은 `| null` 을 받습니다(`number | null`).
+  `null` 이 아니면 빌드가 경고합니다(`DSL_WARN`). 텍스트 컬럼을 빠뜨리면 Java enum 처럼 상수 이름이 들어갑니다.
+- 쉼표가 든 텍스트는 앞 쉼표 바로 뒤에 공백 없이 따옴표로 씁니다: `true,'a, b'` - `true, 'a, b'` 는 값 두 개입니다.
+- 그런 컬럼이 없는 enumeration 은 `XxxColumns` 를 받지 않습니다: 그 `.ts` 는 전과 같습니다.
 
 ---
 

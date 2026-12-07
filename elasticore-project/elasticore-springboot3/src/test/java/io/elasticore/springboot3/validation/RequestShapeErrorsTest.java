@@ -224,12 +224,27 @@ public class RequestShapeErrorsTest {
                 .andExpect(jsonPath("$.code").value("invalid"))
                 .andExpect(jsonPath("$.fieldErrors[0].field").value("number"))
                 .andExpect(jsonPath("$.fieldErrors[0].code").value("Min"))
-                .andExpect(jsonPath("$.fieldErrors[0].message").value("must be greater than or equal to 1"));
+                .andExpect(jsonPath("$.fieldErrors[0].message").value("must be greater than or equal to 1"))
+                // The constraint's values, for a screen that says it in its own words (issue 398).
+                .andExpect(jsonPath("$.fieldErrors[0].values.value").value(1));
         mvc.perform(json("{\"note\":\"far too long\"}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("invalid"))
                 .andExpect(jsonPath("$.fieldErrors[0].field").value("note"))
-                .andExpect(jsonPath("$.fieldErrors[0].code").value("Size"));
+                .andExpect(jsonPath("$.fieldErrors[0].code").value("Size"))
+                .andExpect(jsonPath("$.fieldErrors[0].values.max").value(3))
+                // min was left at its default (0): not a value the constraint declares.
+                .andExpect(jsonPath("$.fieldErrors[0].values.min").doesNotExist());
+        // The parameter's violation is reached (Spring hands it out only by its own type): its
+        // built-in message is said again in the request's language.
+        mvc.perform(get("/sized")
+                        .param("number", "0")
+                        .accept(MediaType.APPLICATION_JSON)
+                        .header("Accept-Language", "ko"))
+                .andExpect(jsonPath("$.fieldErrors[0].message").value("1 이상이어야 합니다"));
+        // A value its type refused has no constraint behind it: no values.
+        mvc.perform(json("{\"count\":\"abc\"}"))
+                .andExpect(jsonPath("$.fieldErrors[0].values").isEmpty());
     }
 
     @Test

@@ -141,7 +141,9 @@ task elcore3clean(type: Delete) {
 	// hand-written domain service, listener and order rules (issue 370).
 	delete fileTree('src/main/kotlin') {
 		exclude '**/content/service/CommentService.kt', '**/shop/domainservice/PricingService.kt',
-				'**/shop/entity/OrderRules.kt', '**/shop/service/LoyaltyListener.kt'
+				'**/shop/entity/OrderRules.kt', '**/shop/service/LoyaltyListener.kt',
+				// Agent.address's @Mask(using) class, the project's own (issue 355).
+				'**/shop/mask/BaseAddressMask.kt'
 	},
 			fileTree('src/test/kotlin/io') { exclude '**/*ContractSupport.kt' },
 			fileTree('src/main/ts') { include '*.ts' }

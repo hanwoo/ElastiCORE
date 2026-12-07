@@ -7,6 +7,7 @@ import org.springframework.context.i18n.LocaleContextHolder;
 import org.springframework.context.support.DefaultMessageSourceResolvable;
 import org.springframework.context.support.ResourceBundleMessageSource;
 import org.springframework.util.ClassUtils;
+import org.springframework.validation.FieldError;
 import org.springframework.web.context.request.RequestAttributes;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
@@ -15,6 +16,7 @@ import java.text.MessageFormat;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Enumeration;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -207,17 +209,104 @@ public final class ErrorMessages {
      * framed as the value frames its parts ({@code [PLACED]}).
      */
     String label(Label label, Locale language) {
-        Locale in = Locale.ROOT.equals(language) || language == null ? Locale.ENGLISH : language;
         List<String> parts = new ArrayList<String>();
         for (int i = 0; i < label.keys().size(); i++) {
-            String key = label.keys().get(i);
-            String text = null;
-            for (int b = 0; key != null && text == null && b < labelBundles.length; b++) {
-                text = source.ownText(labelBundles[b], key, in);
-            }
+            String text = labelIn(label.keys().get(i), language);
             parts.add(text != null ? text : label.names().get(i));
         }
         return label.framed(parts);
+    }
+
+    /** A key's label in the response's language, by that language's own label file; null without one. */
+    private String labelIn(String key, Locale language) {
+        if (key == null) return null;
+        Locale in = Locale.ROOT.equals(language) || language == null ? Locale.ENGLISH : language;
+        for (String bundle : labelBundles) {
+            String text = source.ownText(bundle, key, in);
+            if (text != null) return text;
+        }
+        return null;
+    }
+
+    /**
+     * The values a field's message is said with, {0} the field by its label
+     * in the response's language ({@code ProductSrchDTO.keyword} in the label
+     * bundle) where one is written; else as given - the property name, or
+     * Spring's name for it. An application's own name for the field in its
+     * messages ({@code keyword=...}, Spring's way) is kept.
+     */
+    private Object[] labelled(Object[] args, Object violation, Locale language) {
+        if (args == null || args.length == 0 || labelBundles.length == 0) return args;
+        try {
+            String key = BeanValidation.labelKeyOf(violation);
+            if (key == null) return args;
+            if (args[0] instanceof MessageSourceResolvable named && namedByApplication(named, language)) return args;
+            String text = labelIn(key, language);
+            if (text == null) return args;
+            Object[] out = args.clone();
+            out[0] = text;
+            return out;
+        } catch (RuntimeException cannot) {
+            return args;
+        }
+    }
+
+    /** Whether a bundle or the application's MessageSource has one of the field's own codes (keyword). */
+    private boolean namedByApplication(MessageSourceResolvable field, Locale language) {
+        String[] codes = field.getCodes();
+        if (codes == null || codes.length == 0) return false;
+        try {
+            source.getMessage(new DefaultMessageSourceResolvable(codes), language);
+            return true;
+        } catch (NoSuchMessageException none) {
+            return false;
+        }
+    }
+
+    /**
+     * The entry of a {@code fieldErrors} list for a {@code @Valid} error:
+     * {@code field}, {@code code} (NotNull, Size ...), {@code message} in the
+     * request's language ({@link #text(MessageSourceResolvable)}) and
+     * {@code values}, what the constraint declares ({@code {max: 50}};
+     * {@link BeanValidation#valuesOf}) - for a screen that says the error
+     * in its own words.
+     */
+    public Map<String, Object> fieldError(FieldError error) {
+        return fieldError(error.getField(), error.getCode(), text(error), error);
+    }
+
+    /**
+     * The entry of a {@code fieldErrors} list for a violation a service-side
+     * check raised: {@code field} its path ({@code lines[0].quantity}),
+     * {@code code} the constraint's name, {@code message} by
+     * {@link #violation(String, Object, String)} under the key
+     * {@code <code>.<field>} (Size.lines), and {@code values}.
+     * Names jakarta.validation in its signature: call it where Bean Validation
+     * is on the classpath (the generated ApiErrors does); elsewhere use
+     * {@link #fieldError(String, String, String, Object)}.
+     */
+    public Map<String, Object> fieldError(jakarta.validation.ConstraintViolation<?> violation) {
+        String field = String.valueOf(violation.getPropertyPath());
+        String code = violation
+                .getConstraintDescriptor()
+                .getAnnotation()
+                .annotationType()
+                .getSimpleName();
+        return fieldError(field, code, violation(code + "." + field, violation, violation.getMessage()), violation);
+    }
+
+    /**
+     * The entry of a {@code fieldErrors} list: field, code, message, and the
+     * values of the ConstraintViolation behind it (the violation itself, or a
+     * Spring error that carries one) - empty without one.
+     */
+    public Map<String, Object> fieldError(String field, String code, String message, Object violation) {
+        Map<String, Object> entry = new LinkedHashMap<String, Object>();
+        entry.put("field", field);
+        entry.put("code", code);
+        entry.put("message", message);
+        entry.put("values", BeanValidation.valuesOf(violation));
+        return entry;
     }
 
     /**
@@ -243,6 +332,8 @@ public final class ErrorMessages {
     /**
      * A field error, a binding error: Spring's own codes (NotNull.customerDTO.login ... NotNull);
      * then a built-in constraint message said again in the request's language; then its default.
+     * A sentence that says {0} names the field by its label in that language where the label
+     * bundle has one ({@code Size={0}: up to {1} characters} - "Keyword: up to 50 characters").
      */
     public String text(MessageSourceResolvable error) {
         return textOf(error, error);
@@ -258,7 +349,8 @@ public final class ErrorMessages {
         String[] codes = error.getCodes();
         if (codes != null && codes.length > 0) {
             try {
-                return source.getMessage(new DefaultMessageSourceResolvable(codes, error.getArguments()), language);
+                Object[] args = labelled(error.getArguments(), violation, language);
+                return source.getMessage(new DefaultMessageSourceResolvable(codes, args), language);
             } catch (NoSuchMessageException notTranslated) {
                 // Said below, in the language chosen.
             } catch (RuntimeException ex) {
@@ -274,12 +366,14 @@ public final class ErrorMessages {
      * with the values Spring would give it ({0} the field, then the constraint's
      * attributes by name: Size's {1} max, {2} min); then a built-in message said
      * again in the request's language; then the message as the validator said it.
+     * {0} is the field's label in that language where the label bundle has one.
      */
     public String violation(String code, Object violation, String message) {
         Locale language = language();
         if (code != null) {
             try {
-                String found = source.getMessage(code, BeanValidation.argumentsOf(violation), null, language);
+                Object[] args = labelled(BeanValidation.argumentsOf(violation), violation, language);
+                String found = source.getMessage(code, args, null, language);
                 if (found != null) return found;
             } catch (RuntimeException ex) {
                 return message;

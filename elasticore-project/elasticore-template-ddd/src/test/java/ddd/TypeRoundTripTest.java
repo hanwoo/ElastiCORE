@@ -19,8 +19,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 /**
- * Every value type of the DSL (catalog/model/reading.yml), written over HTTP,
- * stored and read back. Until these were mapped, timestamp, uuid, clob, json,
+ * Every value type of the DSL (catalog/model/reading.yml) but text and longtext,
+ * which Oracle has no column for, written over HTTP, stored and read back. Until these were mapped, timestamp, uuid, clob, json,
  * blob, Instant and the zoned times were written into the entity as the bare
  * DSL word - a class no compiler accepted.
  */

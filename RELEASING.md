@@ -3,9 +3,18 @@
 A release is a tag. Pushing `v{version}` runs the Release workflow (`.github/workflows/release.yml`): it builds and
 checks the tagged commit, signs every published artifact, uploads them to Maven Central and makes the GitHub release.
 
-The version is `{major}.{minor}.{YYMMDD}`, e.g. `3.0.261020`. A pre-release adds `-alpha{n}`, `-beta{n}` or `-rc{n}`
-(`3.0.261015-alpha1`); Maven and Gradle order it before any release of the same line, and its GitHub release is marked
-as a pre-release. What is published:
+The version depends on the line:
+
+| Line | Version | Examples |
+|---|---|---|
+| 3.0 (`release/3.0`) | `{major}.{minor}.{YYMMDD}`, the date of the release | `3.0.261020`, `3.0.261127` |
+| 3.1 on (`main`) | `{major}.{minor}.{patch}`, semantic versioning: the line starts at `.0`, each later release of it adds one | `3.1.0`, `3.1.1`, `3.1.2` |
+
+The Release workflow holds a `v3.0.` tag to the date form and any other tag to the patch form. A pre-release of either
+adds `-alpha{n}`, `-beta{n}` or `-rc{n}` (`3.0.261015-alpha1`, `3.1.0-rc1`); Maven and Gradle
+order it before the release it leads to, and its GitHub release is marked as a pre-release. Maven and Gradle compare
+each number as a number, so every 3.1 version sorts after every 3.0 one: `3.0.261127` < `3.0.261203` < `3.1.0-rc1` <
+`3.1.0` < `3.1.1`. What is published:
 
 | Artifact | Coordinates |
 |---|---|
@@ -29,8 +38,11 @@ as a pre-release. What is published:
    - the install snippets that carry the previous release (`git grep -n <previous version>` finds them in the
      READMEs and the guides)
    - the history: `./gradlew assembleHistory` first, while `elasticoreVersion` is still the `-SNAPSHOT` - it moves
-     every fragment in `changes/` into that version's section (`## 3.0.261020` for `3.0.261020-SNAPSHOT`) and
-     deletes them - then the `## {version}` heading in `elasticore-history.md` becomes the release version
+     every fragment in `changes/` into that version's section (`## 3.0.261020` for `3.0.261020-SNAPSHOT`, `## 3.1.0`
+     for `3.1.0-SNAPSHOT`) and deletes them - then the `## {version}` heading in `elasticore-history.md` becomes the
+     release version. On `main`, first bring in the `release/3.0` sections it does not have yet, and delete the
+     fragments they already hold (a change made on both lines has a fragment on each), so that the new section lists
+     only what the line adds
    - the English release notes, `docs/releases/{version}.md`: what the GitHub release shows. The history is written in
      Korean, so the notes say in English what changed for a user - new features, changes, bug fixes - and the release
      links the history for the rest. The workflow refuses a tag without them
@@ -53,8 +65,8 @@ as a pre-release. What is published:
    set required reviewers on the `release` environment first, since nothing else then stands between a `v*` tag and
    Maven Central.
 6. Set the next version, in a pull request too: `elasticoreVersion` becomes a `-SNAPSHOT` that sorts after the
-   release, the next day's date (`3.0.261021-SNAPSHOT`). `elasticoreReleasedVersion` stays: the README keeps naming
-   the version people can download.
+   release - on 3.0 the next day's date (`3.0.261021-SNAPSHOT`), on 3.1 the next patch (`3.1.1-SNAPSHOT` after
+   `3.1.0`). `elasticoreReleasedVersion` stays: the README keeps naming the version people can download.
 
 A version on Maven Central never changes and is never removed. A deployment that fails validation or is dropped
 publishes nothing: fix the cause and move the tag to the fixed commit -

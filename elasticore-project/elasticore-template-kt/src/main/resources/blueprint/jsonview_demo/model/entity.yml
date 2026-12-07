@@ -11,7 +11,7 @@ entity:
     fields:
       id: long @id @sequence
       title: string(200)!
-      content: text
+      content: clob
       summary: string(500)
       status: string(20) @default("DRAFT")
       viewCount: int @default(0) @updatable(false)

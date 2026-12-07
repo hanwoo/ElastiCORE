@@ -1,6 +1,7 @@
 package io.elasticore.springboot3.export;
 
 import io.elasticore.springboot3.mask.Mask;
+import io.elasticore.springboot3.mask.MaskScope;
 import io.elasticore.springboot3.mask.MaskType;
 import io.elasticore.springboot3.validation.BadRequestException;
 import org.apache.poi.ss.usermodel.CellType;
@@ -201,6 +202,57 @@ public class SearchExportTest {
         MockHttpServletResponse five = new MockHttpServletResponse();
         export(6, true).pages(body(null, null, null), new MockHttpServletRequest(), five, pagesOf(all, calls));
         assertEquals(8, csv(five).split("\r\n", -1).length);
+    }
+
+    /** Issue 392: a phone masked in lists only, an account by its last four digits (issue 355). */
+    public static class ContactDTO {
+        private final Long id;
+        private final String tel;
+        private final String account;
+
+        ContactDTO(Long id, String tel, String account) {
+            this.id = id;
+            this.tel = tel;
+            this.account = account;
+        }
+
+        public Long getId() {
+            return id;
+        }
+
+        @Mask(value = MaskType.PHONE, scope = MaskScope.LIST)
+        public String getTel() {
+            return tel;
+        }
+
+        @Mask(value = MaskType.DIGITS, tail = 4)
+        public String getAccount() {
+            return account;
+        }
+    }
+
+    /** The export is a list: a field masked in lists only is masked in it, though each row is written on its own. */
+    @Test
+    public void aFieldMaskedInListsOnlyIsMaskedInTheExport() throws Exception {
+        for (boolean poi : new boolean[] {false, true}) {
+            MockHttpServletResponse response = new MockHttpServletResponse();
+            SearchExport.of("crm", "Contact", ContactDTO.class, null)
+                    .with(JsonRows.of(null), 10, poi)
+                    .list(
+                            body(poi ? "xlsx" : null, null, null),
+                            new MockHttpServletRequest(),
+                            response,
+                            () -> Collections.singletonList(new ContactDTO(1L, "010-1234-5678", "110-123-456789")));
+            if (!poi) {
+                assertEquals(BOM + "id,tel,account\r\n1,010-****-5678,***-***-**6789\r\n", csv(response));
+                continue;
+            }
+            try (XSSFWorkbook book = new XSSFWorkbook(new ByteArrayInputStream(response.getContentAsByteArray()))) {
+                Row row = book.getSheetAt(0).getRow(1);
+                assertEquals("010-****-5678", row.getCell(1).getStringCellValue());
+                assertEquals("***-***-**6789", row.getCell(2).getStringCellValue());
+            }
+        }
     }
 
     @Test

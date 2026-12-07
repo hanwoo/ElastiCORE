@@ -118,6 +118,13 @@ public class KotlinSearchDtoFileRules implements CodeRules {
         body.add((Object) (kt.declaration(OVERRIDE, "Boolean", "sortAscending", "", false)
                 + " // Sort order (true: ascending, false: descending)"));
 
+        // The largest page this search answers where it is not PageableObject's 1000: a larger pageSize is a 400.
+        if (e.overridesMaxPageSize()) {
+            body.add((Object) "");
+            body.add((Object) "/** The largest page this search answers; a larger pageSize is a 400. */");
+            body.add((Object) String.format("override fun maxPageSize(): Int = %d", e.maxPageSize()));
+        }
+
         List<String> sortable = io.elasticore.base.model.pub.rules.base.SearchSortList.listed(e);
         if (sortable == null) return;
         body.add((Object) "");

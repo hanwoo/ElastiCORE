@@ -94,14 +94,196 @@ public class SearchWordsTest {
                 mapper);
     }
 
+    /**
+     * A post with its author (a to-one), its notes (a collection of rows that name the post) and an embedded
+     * value: what MyBatis and MongoDB look for each word in (issue 410).
+     */
+    private static final String STORED_MODEL = String.join(
+            "\n",
+            "entity:",
+            "  WsMember:",
+            "    meta: entity @expose(20)",
+            "    fields:",
+            "      memberId: long @id @sequence",
+            "      nickname: string(50)",
+            "      age: int",
+            "  WsPlace:",
+            "    meta: entity @embeddable",
+            "    fields:",
+            "      city: string(50)",
+            "  WsPost:",
+            "    meta: entity @expose(20)",
+            "    fields:",
+            "      postId: long @id @sequence",
+            "      title: string(200)!",
+            "      body: string(2000)",
+            "      place: WsPlace @embedded",
+            "      author: WsMember @manyToOne",
+            "      notes: List<WsNote> @OneToMany(mappedBy=\"post\") @dtype(List<WsNoteDTO>)",
+            "  WsNote:",
+            "    meta: entity",
+            "    fields:",
+            "      noteId: long @id @sequence",
+            "      remark: string(200)",
+            "      post: WsPost @manyToOne",
+            "",
+            "dto:",
+            "  WsNoteDTO:",
+            "    meta: dto @template(WsNote)",
+            "  WsPostSrchDTO:",
+            "    meta: dto @searchable(entity=WsPost, pageSize=20)",
+            "    fields:",
+            "      keyword: string(50) @search(words:title, place.city, author.nickname, notes.remark)",
+            "      title: string @search(like)",
+            "");
+
+    /** The WHERE clause of the layered, ddd and hexagonal MyBatis mapper: an AND per word of an OR over the fields. */
     @Test
-    public void myBatisSaysItDoesNotSearchByIt() throws Exception {
+    public void myBatisLooksForEveryWordInTheFields() throws Exception {
+        for (String architecture : new String[] {"layered", "ddd", "hexagonal"}) {
+            String[] log = new String[1];
+            File project = run(
+                    "elcore-words-mybatis-" + architecture,
+                    architecture,
+                    "java",
+                    "mybatis",
+                    log,
+                    STORED_MODEL,
+                    false,
+                    0);
+            assertFalse(log[0].contains("is not searched under mode: mybatis"), log[0]);
+            String xml = found(project, "WsPostRepository.xml");
+            assertTrue(xml.contains("<if test=\"s.keyword != null\"><bind name=\""), architecture + ": " + xml);
+            assertTrue(
+                    xml.contains("value=\"@io.elasticore.springboot3.mybatis.Rows@words(s.keyword, _databaseId)\"/>"
+                            + "<foreach collection=\""),
+                    architecture + ": " + xml);
+            String or = xml.substring(xml.indexOf("\">AND (LOWER(t.title) LIKE #{"));
+            or = or.substring(0, or.indexOf("</foreach>"));
+            assertTrue(or.contains(" OR LOWER(t.city) LIKE #{"), architecture + ": " + or);
+            assertTrue(
+                    or.matches("(?s).* OR LOWER\\(j\\d\\.nickname\\) LIKE #\\{b\\d+w} ESCAPE '!' OR EXISTS \\(SELECT 1"
+                            + " FROM ws_note w4 WHERE w4\\.post_post_id = t\\.post_id AND LOWER\\(w4\\.remark\\) LIKE #\\{b\\d+w}"
+                            + " ESCAPE '!'\\)\\)"),
+                    architecture + ": " + or);
+            // An update or a delete by the condition needs a word, not white space alone.
+            String repository = found(project, "WsPostRepository.java");
+            assertTrue(
+                    repository.contains(
+                            "!io.elasticore.springboot3.mybatis.Rows.words(search.getKeyword(), null).isEmpty()"),
+                    architecture + ": " + repository);
+        }
+    }
+
+    /** A collection the DTO carries as another type (@dtype) is still a relation: the JPA code looks in it too. */
+    @Test
+    public void aCollectionWithADtoTypeIsStillSearched() throws Exception {
         String[] log = new String[1];
-        File project = run("elcore-words-mybatis", "layered", "java", "mybatis", log);
-        assertTrue(log[0].contains("WsPost.keyword: @search(words: ...) is not searched under mode: mybatis"), log[0]);
-        List<File> hits = new ArrayList<File>();
-        collect(project, "WsPostMapper.xml", hits);
-        for (File xml : hits) assertFalse(read(xml).contains("keyword"), read(xml));
+        File project = run("elcore-words-dtype", "layered", "java", "jpa", log, STORED_MODEL, false, 0);
+        assertFalse(log[0].contains("notes is not a relation"), log[0]);
+        String mapper = searching(project, ".java");
+        assertTrue(
+                mapper.contains("Words.match(r, q, c, keyword, \"title\", \"place.city\", \"author.nickname\","
+                        + " \"notes.remark\")"),
+                mapper);
+    }
+
+    /** A path MyBatis cannot reach is said and left out; the rest are searched. */
+    @Test
+    public void myBatisLeavesOutAPathItCannotReach() throws Exception {
+        String[] log = new String[1];
+        File project = run(
+                "elcore-words-mybatis-far",
+                "layered",
+                "java",
+                "mybatis",
+                log,
+                STORED_MODEL.replace("notes.remark)", "notes.post.title)"),
+                false,
+                0);
+        assertTrue(
+                log[0].contains(
+                        "WsPost.keyword @search(words: ...): notes.post.title - mode: mybatis looks in the row,"),
+                log[0]);
+        String xml = found(project, "WsPostRepository.xml");
+        assertTrue(xml.contains("LOWER(t.title)"), xml);
+        assertFalse(xml.contains("EXISTS"), xml);
+    }
+
+    /**
+     * No path the mode can reach: the build goes on (it never breaks on a model) with a DSL warning that names the
+     * field, and the condition is left out - of the query and of hasCondition alike.
+     */
+    @Test
+    public void noPathTheModeReachesIsAWarning() throws Exception {
+        String[] log = new String[1];
+        File project = run(
+                "elcore-words-mybatis-none",
+                "layered",
+                "java",
+                "mybatis",
+                log,
+                STORED_MODEL.replace(
+                        "words:title, place.city, author.nickname, notes.remark", "words:notes.post.title"),
+                false,
+                0);
+        assertTrue(
+                log[0].contains("WsPost.keyword @search(words: ...): mode: mybatis reaches none of notes.post.title,"
+                        + " so the search box matches no condition and narrows nothing"),
+                log[0]);
+        assertFalse(found(project, "WsPostRepository.xml").contains("keyword"));
+        assertFalse(found(project, "WsPostRepository.java").contains("getKeyword"));
+        project = run(
+                "elcore-words-mongo-none",
+                "layered",
+                "java",
+                "mongo",
+                log,
+                STORED_MODEL.replace("words:title, place.city, author.nickname, notes.remark", "words:author.nickname"),
+                false,
+                0);
+        assertTrue(
+                log[0].contains("WsPost.keyword @search(words: ...): mode: mongo stores none of author.nickname in the"
+                        + " WsPost document, so the search box matches no condition and narrows nothing"),
+                log[0]);
+        assertFalse(found(project, "WsPostRepository.java").contains("getKeyword"));
+    }
+
+    /** MongoDB: an $and of an $or per word over the stored fields; a reference is said and left out. */
+    @Test
+    public void mongoLooksForEveryWordInTheStoredFields() throws Exception {
+        String[] log = new String[1];
+        File project = run("elcore-words-mongo", "layered", "java", "mongo", log, STORED_MODEL, false, 0);
+        assertTrue(
+                log[0].contains("WsPost.keyword @search(words: ...): author.nickname - author is a reference, and"
+                        + " mode: mongo stores only its id"),
+                log[0]);
+        String repository = found(project, "WsPostRepository.java");
+        assertTrue(
+                repository.contains("if (s.getKeyword() != null) for (java.util.regex.Pattern w :"
+                        + " io.elasticore.springboot3.mongo.MongoText.words(s.getKeyword())) and.add(new Criteria().orOperator("
+                        + "Criteria.where(\"title\").regex(w), Criteria.where(\"place.city\").regex(w),"
+                        + " Criteria.where(\"notes.remark\").regex(w)));"),
+                repository);
+        assertTrue(
+                repository.contains("!io.elasticore.springboot3.mongo.MongoText.words(s.getKeyword()).isEmpty()"),
+                repository);
+    }
+
+    @Test
+    public void mongoKotlinToo() throws Exception {
+        File project =
+                run("elcore-words-mongo-kt", "layered", "kotlin", "mongo", new String[1], STORED_MODEL, false, 0);
+        String repository = found(project, "WsPostRepository.kt");
+        assertTrue(
+                repository.contains(
+                        "s.keyword?.let { v -> for (w in io.elasticore.springboot3.mongo.MongoText.words(v))"
+                                + " and.add(Criteria().orOperator(Criteria.where(\"title\").regex(w), Criteria.where(\"place.city\").regex(w),"
+                                + " Criteria.where(\"notes.remark\").regex(w))) }"),
+                repository);
+        assertTrue(
+                repository.contains("io.elasticore.springboot3.mongo.MongoText.words(s.keyword).isNotEmpty()"),
+                repository);
     }
 
     /** A typo in the only path: searching by nothing would match every row, so the build stops. */

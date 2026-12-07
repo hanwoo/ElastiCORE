@@ -3,7 +3,7 @@
 > **버전 표기 규칙**: 각 어노테이션에 `Since: x.x` 표기가 있는 경우, 해당 버전 이상에서만 사용 가능합니다. 표기가 없는 어노테이션은 ElastiCORE 1.0부터 사용 가능합니다.
 **동작:** 표시가 있는 절은 거기서만 동작합니다. **안 됨:** 은 그 밖에서 무엇이 되는지 적습니다 - 빌드 중단, 경고, 또는 생성 안 됨.
 
-필드나 `meta:` 줄에서 `@` 뒤의 단어를 ElastiCORE 가 읽지 않으면 3.0 코드(`elcore3`)에서 DSL 경고이고(`elcoreValidate -Pstrict` 는 실패), 경고는 필드와 가장 가까운 어노테이션을 짚어 줍니다(`[petstore] Category.description: @requird is not an annotation ElastiCORE reads - did you mean @required?`) - 단 `:` 나 `.` 가 든 이름(`@jpa:Version`, `@dto:...Mask(...)`), env.yml `annotations:` 가 선언한 이름, 자체 규칙 세트를 더한 프로젝트의 모든 단어(그 팀의 마커)는 예외입니다.
+필드나 `meta:` 줄에서 `@` 뒤의 단어를 ElastiCORE 가 읽지 않으면 3.0 코드(`elcore3`)에서 DSL 경고이고(`elcoreValidate -Pstrict` 는 실패), 경고는 필드와 가장 가까운 어노테이션을 짚어 줍니다(`[petstore] Category.description: @requird is not an annotation ElastiCORE reads - did you mean @required?`) - 단 `:` 나 `.` 가 든 이름(`@jpa:Version`, `@dto:...Mask(...)`), env.yml `annotations:` 가 선언한 이름, 자체 규칙 세트를 더한 프로젝트의 모든 단어(그 팀의 마커)는 예외입니다. `(` 를 닫지 않은 어노테이션도 DSL 경고입니다 - 그 인자는 읽히지 않습니다(`[shop] Product.name: @length( is not closed - its arguments are not read`). 따옴표 안의 괄호(`@pattern("^(A|B)$")`)는 해당하지 않습니다.
 
 ## 1. Entity Meta Annotations
 
@@ -16,6 +16,28 @@ Product:
   meta: entity @expose(pageSize=30)  # Controller 포함 전체 CRUD 생성, 검색 한 페이지 30 건 (적지 않으면 20)
 ```
 `@expose(30)`(2.x)도 같은 페이지 크기입니다. 다른 값과 함께 쓸 때는 이름을 붙여 씁니다: `@expose(pageSize=30, methods="...")`.
+
+#### @expose(maxPageSize=N) - 검색이 답하는 가장 큰 페이지
+> **Since: 3.0** (3.0.261203 다음 3.0 릴리스. 3.0 규칙엔진과 런타임 라이브러리의 `PageableObject`)
+> **동작:** v3 (JPA, MyBatis, MongoDB), Kotlin, layered/ddd/hexagonal · **안 됨:** 2.x-compatible output (output = 'v2'), 2.x generator (상한 없음)
+
+검색은 `pageSize` 를 **1000** 까지 받습니다. 그보다 크면 `pageSize` 가 1 보다 작을 때처럼 400 이고, 메시지는
+`pageSize must be at most 1000, not 5000` 입니다. 상한이 없을 때는 `POST /search {"pageSize":100000000}` 한 번으로
+테이블 전체를 읽을 수 있었고, 공개 검색은 계정도 필요 없습니다. `maxPageSize` 로 엔티티마다 다른 상한을 정합니다:
+```yaml
+AuditLog:
+  meta: entity @expose(pageSize=50, maxPageSize=200)   # 기본 50 건씩, 최대 200 건
+```
+- 상한은 검색 자신의 기본 페이지 크기보다 작아지지 않습니다: `@expose(2000)` 은 2000 까지 받으므로, `pageSize` 를
+  적지 않은 검색도 그대로 답합니다.
+- 검색 DTO 가 `maxPageSize()`(`PageableObject` 의 것을 덮어씀, 1000 이 아닐 때만 생성)로 상한을 말하고
+  `getPageable()` 이 검사하므로, JPA·MyBatis·MongoDB 와 검색 DTO 로 페이지를 넘기는 포트까지 모든 검색에 상한이 걸립니다.
+- `POST /export`(`methods="...,export"`)는 `maxPageSize` 보다 크지 않은 페이지로 행을 읽습니다. 내보내기 행 수 한도는 그대로입니다.
+- 1 이상의 정수가 아닌 값은 DSL 경고이고, 검색은 1000 을 유지합니다.
+- 런타임 라이브러리의 `io.elasticore.springboot3.dto.PageableObject`(env.yml 의 `interface.pageable`)를 쓰면 3.0 검색
+  DTO 는 모두 `maxPageSize()` 를 씁니다(1000 이어도). 인터페이스 자체에는 상한이 없어서, 그 위의 2.x 코드는 전처럼 페이지를 넘깁니다.
+- env.yml 에 자기 pageable 인터페이스를 지정한 프로젝트(`interface.pageable`, 런타임 라이브러리의 것이 아닌 것)는
+  그 인터페이스에서 상한을 정합니다. `maxPageSize` 는 생성되지 않습니다.
 
 #### @expose(methods="...") - Controller 가 제공할 엔드포인트
 > **Since: 3.0** (3.0.261105-rc10. 3.0 규칙엔진. 2.x 생성기는 읽지 않음)
@@ -709,6 +731,9 @@ roles: List<Role> @ManyToMany @cascade(ALL)
 # @OneToOne
 profile: UserProfile @OneToOne @cascade(ALL)
 
+# @OneToOne 의 반대쪽(VipProfile 에): 여기엔 컬럼이 없고, 키는 Customer.vipProfile 이 가짐
+customer: Customer @OneToOne(mappedBy="vipProfile")
+
 # @Embedded
 address: Address @Embedded
 
@@ -716,6 +741,22 @@ address: Address @Embedded
 # 이를 @relation(mappedBy="board") 로 보여 주지만, @relation 은 DSL 이 읽는 어노테이션이 아닙니다.
 ```
 cascade 타입: `ALL`, `PERSIST`, `MERGE`, `REMOVE`
+
+`@OneToOne(mappedBy="...")` 는 1:1 관계에서 키를 갖지 않는 쪽을 표시합니다. `mappedBy` 는 키를 가진 상대 엔티티의 필드
+(`Customer` 의 `vipProfile: VipProfile @OneToOne`)를 가리키므로, 두 쪽을 합쳐 컬럼은 하나입니다: `vip_profile_profile_id`.
+> **동작:** JPA v3 번들(Java·Kotlin, layered·DDD·헥사고날), MyBatis (mode: mybatis), MongoDB (mode: mongo) · **안 됨:** 2.x 호환 번들(`jpa-springboot`) - 지금도 양쪽에 컬럼을 만듭니다
+
+- v3 JPA 코드는 이쪽을 `@cascade` 는 그대로 두고 `@JoinColumn` 없이 `@OneToOne(mappedBy = "vipProfile")` 로 씁니다.
+  `vipProfile.getCustomer()` 는 `Customer` 의 컬럼으로 읽힙니다: `Customer.vipProfile` 로 저장하면 다시 읽을 때 customer 가 채워집니다.
+  `VipProfile.customer` 에만 넣은 값은 저장되지 않습니다 - 관계는 키를 가진 쪽에 넣으세요. 매퍼는 이쪽의 DTO 키(`customerCustomerId`)를 쓰지 않습니다.
+- MyBatis 는 상대 행을 그 컬럼으로 조인해 이쪽을 읽고, MongoDB 와 schema.yml 도 이 줄을 같은 뜻으로 읽습니다.
+  DDL 에도 이쪽 컬럼은 없습니다.
+- `mappedBy` 는 상대 엔티티의, 이쪽을 가리키며 키를 가진(자신의 `mappedBy`·`@joinBy` 가 없는) to-one 필드여야 합니다.
+  아니면 빌드가 DSL 경고를 내고
+  `[Shop] VipProfile.customer: @OneToOne(mappedBy="vipProfil") names no field of Customer; the field keeps a column of its own. ...`,
+  필드는 `mappedBy` 가 없는 것처럼 만들어집니다. 필수(`!`)인 반대쪽도 DSL 경고입니다: `NOT NULL` 을 걸 컬럼이 없습니다.
+- 3.1 전의 v3 JPA 코드는 이쪽에도 자기 컬럼(`customer_customer_id`)을 만들었고, `Customer.vipProfile` 로 저장하면 아무도 채우지
+  않았습니다. 그 컬럼은 이제 매핑되지 않습니다. 히스토리의 업그레이드 안내를 보세요.
 
 cascade 가 붙은 관계를 DTO 로 통째로 담으면(`member: QmMember @OneToOne @cascade(merge) @dtype(QmMemberDTO)`, 다른 도메인
 엔티티의 `List<...> @OneToMany @cascade`), 수정(DTO -> 엔티티) 때 요청이 보낸 행이 관계에 붙고 저장이 cascade 로 그 행까지
@@ -1276,6 +1317,7 @@ dto:
     meta: dto @searchable(entity=User, pageSize=25)
 ```
 pageSize 지정시 `PageableObject` 인터페이스 구현. 자동 생성 필드: `pageNumber`(기본0), `pageSize`(설정값), `sortCode`.
+요청의 `pageSize` 는 엔티티의 `@expose(maxPageSize=N)`, 없으면 1000 까지입니다 (3.0 코드. [@expose(maxPageSize=N)](#exposemaxpagesizen---검색이-답하는-가장-큰-페이지) 참고).
 엔티티의 도메인에 선언하세요: 검색 DTO 는 그 도메인에서만 검색됩니다. `entity` 가 다른 도메인에 있는 것은 `toSpec` 을 받지 못하고,
 빌드가 그렇게 알립니다(v3): `[search] OrderSearchDTO @searchable(entity=PurchaseOrder): PurchaseOrder is declared in domain 'shop', ... Declare OrderSearchDTO in domain 'shop'.`
 검색하는 필드(`@service` 엔티티의 검색 DTO 도 같습니다): 선언한 필드, 엔티티 자신의 필드는 그 필드에 `@search` 가 있을 때만, 엔티티가 `@extend` 로 상속한 필드는 어느 도메인이든 `@expose` 엔티티의 검색 DTO 에 같은 필드가 있을 때입니다 - 그래서 같은 부모를 상속한 다른 엔티티에 `@expose` 를 붙이면 그 필드들이 더해집니다. `@expose` 엔티티의 검색 DTO 는 모든 필드를 검색합니다. 부모의 필드를 빼려면 부모의 그 필드에 `@searchBypass` 를 적습니다. 그러면 `@expose` 의 것을 포함한 모든 검색 DTO 에서 빠집니다.
@@ -1356,7 +1398,7 @@ public java.util.Set<String> sortableProperties() {
   `elasticore-template-mongo` `ClubApi` / `ShopApi` 와 `elasticore-template-kt-mongo` `ClubApi`(MongoDB).
 
 ### 4.2.2 @search(words:...) - 여러 필드를 찾는 검색창 하나
-> **동작:** v3, Kotlin (JPA) · **안 됨:** MyBatis (mode: mybatis) - 경고 후 검색 안 함; 2.x-compatible output (output = 'v2') - 경고 후 속성을 뺌; 2.x generator (생성 안 됨)
+> **동작:** v3, Kotlin (JPA), MyBatis, MongoDB (Java, Kotlin) · **안 됨:** 2.x-compatible output (output = 'v2') - 경고 후 속성을 뺌; 2.x generator (생성 안 됨)
 검색 DTO 의 필드 하나에 들어온 글을 공백으로 나눕니다: 모든 단어가 찾아져야 하고, 각 단어는 적은 필드 중 어디에 있어도 됩니다.
 ```yaml
 dto:
@@ -1369,8 +1411,9 @@ dto:
 `sp = sp.and((r,q,c) -> io.elasticore.springboot3.mapper.Words.match(r, q, c, keyword, "name", "description", "category.name"));`
 - 단어마다 대소문자 무시 포함 검색이고 `%`·`_` 는 문자입니다 (`@search(like)` 와 같음). 앞의 다섯 단어를 찾고, `(50)` 이 글 길이를 막습니다.
 - 관계 경로(`category.name`)는 LEFT JOIN 이라 분류 없는 상품도 이름으로 찾아집니다. 컬렉션을 지나는 경로(`products.name`)는 단어마다 EXISTS 로 묻습니다: 단어가 서로 다른 멤버에 있어도 되고, 행은 한 번씩만 나옵니다.
+- MyBatis(매퍼 XML)와 MongoDB(리포지토리의 `Criteria`)도 같은 규칙으로 글을 나눕니다. MyBatis 는 단어마다 대략 `AND (LOWER(t.name) LIKE #{w} ESCAPE '!' OR ...)` 를 쓰고, 매퍼에 있는 조인을 지나며 컬렉션은 EXISTS 로 묻습니다; 조인한 행보다 먼 경로는 DSL 경고 후 빠집니다. 남는 경로가 없으면 빌드는 멈추지 않고 DSL 경고입니다(검색창이 아무것도 좁히지 않음). MongoDB 는 저장된 필드, 임베디드 값, 문서가 품은 멤버에 대한 대소문자 무시 정규식의 `$or` 들을 `$and` 로 씁니다; 참조를 지나는 경로(`category.name`)는 DSL 경고 후 빠집니다 - 문서에는 상대의 id 만 저장되기 때문입니다.
 - 엔티티의 문자 필드가 아닌 경로(`x is not text`, `Product has no field x`)는 DSL 경고 후 빠지고, 남는 경로가 없으면 빌드가 멈춥니다(모든 행에 맞게 되므로).
-- 검색 DTO 를 선언하면 `@expose` 가 만들던 것을 대신합니다: 화면이 보내는 다른 조건도 함께 적으세요. 런타임 클래스는 같은 버전의 `elasticore-springboot3`/`-4` 에 있습니다. Pet Store `WordsSearchCheck`, H2·PostgreSQL·Oracle·SQL Server 에서.
+- 검색 DTO 를 선언하면 `@expose` 가 만들던 것을 대신합니다: 화면이 보내는 다른 조건도 함께 적으세요. 런타임 클래스는 같은 버전의 `elasticore-springboot3`/`-4` 에 있습니다. Pet Store `WordsSearchCheck`(JPA), H2·PostgreSQL·Oracle·SQL Server 에서; MyBatis 펫스토어의 `ShopFlow` 와 `elasticore-template-ddd-mybatis` `DomainOnDatabase`, H2 와 `dbTest` 에서.
 
 ### 4.3 @searchBypass
 검색 DTO 생성시 해당 필드를 검색 조건에서 제외.
@@ -1618,7 +1661,7 @@ port:
 - `@fetchjoin`: 항상 함께 조회하는 연관 엔티티에 사용. count 쿼리에서 자동 제외됨.
 - `table.autoJoin=true` (env.yml): 모든 엔티티 참조 필드에 fetchjoin 자동 적용. 개별 지정 불필요.
 - `@cascade(ALL)`: 생명주기가 동일한 엔티티에만 사용. 대량 컬렉션에서는 성능 영향 고려.
-- `@pageable` / `@expose` pageSize: 과도한 값 설정시 메모리 사용량 증가.
+- `@pageable` / `@expose` pageSize: 과도한 값 설정시 메모리 사용량 증가. 요청은 한 페이지에 1000 건, 또는 `@expose(maxPageSize=N)` 까지만 받습니다 (3.0 코드).
 
 ### 검색 조건 선택
 - **정확한 코드/ID 검색**: `eq` 또는 `=` (기본값)

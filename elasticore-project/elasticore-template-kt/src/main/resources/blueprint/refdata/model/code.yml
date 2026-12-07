@@ -16,9 +16,9 @@ entity:
       country: string(2)
 
   # @readonly: read and searched over the API, written by the application's own code only -
-  # neither its controller nor its service has a write method.
+  # neither its controller nor its service has a write method. A search page holds 20, and 50 at most.
   Country:
-    meta: entity @expose(20) @readonly -- A country a case can be in
+    meta: entity @expose(pageSize=20, maxPageSize=50) @readonly -- A country a case can be in
     fields:
       isoCode: string(2) @id
       name: string(50)! @search(like)

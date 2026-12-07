@@ -367,6 +367,10 @@ public class ControllerBaseRules implements CodeRules {
                 ? String.format(kotlin ? "%s.Views.Read::class.java" : "%s.Views.Read.class", e.pkg("dto"))
                 : "null";
         String rowClass = kotlin ? row + "::class.java" : row + ".class";
+        // The export reads pages of its own size; under @expose(maxPageSize=N) a page is never larger than N,
+        // which the search answers.
+        Integer max = e.declaredMaxPageSize();
+        String size = max == null ? "size" : String.format(kotlin ? "minOf(size, %d)" : "Math.min(size, %d)", max);
         String of = String.format(
                 "%s.of(%s, %s, %s, %s)",
                 runtime, RuleText.quote(e.domainName()), RuleText.quote(e.getName()), rowClass, view);
@@ -391,7 +395,7 @@ public class ControllerBaseRules implements CodeRules {
             if (paged) {
                 m.append("            .pages(request, httpRequest, httpResponse) { page, size ->\n")
                         .append("                searchDTO.pageNumber = page\n")
-                        .append("                searchDTO.pageSize = size\n")
+                        .append(String.format("                searchDTO.pageSize = %s%n", size))
                         .append(String.format("                %s.findBySearch(searchDTO)%n", service))
                         .append("            }\n");
             } else {
@@ -419,7 +423,7 @@ public class ControllerBaseRules implements CodeRules {
                 m.append(String.format("        %s%n", of))
                         .append("                .pages(request, httpRequest, httpResponse, (page, size) -> {\n")
                         .append("                    searchDTO.setPageNumber(page);\n")
-                        .append("                    searchDTO.setPageSize(size);\n")
+                        .append(String.format("                    searchDTO.setPageSize(%s);%n", size))
                         .append(String.format("                    return %s.findBySearch(searchDTO);%n", service))
                         .append("                });\n");
             } else {
@@ -452,10 +456,17 @@ public class ControllerBaseRules implements CodeRules {
                             "[%s] @expose(schema=%s): schema is true or false; GET /schema/info is served.",
                             e.getName(), en.getValue()));
                 }
+            } else if ("maxPageSize".equalsIgnoreCase(key)) {
+                if (EntitySpec.maxPageSizeOf(java.util.Collections.singletonMap(key, en.getValue())) == null) {
+                    out.add(String.format(
+                            "[%s] @expose(maxPageSize=%s): maxPageSize is a whole number 1 or more; the search"
+                                    + " answers pages of up to %d.",
+                            e.getName(), en.getValue(), EntitySpec.DEFAULT_MAX_PAGE_SIZE));
+                }
             } else if (!"methods".equalsIgnoreCase(key) && !"pageSize".equalsIgnoreCase(key)) {
                 out.add(String.format(
-                        "[%s] @expose(%s=...): @expose takes pageSize=N, methods=\"...\" and schema=false; %s is"
-                                + " ignored.",
+                        "[%s] @expose(%s=...): @expose takes pageSize=N, maxPageSize=N, methods=\"...\" and"
+                                + " schema=false; %s is ignored.",
                         e.getName(), key, key));
             }
         }

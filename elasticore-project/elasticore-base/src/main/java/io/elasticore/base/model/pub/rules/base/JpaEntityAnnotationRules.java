@@ -218,4 +218,116 @@ public class JpaEntityAnnotationRules implements CodeRules {
     private String tableName(EntitySpec e) {
         return e.tableName();
     }
+
+    // ---- the inverse side of a one-to-one (@OneToOne(mappedBy="...")) ----
+
+    /**
+     * The side of a one-to-one that the other side holds: mapped by it, with
+     * no column of its own - as MyBatis, MongoDB and schema.yml read the
+     * line. After the relation (20), its join column (25) and @join (50),
+     * which the shared field rules write for every to-one, the 2.x way. A
+     * mappedBy that names no to-one of the other entity back to this one is
+     * said, and the field stays as it was.
+     */
+    @Rule(value = "v3-onetoone-mapped-by", order = 51)
+    void oneToOneMappedBy(EntitySpec e, FieldSpec f) {
+        String written = writtenMappedBy(f);
+        if (written == null) return;
+        String problem = backReferenceProblem(e.getName(), f.coreItemType(), written);
+        if (problem != null) {
+            warnMappedBy(e, f, written, problem);
+            return;
+        }
+        if (f.required() && WARNED_MAPPED_BY.add(e.domainClassName() + "." + e.getName() + "." + f.name() + "!")) {
+            io.elasticore.base.util.ConsoleLog.storeLog(
+                    "DSL_WARN",
+                    String.format(
+                            "[%s] %s.%s: a required (!) @OneToOne(mappedBy=\"%s\") is not enforced - this side has no"
+                                    + " column, the key is %s.%s's. Drop the !, or make %s.%s required.",
+                            e.domainClassName(),
+                            e.getName(),
+                            f.name(),
+                            written,
+                            f.coreItemType(),
+                            written,
+                            f.coreItemType(),
+                            written));
+        }
+        ctx(e).field(f)
+                .merge(AnnoCode.of("jakarta.persistence.OneToOne").val("mappedBy", written))
+                .removeAnnotation("jakarta.persistence.JoinColumn");
+    }
+
+    /**
+     * The mappedBy of a to-one this entity does not hold, when it names a
+     * to-one of the other entity that points back here and holds the key;
+     * null for any other field, and for a mappedBy that names none (the
+     * entity rule says that one, once).
+     */
+    public static String inverseOneToOne(EntitySpec e, FieldSpec f) {
+        String written = writtenMappedBy(f);
+        if (written == null) return null;
+        return backReferenceProblem(e.getName(), f.coreItemType(), written) == null ? written : null;
+    }
+
+    /** The mappedBy written on a to-one @OneToOne, trimmed; null when there is none. */
+    private static String writtenMappedBy(FieldSpec f) {
+        if (!f.isEntityRef() || f.isList() || !f.hasDsl("onetoone") || f.hasDsl("embedded")) return null;
+        String mappedBy = f.dslProperty("onetoone", "mappedBy");
+        if (mappedBy == null || mappedBy.trim().isEmpty()) return null;
+        return mappedBy.trim();
+    }
+
+    private static void warnMappedBy(EntitySpec e, FieldSpec f, String mappedBy, String problem) {
+        if (WARNED_MAPPED_BY.add(e.domainClassName() + "." + e.getName() + "." + f.name() + "=" + mappedBy)) {
+            io.elasticore.base.util.ConsoleLog.storeLog(
+                    "DSL_WARN",
+                    String.format(
+                            "[%s] %s.%s: @OneToOne(mappedBy=\"%s\") %s; the field keeps a column of its own. Name the"
+                                    + " %s field that holds the key (%s: %s @OneToOne).",
+                            e.domainClassName(),
+                            e.getName(),
+                            f.name(),
+                            mappedBy,
+                            problem,
+                            f.coreItemType(),
+                            mappedBy,
+                            e.getName()));
+        }
+    }
+
+    private static final java.util.Set<String> WARNED_MAPPED_BY =
+            java.util.Collections.synchronizedSet(new java.util.HashSet<String>());
+
+    /** Why mappedBy names no to-one of the target back to the entity, or null when it does. */
+    private static String backReferenceProblem(String entityName, String targetName, String mappedBy) {
+        io.elasticore.base.model.entity.Entity target;
+        try {
+            io.elasticore.base.ECoreModelContext mc = io.elasticore.base.model.core.BaseECoreModelContext.getContext();
+            target = mc == null || targetName == null
+                    ? null
+                    : mc.findModelComponent(targetName, io.elasticore.base.model.entity.Entity.class);
+        } catch (RuntimeException ex) {
+            target = null;
+        }
+        if (target == null) return "points at " + targetName + ", which is not an entity of the model";
+        Object found = target.getAllFieldListMap().get(mappedBy);
+        io.elasticore.base.model.entity.Field back = found instanceof io.elasticore.base.model.entity.Field
+                ? (io.elasticore.base.model.entity.Field) found
+                : null;
+        if (back == null) return "names no field of " + targetName;
+        io.elasticore.base.model.core.Annotation o2o = back.getAnnotation("onetoone");
+        if (back.getTypeInfo() == null
+                || back.getTypeInfo().isList()
+                || !entityName.equals(back.getTypeInfo().getBaseTypeName())) {
+            return "names " + targetName + "." + mappedBy + ", which is no to-one relation to " + entityName;
+        }
+        if ((o2o != null && o2o.getProperties() != null && o2o.getProperties().getProperty("mappedBy") != null)
+                || back.hasAnnotation("joinby")
+                || back.hasAnnotation("joinfield")
+                || back.hasAnnotation("embedded")) {
+            return "names " + targetName + "." + mappedBy + ", which holds no key column either";
+        }
+        return null;
+    }
 }

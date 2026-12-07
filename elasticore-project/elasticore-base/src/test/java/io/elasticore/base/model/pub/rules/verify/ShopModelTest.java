@@ -429,7 +429,7 @@ public class ShopModelTest {
         // What Spring MVC refuses before a controller runs: the runtime's one advice, imported.
         assertTrue(errors.contains("@Import(RequestShapeErrors.class)"), errors);
         // A service-side violation is said in the request's language, built-ins too.
-        assertTrue(errors.contains("String message = messages.violation(code + \".\" + field, v, v.getMessage());"), errors);
+        assertTrue(errors.contains("Map<String, Object> entry = messages.fieldError(v);"), errors);
         assertTrue(errors.contains("problem(HttpStatus.BAD_GATEWAY, \"upstream\", \"A called system failed\","), errors);
         // The codes those answers use are in the bundle a translator copies.
         assertTrue(bundle.contains("error.unreadable=The request body is missing or is not valid JSON."), bundle);
@@ -686,6 +686,8 @@ public class ShopModelTest {
         assertTrue(api.contains("import type { PtOrderDTO } from './PtOrderDTO';"), api);
         String support = read("src/main/ts/apiSupport.ts");
         assertTrue(support.contains("readonly fieldErrors: Record<string, string>"));
+        // The constraint's values of each fieldErrors entry (issue 398).
+        assertTrue(support.contains("readonly fieldValues: Record<string, Record<string, number | string>>"));
         // erasableSyntaxOnly: fields, not constructor parameter properties (TS1294) - the same public shape.
         assertTrue(
                 support.contains("    readonly status: number;") && support.contains("    readonly path: string;"),

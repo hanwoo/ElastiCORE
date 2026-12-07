@@ -129,7 +129,7 @@ entities:
       lastModifiedDate: Date @Column(name = "last_modified_date")
       catId: Long @Column(name = "cat_id") @Id @GeneratedValue
       name: string(100) @Column(name = "name", length = 100)
-      description: string @Column(name = "description")
+      description: string(1000) @Column(name = "description", length = 1000)
       sortOrder: Integer @Column(name = "sort_order")
       active: Boolean @Column(name = "active")
       parentCategory: Category @foreignKey(parent_category_cat_id) -- Category entity relationship
@@ -178,7 +178,7 @@ entities:
       categoryId: Long @Column(name = "category_id") @Id @GeneratedValue
       name: string(100) @Column(name = "name", length = 100)
       slug: string(100) @Column(name = "slug", length = 100)
-      description: string @Column(name = "description")
+      description: string(1000) @Column(name = "description", length = 1000)
       sortOrder: Integer @Column(name = "sort_order")
       parent: ContentCategory @foreignKey(parent_category_id) -- ContentCategory entity relationship
       children: List<ContentCategory> @relation(mappedBy="parent") -- List<ContentCategory> entity relationship
@@ -226,7 +226,7 @@ entities:
       code: string(10) @Column(name = "code", length = 10)
       name: string(100) @Column(name = "name", length = 100)
       nameInsensitive: string(100) @Column(name = "name_insensitive", length = 100)
-      description: string @Column(name = "description")
+      description: string(1000) @Column(name = "description", length = 1000)
       budget: BigDecimal @Column(name = "budget")
       headCount: Integer @Column(name = "head_count")
       maxCapacity: Integer @Column(name = "max_capacity")
@@ -540,6 +540,8 @@ enumeration:
     fields:
       code: string(2) @Column(name = "code", length = 2)
       name: string(30) @Column(name = "name", length = 30)
+      online: Boolean @Column(name = "online")
+      feePercent: Integer @Column(name = "fee_percent")
     enum:
       CREDIT_CARD: CC,Credit Card
       DEBIT_CARD: DC,Debit Card

@@ -35,7 +35,46 @@ public class MaskRoundTripTest {
             "      maskemail: \"@dto:" + MASK + "(value = io.elasticore.springboot3.mask.MaskType.EMAIL)\"",
             "      maskown: \"@dto:com.acme.rt.mask.Mask(com.acme.rt.mask.MaskType.NAME)\"",
             "      maskodd: \"@dto:" + MASK + "(io.elasticore.springboot3.mask.MaskType.PHONE.name())\"",
-            "      other: \"@dto:com.fasterxml.jackson.annotation.JsonInclude\"");
+            "      other: \"@dto:com.fasterxml.jackson.annotation.JsonInclude\"",
+            // Issue 355 and 392: options, a class of the project's own, a scope.
+            "      maskacct: \"@dto:" + MASK + "(value = io.elasticore.springboot3.mask.MaskType.DIGITS, tail = 4)\"",
+            "      masklist: \"@dto:" + MASK + "(value = io.elasticore.springboot3.mask.MaskType.PHONE,"
+                    + " scope = io.elasticore.springboot3.mask.MaskScope.LIST)\"",
+            "      maskaddr: \"@dto:" + MASK + "(using = com.acme.mask.AddressMask.class)\"",
+            "      maskunread: \"@dto:" + MASK + "(value = io.elasticore.springboot3.mask.MaskType.PHONE, head = 2)\"",
+            "      masknegative: \"@dto:" + MASK
+                    + "(value = io.elasticore.springboot3.mask.MaskType.DIGITS, tail = -1)\"",
+            "      maskusingvalue: \"@dto:" + MASK + "(value = io.elasticore.springboot3.mask.MaskType.NAME,"
+                    + " using = com.acme.mask.AddressMask.class)\"");
+
+    private static final String OPTIONS = String.join(
+            "\n",
+            "entity:",
+            "  MkMember:",
+            "    meta: entity @expose(20)",
+            "    fields:",
+            "      memberId: long @id @sequence",
+            "      name: string(50)! @search(like)",
+            "      phone: string(20) @env:maskphone",
+            "      account: string(30) @env:maskacct",
+            "      tel: string(20) @env:masklist",
+            "      address: string(100) @env:maskaddr",
+            "      mobile: string(20) @env:maskunread",
+            "      card: string(30) @env:masknegative",
+            "      nick: string(30) @env:maskusingvalue",
+            "");
+
+    private static String javaKeep(String field, String getter) {
+        String setter = "set" + getter.substring(3);
+        return "if (entity." + getter + "() != null && io.elasticore.springboot3.mask.Masks.of(dto.getClass(), \""
+                + field + "\").apply(entity." + getter + "()).equals(dto." + getter + "())) dto." + setter
+                + "(entity." + getter + "());";
+    }
+
+    private static String kotlinKeep(String field) {
+        return "entity." + field + "?.let { if (io.elasticore.springboot3.mask.Masks.of(dto.javaClass, \"" + field
+                + "\").apply(it) == dto." + field + ") dto." + field + " = it }";
+    }
 
     private static String model(boolean encrypt) {
         return String.join(
@@ -190,6 +229,68 @@ public class MaskRoundTripTest {
         assertFalse(update.contains("io.elasticore.springboot3"), update);
         assertTrue(
                 found(project, "MkMemberDTO.java").contains("@com.acme.rt.mask.Mask(com.acme.rt.mask.MaskType.PHONE)"));
+    }
+
+    /**
+     * Issues 355 and 392: an annotation with more than the constant is compared through the runtime's function of the
+     * DTO field's own annotation - whatever its scope, since a row of a list sent back carries masked text - while
+     * {@code @Mask(MaskType.X)} keeps today's line. An option the shape does not read, or a negative number, is a
+     * warning; the build goes on.
+     */
+    @Test
+    public void anAnnotationWithOptionsIsComparedThroughTheRuntimesFunction() throws Exception {
+        String[] log = new String[1];
+        File project = run("layered", "java", "jpa", OPTIONS, null, log);
+        String core = found(project, "MkMemberCoreService.java");
+        String update = method(core, "public MkMemberDTO update(");
+        assertTrue(update.contains(JAVA_PHONE), update);
+        for (String[] f : new String[][] {
+            {"account", "getAccount"},
+            {"tel", "getTel"},
+            {"address", "getAddress"},
+            {"mobile", "getMobile"},
+            {"card", "getCard"},
+            {"nick", "getNick"}
+        }) {
+            assertTrue(update.contains(javaKeep(f[0], f[1])), f[0] + "\n" + update);
+        }
+        assertEquals(1, occurrences(core, "MaskType."), core);
+        assertFalse(log[0].contains("names no MaskType constant"), log[0]);
+        // Said, not failed: an option the shape does not read, a negative number, a shape a class replaces.
+        assertTrue(log[0].contains("MkMember.mobile") && log[0].contains("head changes nothing"), log[0]);
+        assertTrue(log[0].contains("MkMember.card") && log[0].contains("tail = -1 is negative"), log[0]);
+        assertTrue(
+                log[0].contains("MkMember.nick") && log[0].contains("value changes nothing: using names a class"),
+                log[0]);
+        assertFalse(
+                log[0].contains("MkMember.account")
+                        || log[0].contains("MkMember.tel")
+                        || log[0].contains("MkMember.address"),
+                log[0]);
+        // The DTO carries the annotation as written.
+        assertTrue(found(project, "MkMemberDTO.java")
+                .contains("@io.elasticore.springboot3.mask.Mask(using = com.acme.mask.AddressMask.class)"));
+
+        project = run("layered", "kotlin", "jpa", OPTIONS, null, log);
+        core = found(project, "MkMemberCoreService.kt");
+        update = method(core, "open fun update(");
+        assertTrue(update.contains(KOTLIN_PHONE), update);
+        for (String f : new String[] {"account", "tel", "address"}) {
+            assertTrue(update.contains(kotlinKeep(f)), f + "\n" + update);
+        }
+        // Kotlin names a class X::class: the line env.yml writes the Java way is rewritten.
+        String dto = found(project, "MkMemberDTO.kt");
+        assertTrue(dto.contains("@io.elasticore.springboot3.mask.Mask(using = com.acme.mask.AddressMask::class)"), dto);
+        assertFalse(dto.contains(".class"), dto);
+
+        for (String mode : new String[] {"mybatis", "mongo"}) {
+            project = run("layered", "java", mode, OPTIONS, null, log);
+            update = method(found(project, "MkMemberCoreService.java"), "public MkMemberDTO update(");
+            assertTrue(update.contains(javaKeep("tel", "getTel")), mode + "\n" + update);
+        }
+        project = run("hexagonal", "java", "jpa", OPTIONS, null, log);
+        update = method(found(project, "MkMemberCoreService.java"), "public MkMemberDTO update(");
+        assertTrue(update.contains(javaKeep("account", "getAccount")), update);
     }
 
     /** Without a masked field the update is what it was: no line, no comment. */

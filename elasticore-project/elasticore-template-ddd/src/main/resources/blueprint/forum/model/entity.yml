@@ -5,7 +5,7 @@ enumeration:
       code:  string(1) @code
       label: string(20)
     enum:
-      USER:      U, User
+      MEMBER:    U, Member    # not USER: user is a level of @access, and a role of that name cannot be named there
       MODERATOR: M, Moderator
       ADMIN:     A, Admin
 
@@ -40,7 +40,7 @@ entity:
       email:    string(100)! @login @unique @search(eq)
       password: string(255)! @password
       nickname: string(30)!
-      role:     MemberRole @default(MemberRole.USER) @access(admin)
+      role:     MemberRole @default(MemberRole.MEMBER) @access(admin)
 
   # A topic: anyone reads it, a member writes one - and owns it - and its author or a moderator edits it;
   # only its author deletes it.

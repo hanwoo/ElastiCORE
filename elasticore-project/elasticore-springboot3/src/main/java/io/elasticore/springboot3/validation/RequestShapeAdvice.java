@@ -38,7 +38,6 @@ import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import java.lang.reflect.Method;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeSet;
@@ -154,9 +153,9 @@ public class RequestShapeAdvice {
         List<String> errors = new ArrayList<String>();
         List<Map<String, Object>> fieldErrors = new ArrayList<Map<String, Object>>();
         for (FieldError f : ex.getBindingResult().getFieldErrors()) {
-            String message = messages.text(f);
-            errors.add(f.getField() + ": " + message);
-            fieldErrors.add(fieldError(f.getField(), f.getCode(), message));
+            Map<String, Object> entry = messages.fieldError(f);
+            errors.add(f.getField() + ": " + entry.get("message"));
+            fieldErrors.add(entry);
         }
         for (org.springframework.validation.ObjectError g : ex.getBindingResult().getGlobalErrors()) {
             errors.add(messages.text(g));
@@ -176,16 +175,17 @@ public class RequestShapeAdvice {
                 String[] codes = e.getCodes();
                 String code = codes == null || codes.length == 0 ? null
                         : codes[0].indexOf('.') < 0 ? codes[0] : codes[0].substring(0, codes[0].indexOf('.'));
-                String message = parameterMessage(r, e);
+                Object violation = violationOf(r, e);
+                String message = messages.textOf(e, violation);
                 errors.add(field + ": " + message);
-                fieldErrors.add(fieldError(field, code, message));
+                fieldErrors.add(messages.fieldError(field, code, message, violation));
             }
         }
         for (ParameterErrors r : ex.getBeanResults()) {
             for (FieldError f : r.getFieldErrors()) {
-                String message = messages.text(f);
-                errors.add(f.getField() + ": " + message);
-                fieldErrors.add(fieldError(f.getField(), f.getCode(), message));
+                Map<String, Object> entry = messages.fieldError(f);
+                errors.add(f.getField() + ": " + entry.get("message"));
+                fieldErrors.add(entry);
             }
         }
         return invalid(errors, fieldErrors);
@@ -239,15 +239,6 @@ public class RequestShapeAdvice {
         return ResponseEntity.status(ex.getStatusCode()).headers(ex.getHeaders()).body(body);
     }
 
-    /**
-     * A parameter's message: its codes (Min.page, Min ...), then the
-     * built-in message in the request's language - the violation behind it
-     * is reachable from Spring Framework 6.2 - then its default.
-     */
-    private String parameterMessage(ParameterValidationResult result, MessageSourceResolvable error) {
-        return messages.textOf(error, violationOf(result, error));
-    }
-
     /** The name the client sent the value under: @RequestParam("page"), else the parameter's own name. */
     private static String parameterName(MethodParameter parameter) {
         RequestParam param = parameter.getParameterAnnotation(RequestParam.class);
@@ -279,10 +270,29 @@ public class RequestShapeAdvice {
         }
     }
 
-    private static Object violationOf(ParameterValidationResult result, MessageSourceResolvable error) {
-        if (UNWRAP == null) return null;
+    /** jakarta.validation.ConstraintViolation, named only where Bean Validation is there; else null. */
+    private static final Class<?> VIOLATION = violationType();
+
+    private static Class<?> violationType() {
         try {
-            return UNWRAP.invoke(result, error, Object.class);
+            return Class.forName(
+                    "jakarta.validation.ConstraintViolation", false, RequestShapeAdvice.class.getClassLoader());
+        } catch (ClassNotFoundException | LinkageError none) {
+            return null;
+        }
+    }
+
+    /**
+     * The ConstraintViolation behind a parameter's error - reachable from
+     * Spring Framework 6.2; null before. A parameter's message is said by its
+     * codes (Min.page, Min ...), then the built-in message in the request's
+     * language, then its default; its values are the violation's.
+     * Asked for by its own type: Spring refuses any other (Object included).
+     */
+    private static Object violationOf(ParameterValidationResult result, MessageSourceResolvable error) {
+        if (UNWRAP == null || VIOLATION == null) return null;
+        try {
+            return UNWRAP.invoke(result, error, VIOLATION);
         } catch (Exception | LinkageError notThere) {
             return null;
         }
@@ -292,7 +302,7 @@ public class RequestShapeAdvice {
         List<String> errors = new ArrayList<String>();
         errors.add(field + ": " + message);
         List<Map<String, Object>> fieldErrors = new ArrayList<Map<String, Object>>();
-        fieldErrors.add(fieldError(field, code, message));
+        fieldErrors.add(messages.fieldError(field, code, message, null));
         return invalid(errors, fieldErrors);
     }
 
@@ -301,14 +311,6 @@ public class RequestShapeAdvice {
         body.setProperty("errors", errors);
         body.setProperty("fieldErrors", fieldErrors);
         return body;
-    }
-
-    private static Map<String, Object> fieldError(String field, String code, String message) {
-        Map<String, Object> e = new LinkedHashMap<String, Object>();
-        e.put("field", field);
-        e.put("code", code);
-        e.put("message", message);
-        return e;
     }
 
     private ProblemDetail problem(HttpStatus status, String code, String title, String detail) {

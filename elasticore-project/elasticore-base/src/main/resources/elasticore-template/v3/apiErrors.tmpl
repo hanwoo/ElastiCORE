@@ -24,7 +24,6 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -188,17 +187,18 @@ public class ${className} {
      * which field was wrong or the message the DSL gave it.
      *
      * "errors" is the readable list; "fieldErrors" says each one as data -
-     * field, constraint code (NotNull, Size ...) and message - so a client can
-     * put the message next to the input it is about.
+     * field, constraint code (NotNull, Size ...), message and the constraint's
+     * values ({"max": 50}) - so a client can put the message next to the input
+     * it is about, or say it in its own words.
      */
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ProblemDetail invalidBody(MethodArgumentNotValidException ex) {
         List<String> errors = new ArrayList<>();
         List<Map<String, Object>> fieldErrors = new ArrayList<>();
         for (FieldError f : ex.getBindingResult().getFieldErrors()) {
-            String message = messages.text(f);
-            errors.add(f.getField() + ": " + message);
-            fieldErrors.add(fieldError(f.getField(), f.getCode(), message));
+            Map<String, Object> entry = messages.fieldError(f);
+            errors.add(f.getField() + ": " + entry.get("message"));
+            fieldErrors.add(entry);
         }
         ex.getBindingResult().getGlobalErrors().forEach(g -> errors.add(messages.text(g)));
         ProblemDetail body = problem(HttpStatus.BAD_REQUEST, "invalid", "Invalid request", String.join("; ", errors));
@@ -212,26 +212,16 @@ public class ${className} {
         List<String> errors = new ArrayList<>();
         List<Map<String, Object>> fieldErrors = new ArrayList<>();
         for (ConstraintViolation<?> v : ex.getConstraintViolations()) {
-            String field = v.getPropertyPath().toString();
-            String code = v.getConstraintDescriptor().getAnnotation().annotationType().getSimpleName();
             // Translated by the same key a @Valid error is: <Constraint>.<field> (Size.lines);
             // a built-in message no one translated is said again in the request's language.
-            String message = messages.violation(code + "." + field, v, v.getMessage());
-            errors.add(field + ": " + message);
-            fieldErrors.add(fieldError(field, code, message));
+            Map<String, Object> entry = messages.fieldError(v);
+            errors.add(entry.get("field") + ": " + entry.get("message"));
+            fieldErrors.add(entry);
         }
         ProblemDetail body = problem(HttpStatus.BAD_REQUEST, "invalid", "Invalid request", String.join("; ", errors));
         body.setProperty("errors", errors);
         body.setProperty("fieldErrors", fieldErrors);
         return body;
-    }
-
-    private static Map<String, Object> fieldError(String field, String code, String message) {
-        Map<String, Object> e = new LinkedHashMap<>();
-        e.put("field", field);
-        e.put("code", code);
-        e.put("message", message);
-        return e;
     }
 
     /**

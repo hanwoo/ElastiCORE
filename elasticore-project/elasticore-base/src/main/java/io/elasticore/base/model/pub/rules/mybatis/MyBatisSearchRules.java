@@ -17,12 +17,14 @@ import static io.elasticore.base.model.pub.rules.Ctx.ctx;
  * (MapperSpecRules): which fields search, by what, under which property. One
  * line each in the "search" block, as tab-separated words - the operator, the
  * entity path, the search DTO property and the value's type - which
- * MyBatisMapperRules turns into SQL once it knows the entity's columns.
+ * MyBatisMapperRules turns into SQL once it knows the entity's columns. A
+ * condition the search DTO derived (no @search of the field's own) has a
+ * fifth word, "derived" (isDerived); a reader drops it with words().
  *
  * Operators: eq, ne, gt, ge, lt, le; like (contains), ilike (contains,
  * ignoring case), ieq (equal ignoring case); prefix, iprefix, suffix,
  * isuffix; in; between (a From/To pair); isnull (an xEmpty yes or no); auto
- * (like when the value carries a %, equal otherwise).
+ * (like when the value carries a %, equal otherwise); words (WORDS).
  */
 public class MyBatisSearchRules implements CodeRules {
 
@@ -33,7 +35,11 @@ public class MyBatisSearchRules implements CodeRules {
     void field(EntitySpec e, FieldSpec f) {
         // A condition the search DTO rule derived counts as declared, as in the mapper.
         String derived = f.derivedSearch();
-        if (!f.hasDsl("search") && !f.hasDslAny("searchable", "s", "srch", "filter") && derived == null) return;
+        boolean searched = f.hasDsl("search") || f.hasDslAny("searchable", "s", "srch", "filter");
+        if (!searched && derived == null) return;
+        // A relation's id the search DTO flattened carries an @searchable(eq) of the generator's: written only
+        // when the relation carries a @search of its own.
+        boolean written = searched && !f.flattenedUnsearched();
         // As in the mapper: the search DTO dropped it for its flattened id.
         if (SearchDtoBaseRules.searchedByItsFlattenedId(f)) return;
         if (SearchDtoBaseRules.flattensAReferenceById(e, f)) return;
@@ -41,17 +47,33 @@ public class MyBatisSearchRules implements CodeRules {
         // A @formula is JPA's SELECT expression, not a column of the table:
         // MyBatis cannot search by it. Left out of the conditions, it also
         // does not count as one, so an update by condition naming only it is
-        // refused rather than run on every row.
+        // refused rather than run on every row. Said only for a @search the
+        // developer wrote: a condition @expose derived asks nothing of them
+        // (issue 408).
         if (f.hasDsl("formula")) {
-            SourceCode.dslWarnOnce(String.format("[%s] %s.%s: a @formula field is not searched under mode: mybatis"
-                    + " - it is not a column of the table.", e.domainClassName(), e.getName(), f.name()));
+            if (written) {
+                SourceCode.dslWarnOnce(String.format(
+                        "[%s] %s.%s: a @formula field is not searched under mode: %s" + " - it is not a %s.",
+                        e.domainClassName(),
+                        e.getName(),
+                        f.name(),
+                        mode(e),
+                        MONGO.equals(mode(e)) ? "value of the document" : "column of the table"));
+            }
             return;
         }
-        if (SearchDtoBaseRules.wordsOf(f) != null) {
-            SourceCode.dslWarnOnce(String.format(
-                    "[%s] %s.%s: @search(words: ...) is not searched under mode: mybatis"
-                            + " - the 3.0 JPA code (Java, Kotlin) searches by it.",
-                    e.domainClassName(), e.getName(), f.name()));
+        // "@search(words: a, b.c)": one line, its paths joined by commas; the mapper XML
+        // (MyBatisMapperRules) and the MongoDB Criteria (MongoRepositoryRules) resolve each (issue 410).
+        java.util.List<String> words = SearchDtoBaseRules.wordsOf(f);
+        if (words != null) {
+            if (!words.isEmpty()) {
+                c.line(BLOCK, "%s\t%s\t%s\t%s", WORDS, String.join(",", words), f.name(), "String");
+                // 3.0 left it out under MyBatis and MongoDB: elcoreMigrationCheck names it (issue 406).
+                io.elasticore.base.model.pub.rules.UpgradeNotes.record(
+                        io.elasticore.base.model.pub.rules.UpgradeNotes.Kind.WORDS_SEARCH,
+                        "[" + e.domainClassName() + "] " + e.getName() + "." + f.name(),
+                        mode(e) + "\t" + String.join(", ", words));
+            }
             return;
         }
 
@@ -104,13 +126,57 @@ public class MyBatisSearchRules implements CodeRules {
         if ("in".equals(op) && !f.isList()) op = "eq";
         if (f.isList()) {
             if (!"in".equals(op)) {
-                SourceCode.dslWarnOnce(String.format("[%s] %s.%s: a search on one element of a collection is not"
-                        + " written for MyBatis; the condition is left out.", e.domainClassName(), e.getName(), f.name()));
+                if (written) {
+                    SourceCode.dslWarnOnce(String.format(
+                            "[%s] %s.%s: a search on one element of a collection is not"
+                                    + " written for %s; the condition is left out.",
+                            e.domainClassName(), e.getName(), f.name(), MONGO.equals(mode(e)) ? "MongoDB" : "MyBatis"));
+                }
                 return;
             }
         }
         String type = f.isList() ? f.coreItemType() : f.typeName();
-        c.line(BLOCK, "%s\t%s\t%s\t%s", op, path, prop, type);
+        if (written) {
+            c.line(BLOCK, "%s\t%s\t%s\t%s", op, path, prop, type);
+        } else {
+            // Marked, so that a mapper which cannot apply it leaves it out without a word (isDerived).
+            c.line(BLOCK, "%s\t%s\t%s\t%s\t%s", op, path, prop, type, DERIVED);
+        }
+    }
+
+    /**
+     * The setting of a search DTO's spec that names the mode its conditions are read for - "mybatis" or "mongo" -
+     * which the warnings name. Set by the generator; MyBatis when it is not set.
+     */
+    public static final String MODE = "elasticore.searchMode";
+
+    static final String MONGO = "mongo";
+
+    /** The mode the conditions are read for: "mongo", or "mybatis". */
+    static String mode(EntitySpec e) {
+        return MONGO.equals(e.config(MODE)) ? MONGO : "mybatis";
+    }
+
+    /**
+     * The operator of {@code @search(words: ...)}: its path is the fields, joined by commas, each word of the text
+     * is looked for in - an AND over the words of an OR over the fields, as the JPA code's Words.match.
+     */
+    public static final String WORDS = "words";
+
+    /** The fifth word of a condition @expose derived, not the developer's @search (issue 408). */
+    public static final String DERIVED = "derived";
+
+    /**
+     * Whether a condition of the "search" block was derived (@expose) rather than written: a mapper that cannot apply
+     * a derived one leaves it out without a warning - the developer wrote nothing to change.
+     */
+    public static boolean isDerived(String[] condition) {
+        return condition.length > 4 && DERIVED.equals(condition[4]);
+    }
+
+    /** A condition as its four words - operator, path, property, type - without the derived mark. */
+    public static String[] words(String[] condition) {
+        return condition.length == 4 ? condition : java.util.Arrays.copyOf(condition, 4);
     }
 
     /**

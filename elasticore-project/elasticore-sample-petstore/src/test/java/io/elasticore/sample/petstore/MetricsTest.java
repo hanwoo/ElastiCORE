@@ -68,7 +68,7 @@ class MetricsTest {
                 Map<String, Object> expression = (Map<String, Object>) m.get("expression");
                 // The portable form: a metric is always in the Ossie language.
                 String sql = (String) expression.get("sql");
-                assertThat(expression).as((String) m.get("name")).containsKey("sql").doesNotContainKey("dialects");
+                assertThat(expression).as((String) m.get("name")).containsKey("sql").doesNotContainKey("nonportable_dialects");
                 measured.put((String) m.get("name"), run(sql, (String) ds.get("source")));
             }
         }

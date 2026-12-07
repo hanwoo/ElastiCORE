@@ -455,10 +455,10 @@ datasets:
         expression:
           sql: "role"
         datatype: String
-        ai_context: "Codes: U = User, M = Moderator, A = Admin"
+        ai_context: "Codes: U = Member, M = Moderator, A = Admin"
         nonportable_extensions:
           - vendor_name: ELASTICORE
-            data: {"enumeration": "MemberRole", "codes": {"U": "User", "M": "Moderator", "A": "Admin"}}
+            data: {"enumeration": "MemberRole", "codes": {"U": "Member", "M": "Moderator", "A": "Admin"}}
     nonportable_extensions:
       - vendor_name: ELASTICORE
         data: {"entity": "Member", "domain": "forum", "owner": "memberId", "access": {"*": "admin", "create": "none", "read": "owner", "update": "owner"}, "omitted_columns": ["password"]}

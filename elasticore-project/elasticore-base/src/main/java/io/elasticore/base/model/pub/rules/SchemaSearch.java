@@ -19,11 +19,13 @@ import java.util.Map;
  * The properties are the search DTO's own decision (SearchDtoBaseRules.properties), recorded as it was written.
  * JPA's mapper (toSpec) applies that decision as it is. Under MyBatis and MongoDB the query is written from the
  * conditions MyBatisSearchRules reads off the same search DTO, as the mapper XML and the repository resolve them:
- * a property without such a condition searches by nothing there, and says op null - {@code @search(words: ...)},
- * one element of a list, a large value searched by anything but text (MyBatis), a {@code @formula}. The build says
- * each of those already (DSL_WARN).
+ * a property without such a condition searches by nothing there, and says op null - one element of a list, a large
+ * value searched by anything but text (MyBatis), a {@code @formula}, a {@code @search(words: ...)} none of whose
+ * fields the query reaches. The build says each of those already (DSL_WARN).
  */
 public final class SchemaSearch {
+
+    private static final java.util.regex.Pattern COMMA = java.util.regex.Pattern.compile(",");
 
     private SchemaSearch() {}
 
@@ -111,9 +113,13 @@ public final class SchemaSearch {
         Object field;
         String op;
         if (p.kind() == SearchProperty.Kind.WORDS) {
-            // The fields each word is looked for in; only JPA's mapper looks (Words).
-            field = new ArrayList<String>(p.words());
-            op = applied == null ? "words" : null;
+            // The fields each word is looked for in: JPA's mapper (Words) looks in all of them, a MyBatis or
+            // MongoDB query in those it reaches (issue 410) - none, and the property searches by nothing there.
+            String[] cond = applied == null ? null : applied.get(p.name());
+            field = cond == null
+                    ? new ArrayList<String>(p.words())
+                    : new ArrayList<String>(java.util.Arrays.asList(COMMA.split(cond[1])));
+            op = applied == null || cond != null ? "words" : null;
         } else if (applied == null) {
             field = declaredField(p);
             op = jpaOperator(p);

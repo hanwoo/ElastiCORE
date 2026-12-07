@@ -2,6 +2,7 @@ package io.elasticore.gradle;
 
 import org.gradle.testkit.runner.BuildResult;
 import org.gradle.testkit.runner.GradleRunner;
+import org.gradle.testkit.runner.TaskOutcome;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -49,8 +50,8 @@ public class ElastiCorePluginTest {
         // TypeScript is a second output, not a language to choose, so its
         // task is registered always - running it stays opt-in.
         assertTrue(output.contains("elcore3ts "), output);
-        // And the check before a 2.x project moves, run only when asked.
-        assertTrue(output.contains("elcoreMigrationCheck - Reports what the first 3.0 build"), output);
+        // And the check before a project moves (2.x -> 3.0, 3.0 -> 3.1), run only when asked.
+        assertTrue(output.contains("elcoreMigrationCheck - Reports what the next build would do"), output);
         // And the check for CI.
         assertTrue(output.contains("elcoreValidate - Checks the DSL"), output);
     }
@@ -690,6 +691,129 @@ public class ElastiCorePluginTest {
         String output = run("compileJava", "--dry-run").getOutput();
 
         assertTrue(!output.contains(":elcore"), output);
+    }
+
+    @Test
+    @DisplayName("the DSL files are the generation tasks' inputs, without the files generation writes there")
+    public void theBlueprintIsWatched() throws IOException {
+        writeSettings("single", "app");
+        moduleBuild("app");
+        write("src/main/resources/blueprint/env.yml", "namespace: {}\n");
+        write("src/main/resources/blueprint/shop/model/entity.yml", "entity: {}\n");
+        write("src/main/resources/blueprint/shop/env.yaml", "x: 1\n");
+        write("src/main/resources/blueprint/schema.yml", "written: by generation\n");
+        write("src/main/resources/blueprint/semantic_model.yml", "written: by generation\n");
+        write("src/main/resources/blueprint/elasticore-dsl-guide.md", "# copied by generation\n");
+        write("app/src/main/resources/blueprint/order/model/entity.yml", "entity: {}\n");
+        writeBuild(
+                "plugins { id 'io.elasticore' }",
+                "elasticore { modules = ['.', 'app'] }",
+                // The generator's classpath is an input too; a jar named here keeps it off any repository.
+                "dependencies { elasticore files('elasticore-base.jar') }",
+                "tasks.register('reportInputs') {\n"
+                        + "    doLast {\n"
+                        + "        ['elcore', 'elcore3', 'elcore3ts'].each { n ->\n"
+                        + "            def t = tasks.getByName(n)\n"
+                        + "            def names = t.inputs.files.files.collect { projectDir.toPath().relativize(it.toPath())"
+                        + ".toString().replace('\\\\', '/') }.findAll { it.contains('/blueprint/') }.sort()\n"
+                        + "            println '<<<' + n + ':' + t.outputs.hasOutput + ':' + names.join(',') + '>>>'\n"
+                        + "        }\n"
+                        + "    }\n"
+                        + "}");
+
+        String output = run("reportInputs").getOutput();
+
+        String files = "app/src/main/resources/blueprint/order/model/entity.yml,"
+                + "src/main/resources/blueprint/env.yml,"
+                + "src/main/resources/blueprint/shop/env.yaml,"
+                + "src/main/resources/blueprint/shop/model/entity.yml";
+        for (String task : new String[] {"elcore", "elcore3", "elcore3ts"}) {
+            // No outputs: the task still runs every time, as it did.
+            assertTrue(output.contains("<<<" + task + ":false:" + files + ">>>"), output);
+        }
+    }
+
+    @Test
+    @DisplayName("the reload trigger is touched when the classes or resources change, and only then")
+    public void theReloadTriggerFollowsTheBuild() throws IOException {
+        writeSettings("single");
+        writeBuild("plugins { id 'io.elasticore'; id 'java' }", "elasticore { generateBeforeCompile = false }");
+        write("src/main/java/demo/A.java", "package demo; public class A {}\n");
+        Path trigger = projectDir.resolve("build/elasticore/reload/" + ElastiCorePlugin.RELOAD_TRIGGER);
+
+        BuildResult first = run("classes");
+        assertEquals(TaskOutcome.SUCCESS, first.task(":elcoreReloadTrigger").getOutcome());
+        assertTrue(Files.exists(trigger));
+
+        BuildResult unchanged = run("classes");
+        assertEquals(
+                TaskOutcome.UP_TO_DATE, unchanged.task(":elcoreReloadTrigger").getOutcome());
+
+        write("src/main/java/demo/A.java", "package demo; public class A { int x; }\n");
+        assertEquals(
+                TaskOutcome.SUCCESS, run("classes").task(":elcoreReloadTrigger").getOutcome());
+
+        write("src/main/resources/application.yml", "a: 1\n");
+        assertEquals(
+                TaskOutcome.SUCCESS, run("classes").task(":elcoreReloadTrigger").getOutcome());
+    }
+
+    @Test
+    @DisplayName("a guide copied into the blueprint does not touch the reload trigger; a class still does")
+    public void theReloadTriggerLeavesTheCopiedGuidesOut() throws IOException {
+        writeSettings("single");
+        writeBuild("plugins { id 'io.elasticore'; id 'java' }", "elasticore { generateBeforeCompile = false }");
+        write("src/main/java/demo/A.java", "package demo; public class A {}\n");
+        write("src/main/resources/blueprint/elasticore-rule-guide.md", "# copied by generation\n");
+        write("src/main/resources/blueprint/elasticore-guide-index.md", "# index\n");
+        write("src/main/resources/blueprint/shop/model/entity.yml", "entity: {}\n");
+        assertEquals(
+                TaskOutcome.SUCCESS, run("classes").task(":elcoreReloadTrigger").getOutcome());
+
+        // The guides written again, as generation and processResources do on every build.
+        write("src/main/resources/blueprint/elasticore-rule-guide.md", "# copied by generation, again\n");
+        write("src/main/resources/blueprint/elasticore-guide-index.md", "# index, again\n");
+        BuildResult guides = run("classes");
+        assertEquals(TaskOutcome.SUCCESS, guides.task(":processResources").getOutcome());
+        assertEquals(TaskOutcome.UP_TO_DATE, guides.task(":elcoreReloadTrigger").getOutcome());
+
+        // Everything else still counts: a class, a blueprint model file.
+        write("src/main/java/demo/A.java", "package demo; public class A { int x; }\n");
+        assertEquals(
+                TaskOutcome.SUCCESS, run("classes").task(":elcoreReloadTrigger").getOutcome());
+        write("src/main/resources/blueprint/shop/model/entity.yml", "entity: { }\n");
+        assertEquals(
+                TaskOutcome.SUCCESS, run("classes").task(":elcoreReloadTrigger").getOutcome());
+    }
+
+    @Test
+    @DisplayName("in a multi-module build every module's trigger follows every module's classes")
+    public void theReloadTriggerFollowsEveryModule() throws IOException {
+        writeSettings("multi", "core", "app");
+        write("core/build.gradle", "plugins { id 'java' }\n");
+        write("app/build.gradle", "plugins { id 'java' }\ndependencies { implementation project(':core') }\n");
+        writeBuild("plugins { id 'io.elasticore' }", "elasticore { generateBeforeCompile = false }");
+        write("core/src/main/java/demo/Core.java", "package demo; public class Core {}\n");
+        write("app/src/main/java/demo/App.java", "package demo; public class App { Core core; }\n");
+        Path appTrigger = projectDir.resolve("app/build/elasticore/reload/" + ElastiCorePlugin.RELOAD_TRIGGER);
+
+        run("classes");
+        String before = new String(Files.readAllBytes(appTrigger), StandardCharsets.UTF_8);
+
+        // A change in core alone - the application module's classes stay as they were.
+        write("core/src/main/java/demo/Core.java", "package demo; public class Core { int x; }\n");
+        BuildResult changed = run("classes");
+        assertEquals(TaskOutcome.SUCCESS, changed.task(":elcoreReloadTrigger").getOutcome());
+        assertTrue(!before.equals(new String(Files.readAllBytes(appTrigger), StandardCharsets.UTF_8)));
+
+        // A module that applies the plugin too keeps its own task; the build is not refused.
+        write(
+                "app/build.gradle",
+                "plugins { id 'java'; id 'io.elasticore' }\n"
+                        + "elasticore { generateBeforeCompile = false }\n"
+                        + "dependencies { implementation project(':core') }\n");
+        BuildResult both = run("classes");
+        assertEquals(TaskOutcome.SUCCESS, both.task(":app:elcoreReloadTrigger").getOutcome());
     }
 
     // ---- the harness --------------------------------------------------

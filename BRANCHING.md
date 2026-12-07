@@ -6,7 +6,7 @@ This repository holds the 3.x line. The 2.x line (2.2) is maintained outside it;
 
 | Branch | Line | What goes in |
 |---|---|---|
-| `main` | 3.x mainline | Features and fixes through pull requests whose CI passes |
+| `main` | 3.x mainline, released as 3.1 | Features and fixes through pull requests whose CI passes; tags `v3.1.0`, `v3.1.1`, ... |
 | `release/3.0` | 3.0 maintenance | Cut from `main` at the first stable 3.0 release, 3.0.261119. Bug and security fixes, and from 3.0.261121 the features too: a change goes to both lines; tags `v3.0.YYMMDD` |
 | `feature/*`, `fix/*` | - | Branched from the line they change; a 3.0 fix branches from `release/3.0` |
 | `version/*` | - | One release's version commit, or the next `-SNAPSHOT`, merged into the line it is for (`RELEASING.md`) |
@@ -47,3 +47,11 @@ vulnerability: [SECURITY.md](SECURITY.md).
 ## Versions
 
 The version is `elasticoreVersion` in `gradle.properties`; the Gradle plugin build reads it too.
+
+- **3.0** keeps its date versions: `3.0.YYMMDD`, the day of the release (`3.0.261127`).
+- **3.1 on** follows semantic versioning: the line starts at `3.1.0`, and each later release of it is the next patch -
+  `3.1.1`, `3.1.2`, ... Between releases `main` is the next one's `-SNAPSHOT` (`3.1.0-SNAPSHOT`, then `3.1.1-SNAPSHOT`).
+- Either may be preceded by `-alpha{n}`, `-beta{n}` or `-rc{n}` pre-releases (`3.1.0-rc1`).
+
+Maven and Gradle compare each part as a number, so every 3.1 version sorts after every 3.0 one (`3.0.261203` <
+`3.1.0`). The release workflow accepts both forms (`RELEASING.md`).

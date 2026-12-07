@@ -43,9 +43,48 @@ public class DtoBaseRules implements CodeRules {
     /** Annotations the DSL hands to the DTO as written. */
     @Rule(value = "dto-native-annotation", target = "dto", order = 55)
     void nativeAnnotation(EntitySpec e, FieldSpec f) {
+        boolean kotlin = ctx(e).syntax() == io.elasticore.base.model.pub.rules.Syntax.KOTLIN;
         for (String line : f.dtoNativeAnnotationLines()) {
-            ctx(e).field(f).ensure(AnnoCode.raw(String.format("native:%s", line), "%s", line));
+            String written = kotlin ? kotlinClassLiterals(line) : line;
+            ctx(e).field(f).ensure(AnnoCode.raw(String.format("native:%s", written), "%s", written));
         }
+    }
+
+    /** A Java class literal followed by a word character or ':' is not one: X.classic, X.class::y. */
+    private static final java.util.regex.Pattern JAVA_CLASS_LITERAL = java.util.regex.Pattern.compile(
+            "(?<![A-Za-z0-9_$.])([A-Za-z_$][A-Za-z0-9_$]*(?:\\.[A-Za-z_$][A-Za-z0-9_$]*)*)"
+                    + "\\.class(?![A-Za-z0-9_$:])");
+
+    /**
+     * An annotation line written the Java way, as env.yml names it, with Kotlin's class literals: X.class becomes
+     * X::class (issue 355, {@code @Mask(using = AddressMask.class)}). Text inside a string literal is left as it is.
+     */
+    static String kotlinClassLiterals(String line) {
+        StringBuilder out = new StringBuilder(line.length());
+        int start = 0;
+        char quote = 0;
+        for (int i = 0; i <= line.length(); i++) {
+            boolean end = i == line.length();
+            char c = end ? 0 : line.charAt(i);
+            if (quote != 0) {
+                if (end) {
+                    out.append(line, start, i);
+                } else if (c == '\\') {
+                    i++;
+                } else if (c == quote) {
+                    out.append(line, start, i + 1);
+                    start = i + 1;
+                    quote = 0;
+                }
+                continue;
+            }
+            if (end || c == '"' || c == '\'') {
+                out.append(JAVA_CLASS_LITERAL.matcher(line.substring(start, i)).replaceAll("$1::class"));
+                start = i;
+                quote = c;
+            }
+        }
+        return out.toString();
     }
 
     /**

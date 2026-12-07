@@ -56,6 +56,22 @@ class MongoTextTest {
         assertEquals("^$", MongoText.like(null).pattern());
     }
 
+    /** A words search splits the text as the JPA code does (Words.of): each word a contains, ignoring case. */
+    @Test
+    void theWordsOfASearchAreTheJpaCodesWords() {
+        java.util.List<Pattern> words = MongoText.words("  Wordy　(1)  Wordy a.c");
+        assertEquals(3, words.size());
+        assertTrue(find(words.get(0), "a WORDY gecko"));
+        assertTrue(find(words.get(1), "gift (1) wrap"));
+        assertFalse(find(words.get(1), "gift 1 wrap"));
+        assertTrue(find(words.get(2), "A.C"));
+        assertFalse(find(words.get(2), "abc"));
+        assertEquals(Pattern.CASE_INSENSITIVE, words.get(0).flags());
+        assertEquals(5, MongoText.words("a b c d e f g").size());
+        assertTrue(MongoText.words(" 　 ").isEmpty());
+        assertTrue(MongoText.words(null).isEmpty());
+    }
+
     private static boolean find(Pattern p, String text) {
         return p.matcher(text).find();
     }

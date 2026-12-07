@@ -8,6 +8,7 @@ import io.elasticore.base.model.pub.rules.SourceCode;
 import io.elasticore.base.model.pub.rules.base.RuleText;
 import io.elasticore.base.model.pub.rules.base.ServiceAccessRules;
 import io.elasticore.base.model.pub.rules.base.SoftDelete;
+import io.elasticore.base.model.pub.rules.mybatis.MyBatisSearchRules;
 import io.elasticore.base.model.pub.rules.mybatis.MyBatisSql;
 
 import java.util.ArrayList;
@@ -117,8 +118,19 @@ public class MongoRepositoryRules implements CodeRules {
                 .append(I)
                 .append(I)
                 .append("List<Criteria> and = new ArrayList<>();\n");
-        if (!conditions.isEmpty()) {
+        List<String[]> unstored = unstored(e);
+        if (!conditions.isEmpty() || !unstored.isEmpty()) {
             body.append(I).append(I).append("if (s != null) {\n");
+            for (String[] u : unstored) {
+                body.append(I)
+                        .append(I)
+                        .append(I)
+                        .append("if (s.get")
+                        .append(RuleText.capital(u[0]))
+                        .append("() != null) throw new BadRequestException(")
+                        .append(RuleText.quote(unstoredRefusal(e, u)))
+                        .append(");\n");
+            }
             for (Condition cond : conditions) cond.write(body, I + I + I);
             body.append(I).append(I).append("}\n");
         }
@@ -304,7 +316,11 @@ public class MongoRepositoryRules implements CodeRules {
         return m;
     }
 
-    /** The search conditions the runner handed over: operator, path, property, type. */
+    /**
+     * The search conditions the runner handed over: operator, path, property, type - and "derived" for one the
+     * search DTO derived (MyBatisSearchRules.isDerived), which resolve leaves out without a word where the document
+     * does not store its path.
+     */
     // Empty parts, trailing ones included, are skipped or dropped anyway: split as it is.
     @SuppressWarnings("StringSplitter")
     static List<String[]> conditions(EntitySpec e) {
@@ -313,7 +329,7 @@ public class MongoRepositoryRules implements CodeRules {
         if (text == null || text.isEmpty()) return out;
         for (String line : LINES.split(text)) {
             String[] parts = TABS.split(line);
-            if (parts.length == 4) out.add(parts);
+            if (parts.length == 4 || parts.length == 5) out.add(parts);
         }
         return out;
     }
@@ -327,7 +343,7 @@ public class MongoRepositoryRules implements CodeRules {
         List<String[]> out = new ArrayList<String[]>();
         for (String[] cond : conditions(e)) {
             Condition resolved = resolve(e, cond);
-            if (resolved != null) out.add(new String[] {resolved.applied(), cond[1], cond[2], cond[3]});
+            if (resolved != null) out.add(new String[] {resolved.applied(), resolved.entityPath, cond[2], cond[3]});
         }
         return out;
     }
@@ -357,10 +373,17 @@ public class MongoRepositoryRules implements CodeRules {
      * Where a condition's path lies in the document, or null - and the build
      * stopped - when it is not stored there: a value of the document or of
      * an embedded value, or a reference's id.
+     *
+     * The id of a relation the document does not store - the inverse side of
+     * a one-to-one, which the other document holds - is left out instead: the
+     * search DTO flattens every relation's id, and the model is valid under
+     * JPA and MyBatis. Said only for a @search the developer wrote on it. A
+     * search that sends it is refused (unstored), not run without it.
      */
     // Empty parts, trailing ones included, are skipped or dropped anyway: split as it is.
     @SuppressWarnings("StringSplitter")
     static Condition resolve(EntitySpec e, String[] cond) {
+        if (MyBatisSearchRules.WORDS.equals(cond[0])) return words(e, cond);
         String[] seg = DOTS.split(cond[1]);
         FieldSpec f = field(e, seg[0]);
         Condition out = null;
@@ -380,13 +403,134 @@ public class MongoRepositoryRules implements CodeRules {
                 }
             }
         }
-        if (out == null) {
+        if (out == null && seg.length == 2 && unstoredReference(e, f, seg[1])) {
+            if (!MyBatisSearchRules.isDerived(cond)) {
+                SourceCode.dslWarnOnce(String.format(
+                        "[%s] %s.%s is not stored in the %s document - the other side holds the relation; under"
+                                + " mode: mongo its %s condition is left out, and a search that sends %s is refused (400)",
+                        e.domainClassName(), e.getName(), cond[1], e.getName(), cond[0], cond[2]));
+            }
+        } else if (out == null) {
             io.elasticore.base.model.pub.rules.ModelCheck.fail(String.format(
                     "[elcore3] %s.%s: mode: mongo searches the document, its embedded values and a reference's id;"
                             + " %s is not stored in the %s document - search by a value of %s",
                     e.domainClassName(), e.getName(), cond[1], e.getName(), e.getName()));
         }
         return out;
+    }
+
+    /**
+     * Whether f is the inverse side of a single relation (mappedBy), which the document does not store at all - the
+     * other document holds it - and key its target's id. A relation read through @joinBy is not this: its key is a
+     * value of the document, and a search through the relation still stops the build.
+     */
+    static boolean unstoredReference(EntitySpec e, FieldSpec f, String key) {
+        if (f == null || f.isList() || !f.isEntityRef() || MongoDocs.mappedBy(f) == null) return false;
+        if (!MongoDocs.isTransient(e, f)) return false;
+        EntitySpec t = e.related(f.coreItemType());
+        return t != null && t.pkField() != null && t.pkField().name().equals(key);
+    }
+
+    /**
+     * The search DTO properties of the conditions left out as unstored (unstoredReference), each with its relation:
+     * a search that sends one is refused (400) rather than run without it - left out, it would widen a search, and an
+     * update or a delete by condition, to documents the caller did not name.
+     */
+    // Empty parts, trailing ones included, are skipped or dropped anyway: split as it is.
+    @SuppressWarnings("StringSplitter")
+    static List<String[]> unstored(EntitySpec e) {
+        List<String[]> out = new ArrayList<String[]>();
+        for (String[] cond : conditions(e)) {
+            String[] seg = DOTS.split(cond[1]);
+            if (seg.length != 2 || !unstoredReference(e, field(e, seg[0]), seg[1])) continue;
+            if ("between".equals(cond[0])) {
+                out.add(new String[] {cond[2] + "From", seg[0]});
+                out.add(new String[] {cond[2] + "To", seg[0]});
+            } else if ("isnull".equals(cond[0])) {
+                out.add(new String[] {cond[2] + "Empty", seg[0]});
+            } else {
+                out.add(new String[] {cond[2], seg[0]});
+            }
+        }
+        return out;
+    }
+
+    /** What a refused search by an unstored property says. */
+    static String unstoredRefusal(EntitySpec e, String[] unstored) {
+        return e.getName() + " cannot be searched by " + unstored[0] + " under MongoDB: the " + e.getName()
+                + " document does not store " + unstored[1] + ", the other side holds it";
+    }
+
+    private static final java.util.regex.Pattern COMMA = java.util.regex.Pattern.compile(",");
+
+    /**
+     * {@code @search(words: name, address.city, lines.note)}: the fields stored in the document - its values, its
+     * embedded values' and the members it holds - each word is looked for in. A path through a reference is said
+     * and left out: only the other document's id is stored. With none left it is said and the condition left out (null).
+     */
+    // The paths are non-empty and trimmed (SearchDtoBaseRules.wordsOf): split as they are.
+    @SuppressWarnings("StringSplitter")
+    private static Condition words(EntitySpec e, String[] cond) {
+        List<String> entityPaths = new ArrayList<String>();
+        List<String> storedPaths = new ArrayList<String>();
+        for (String path : COMMA.split(cond[1])) {
+            String[] why = new String[1];
+            String stored = storedText(e, DOTS.split(path), why);
+            if (stored != null) {
+                entityPaths.add(path);
+                storedPaths.add(stored);
+            } else {
+                SourceCode.dslWarnOnce(String.format(
+                        "[%s] %s.%s @search(words: ...): %s - %s, so the search does not look there",
+                        e.domainClassName(), e.getName(), cond[2], path, why[0]));
+            }
+        }
+        if (storedPaths.isEmpty()) {
+            // Said, not stopped (the build never breaks on a model): the condition is left out of the Criteria and
+            // of hasCondition, so the search box narrows nothing and an update by it is refused.
+            SourceCode.dslWarnOnce(String.format(
+                    "[%s] %s.%s @search(words: ...): mode: mongo stores none of %s in the %s document, so the search"
+                            + " box matches no condition and narrows nothing - name a value of the document, of its"
+                            + " embedded values or of the members it holds",
+                    e.domainClassName(), e.getName(), cond[2], cond[1], e.getName()));
+            return null;
+        }
+        Condition out = new Condition(
+                new String[] {cond[0], String.join(",", entityPaths), cond[2], cond[3]}, null, false, null);
+        out.words.addAll(storedPaths);
+        return out;
+    }
+
+    /**
+     * The property path of a text value stored in the document - through embedded values and held members - or null
+     * and why. A property path, as every other condition names it: Spring Data maps it to the stored names.
+     */
+    private static String storedText(EntitySpec e, String[] seg, String[] why) {
+        EntitySpec at = e;
+        StringBuilder stored = new StringBuilder();
+        for (int i = 0; i < seg.length; i++) {
+            FieldSpec f = at == null ? null : field(at, seg[i]);
+            if (f == null || MongoDocs.isTransient(at, f)) {
+                why[0] = seg[i] + " is not stored in the document";
+                return null;
+            }
+            if (stored.length() > 0) stored.append('.');
+            boolean last = i == seg.length - 1;
+            if ((MyBatisSql.isEmbedded(at, f) || MongoDocs.isEmbeddedMember(at, f)) && !last) {
+                // An embedded value, or a member held in the document: its fields are stored inside it.
+                stored.append(f.name());
+                at = at.related(f.coreItemType());
+            } else if (MongoDocs.isReference(at, f)) {
+                why[0] = seg[i] + " is a reference, and mode: mongo stores only its id";
+                return null;
+            } else if (last && MyBatisSql.isValue(at, f) && !MongoDocs.converted(at, f)) {
+                stored.append(f.name());
+            } else {
+                why[0] = seg[i] + " is not a text value of the document";
+                return null;
+            }
+        }
+        return stored.toString();
     }
 
     /** One condition of the search: the operator, the stored path, how the value is written. */
@@ -397,6 +541,10 @@ public class MongoRepositoryRules implements CodeRules {
         final String path;
         final boolean converted;
         final EntitySpec ref;
+        /** The entity paths a words condition looks in (the property's applied field); words holds them as a list. */
+        final String entityPath;
+
+        final List<String> words = new ArrayList<String>();
 
         Condition(String[] cond, String path, boolean converted, EntitySpec ref) {
             this.op = cond[0];
@@ -405,6 +553,7 @@ public class MongoRepositoryRules implements CodeRules {
             this.path = path;
             this.converted = converted;
             this.ref = ref;
+            this.entityPath = cond[1];
         }
 
         /**
@@ -456,13 +605,51 @@ public class MongoRepositoryRules implements CodeRules {
                 out.add(getter("To") + " != null");
             } else if ("isnull".equals(op)) {
                 out.add(getter("Empty") + " != null");
+            } else if (isWords()) {
+                // A text of white space alone has no word: it narrows nothing.
+                out.add("!" + TEXT + ".words(" + getter("") + ").isEmpty()");
             } else {
                 out.add(hasValue(getter("")));
             }
             return out;
         }
 
+        boolean isWords() {
+            return MyBatisSearchRules.WORDS.equals(op);
+        }
+
+        /**
+         * A words search: per word an $or of the stored fields, each a case-insensitive regex of the word as written
+         * (MongoText.words) - all of them $and-ed with the rest, as the JPA code's Words.match.
+         */
+        String wordsCriteria(String word) {
+            StringBuilder sb = new StringBuilder("Criteria().orOperator(");
+            for (int i = 0; i < words.size(); i++) {
+                if (i > 0) sb.append(", ");
+                sb.append("Criteria.where(\"")
+                        .append(words.get(i))
+                        .append("\").regex(")
+                        .append(word)
+                        .append(')');
+            }
+            return sb.append(')').toString();
+        }
+
         void write(StringBuilder b, String indent) {
+            if (isWords()) {
+                String v = getter("");
+                b.append(indent)
+                        .append("if (")
+                        .append(v)
+                        .append(" != null) for (java.util.regex.Pattern w : ")
+                        .append(TEXT)
+                        .append(".words(")
+                        .append(v)
+                        .append(")) and.add(new ")
+                        .append(wordsCriteria("w"))
+                        .append(");\n");
+                return;
+            }
             String where = "Criteria.where(\"" + path + "\")";
             if ("between".equals(op)) {
                 String from = getter("From"), to = getter("To");

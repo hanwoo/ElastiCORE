@@ -13,7 +13,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * What the first 3.0 build of a project 2.x generated would do, found by
+ * What the next build would do - the first 3.0 build of a project 2.x
+ * generated, or the 3.1 build of one 3.x generated (issue 406) - found by
  * running it with nothing written (elcoreMigrationCheck): each file's status
  * as the build would print it, the imports a merge would take out of a file
  * the developer edited, the files it would remove, and the files 2.x wrote
@@ -201,6 +202,18 @@ final class MigrationPreview {
         return removedFiles;
     }
 
+    /** Generated files the DDL step or orm.xml writes, which the check does not run (issue 448). */
+    private final List<String> notChecked = new ArrayList<String>();
+
+    /** A file the DDL step or orm.xml writes: the check runs neither, so it is not removed for that. */
+    void notChecked(String label) {
+        notChecked.add(label);
+    }
+
+    List<String> notChecked() {
+        return notChecked;
+    }
+
     /** The developer's sources that use a file the run would delete. */
     void removedUsers(String label, List<String> users) {
         if (!users.isEmpty()) removedUsers.put(label, users);
@@ -221,6 +234,34 @@ final class MigrationPreview {
 
     void note(String text) {
         notes.add(text);
+    }
+
+    /** Whether the project is 2.x generated: the run is its first 3.0 build. Otherwise 3.x generated it. */
+    private boolean firstThreeZeroBuild;
+
+    /** The section of what 3.1 changes in a project 3.x generated; null for a first 3.0 build (issue 406). */
+    private String upgrade;
+
+    /** The project is 2.x generated: the report speaks of its first 3.0 build, as it always has. */
+    void firstThreeZeroBuild() {
+        this.firstThreeZeroBuild = true;
+        notes.add("Moving to this version also brings what 3.1 changed from 3.0 in the 3.0 code - nested rows for"
+                + " the holder's readers, commands for a layered states:, and the rest: " + UpgradeSection.GUIDE + ".");
+    }
+
+    /** The project is 3.x generated: the report speaks of its next build, and holds this section. */
+    void upgrade(String section) {
+        this.upgrade = section;
+    }
+
+    /** Each file's status as the run printed it, by path. */
+    Map<String, String> statuses() {
+        return statuses;
+    }
+
+    /** The 2.x project's words, or those for a project 3.x generated. */
+    private String says(String twoX, String threeX) {
+        return firstThreeZeroBuild ? twoX : threeX;
     }
 
     private static Set<String> imports(String source) {
@@ -267,11 +308,21 @@ final class MigrationPreview {
     /** The report, as markdown: what to look at first, then the lists. */
     String report(String basePath) {
         StringBuilder b = new StringBuilder();
-        b.append("# ElastiCORE migration check: the first 3.0 build of this project\n\n");
-        b.append("Project: `")
-                .append(basePath)
-                .append("`. Nothing was written; this is what `elcore3` with\n")
-                .append("`elasticore { output = 'v3' }` would do now (elasticore-migration-guide.md).\n\n");
+        if (firstThreeZeroBuild) {
+            b.append("# ElastiCORE migration check: the first 3.0 build of this project\n\n");
+            b.append("Project: `")
+                    .append(basePath)
+                    .append("`. Nothing was written; this is what `elcore3` with\n")
+                    .append("`elasticore { output = 'v3' }` would do now (elasticore-migration-guide.md).\n\n");
+        } else {
+            b.append("# ElastiCORE migration check: the next build of this project with ")
+                    .append(io.elasticore.base.Version.getVersion())
+                    .append("\n\n");
+            b.append("Project: `")
+                    .append(basePath)
+                    .append("`. Nothing was written; this is what `elcore3` would do now\n")
+                    .append("(elasticore-migration-guide.md).\n\n");
+        }
         b.append("## Summary\n\n");
         for (Map.Entry<String, Integer> en : counts().entrySet()) {
             b.append("- ")
@@ -280,7 +331,7 @@ final class MigrationPreview {
                     .append(en.getValue())
                     .append('\n');
         }
-        b.append("- removed (the 3.0 code does not produce it): ")
+        b.append(says("- removed (the 3.0 code does not produce it): ", "- removed (this build does not produce it): "))
                 .append(removed.size())
                 .append('\n');
         b.append("- removed or no longer written, and used by your code: ")
@@ -290,7 +341,11 @@ final class MigrationPreview {
                 .append(droppedImports.size())
                 .append('\n');
 
-        b.append("\n## Generated files the 3.0 build removes or no longer writes, that your code uses\n\n");
+        if (upgrade != null) b.append(upgrade);
+
+        b.append(says(
+                "\n## Generated files the 3.0 build removes or no longer writes, that your code uses\n\n",
+                "\n## Generated files this build removes or no longer writes, that your code uses\n\n"));
         if (usedLeftBehind() == 0) {
             b.append("None.\n");
         } else {
@@ -320,20 +375,30 @@ final class MigrationPreview {
 
         section(
                 b,
-                "Conflicts - your edits and the 3.0 code change the same lines",
+                says(
+                        "Conflicts - your edits and the 3.0 code change the same lines",
+                        "Conflicts - your edits and this build's code change the same lines"),
                 "The build stops on these until the marks are resolved.",
                 withStatus("CONFLICT"));
         section(
                 b,
-                "Kept as yours - the 3.0 code's changes to them do not merge",
+                says(
+                        "Kept as yours - the 3.0 code's changes to them do not merge",
+                        "Kept as yours - this build's changes to them do not merge"),
                 "Take the changes over by hand; the build's [elcore3] lines name them.",
                 withStatus("KEPT"));
         section(
                 b,
-                "Left as the 2.x code - edited, and their base cannot be confirmed",
-                "The build neither merges nor rewrites these: they keep the 2.x code, and what calls them may"
-                        + " no longer fit the 3.0 code around them. Move what you wrote into a file of your own (or the"
-                        + " DSL), delete the file, and build again to get the 3.0 one.",
+                says(
+                        "Left as the 2.x code - edited, and their base cannot be confirmed",
+                        "Left as they are - edited, and their base cannot be confirmed"),
+                says(
+                        "The build neither merges nor rewrites these: they keep the 2.x code, and what calls them may"
+                                + " no longer fit the 3.0 code around them. Move what you wrote into a file of your own"
+                                + " (or the DSL), delete the file, and build again to get the 3.0 one.",
+                        "The build neither merges nor rewrites these: they keep the code they have, and what calls"
+                                + " them may no longer fit the code around them. Move what you wrote into a file of"
+                                + " your own (or the DSL), delete the file, and build again to get it generated anew."),
                 withStatus("SKIP(user-modified"));
 
         b.append("\n## Imports the build would take out of your files\n\n");
@@ -352,7 +417,9 @@ final class MigrationPreview {
             }
         }
 
-        b.append("\n## Files an older generator stamped that the 3.0 code does not write\n\n");
+        b.append(says(
+                "\n## Files an older generator stamped that the 3.0 code does not write\n\n",
+                "\n## Files an older generator stamped that this build does not write\n\n"));
         if (leftBehind.isEmpty()) {
             b.append("None.\n");
         } else {
@@ -366,7 +433,18 @@ final class MigrationPreview {
             }
         }
 
-        section(b, "Removed - the 3.0 code does not produce them", "Unedited generated files.", removed);
+        section(
+                b,
+                says("Removed - the 3.0 code does not produce them", "Removed - this build does not produce them"),
+                "Unedited generated files.",
+                removed);
+        if (!notChecked.isEmpty()) {
+            section(
+                    b,
+                    "Not checked - written by the DDL step or as orm.xml",
+                    "The check runs neither step; the build writes these before it removes what is stale.",
+                    notChecked);
+        }
         if (!notes.isEmpty()) {
             b.append("\n## Also\n\n");
             for (String n : notes) b.append("- ").append(n).append('\n');

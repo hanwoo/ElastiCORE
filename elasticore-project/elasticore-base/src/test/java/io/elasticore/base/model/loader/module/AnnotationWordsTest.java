@@ -321,6 +321,59 @@ public class AnnotationWordsTest {
                 ConsoleLog.storedLogs("DSL_WARN"));
     }
 
+    // ---- a bracket left open (issue 449) ------------------------------------------------
+
+    @Test
+    public void anAnnotationWhoseBracketIsNotClosedIsSaid() {
+        assertEquals(
+                Collections.singletonList("[shop] Product.name: @length( is not closed - its arguments are not read"),
+                AnnotationWords.unclosedWarnings("shop", "Product.name", "string(50)! @length(min=2 -- name"));
+        // The words around it are read: the one left open is said, wherever it is.
+        assertEquals(
+                Collections.singletonList("length"),
+                AnnotationWords.unclosed("string(50)! @length(min=2 @search(like)"));
+        assertEquals(
+                Collections.singletonList("search"),
+                AnnotationWords.unclosed("string(50)! @search(like @length(min=2)"));
+        assertEquals(
+                Collections.singletonList("jpa:Column"), AnnotationWords.unclosed("string @jpa:Column(name=\"x\""));
+    }
+
+    @Test
+    public void aBracketInsideAQuotedValueOrTheTextIsNotSaid() {
+        for (String line : new String[] {
+            "string(20) @pattern(\"^(A|B)[0-9]+$\")",
+            "string(20) @pattern(\"^((a|b)c)$\")",
+            "string(20) @pattern(\"^[^(]*$\")",
+            "string(20) @pattern(\"^[^)]*$\")",
+            "string(20) @length(min=2) -- the code (A or B",
+            "string(20) @search(like) @length(30)",
+            "string(20) @Size(max=10) @notblank",
+            "string(20) -- a label (open"
+        }) {
+            assertEquals(Collections.emptyList(), AnnotationWords.unclosed(line), line);
+        }
+    }
+
+    /** The loader says it under the rule engine only, once - for a project with rule sets of its own too. */
+    @Test
+    public void theLoaderSaysAnOpenBracketForTheRuleEngineOnlyAndOnce() {
+        Map<String, String> fields = new LinkedHashMap<String, String>();
+        fields.put("name", "string(50)! @length(min=2 -- name");
+
+        new Probe().parse(fields);
+        assertEquals(Collections.emptyList(), ConsoleLog.storedLogs("DSL_WARN"), "2.x: as before");
+
+        BaseFieldType.ruleEngineTypes(true);
+        System.setProperty(RulesConfig.PROP_RULES_ADD, "com.acme.probe.UiMarkerRules");
+        new Probe().parse(fields);
+        new Probe().parse(fields);
+        assertEquals(
+                Collections.singletonList(
+                        "[petstore] Category.name: @length( is not closed - its arguments are not read"),
+                ConsoleLog.storedLogs("DSL_WARN"));
+    }
+
     private static final class Probe extends AbstractModelLoader {
         void parse(Map<String, String> fields) {
             setModelLoaderContext(ModelLoaderContext.createForRuntime("petstore", "."));

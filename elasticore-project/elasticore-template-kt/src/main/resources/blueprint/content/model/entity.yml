@@ -13,7 +13,7 @@ entity:
       categoryId: long @id @sequence
       name: string(100)! @search(like)
       slug: string(100)! @search(eq)
-      description: text
+      description: string(1000)
       sortOrder: int @default(0)
       parent: ContentCategory @ManyToOne
       children: List<ContentCategory> @OneToMany(mappedBy="parent") @dtype(List<ContentCategoryDTO>)
@@ -32,8 +32,8 @@ entity:
       title: string(300)! @search(like)
       slug: string(300)! @search(eq)
       summary: string(500)
-      body: text
-      bodyText: text
+      body: clob
+      bodyText: clob
       publishDate: datetime @search(between)
       viewCount: long @default(0) @search(>=) @min(0)
       featured: boolean @default(false) @search(eq)

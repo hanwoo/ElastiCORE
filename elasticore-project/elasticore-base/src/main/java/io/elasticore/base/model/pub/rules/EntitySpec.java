@@ -1084,6 +1084,84 @@ public final class EntitySpec {
         return searchPageSize;
     }
 
+    /** The largest page a search answers when @expose(maxPageSize=N) says none. */
+    public static final int DEFAULT_MAX_PAGE_SIZE = 1000;
+
+    /** The runtime library's pageable interface, which carries maxPageSize() as the generated one does. */
+    public static final String RUNTIME_PAGEABLE_INTERFACE = "io.elasticore.springboot3.dto.PageableObject";
+
+    private Integer declaredMaxPageSize;
+
+    /** The {@code @expose(maxPageSize=N)} of the entity a search DTO searches, copied onto the search DTO's spec. */
+    public EntitySpec declaredMaxPageSize(Integer size) {
+        this.declaredMaxPageSize = size;
+        return this;
+    }
+
+    /**
+     * The {@code @expose(maxPageSize=N)} copied from the searched entity, else this spec's own. Null when
+     * neither says one, or what it says is not a whole number 1 or more.
+     */
+    public Integer declaredMaxPageSize() {
+        if (declaredMaxPageSize != null) return declaredMaxPageSize;
+        return maxPageSizeOf(metaProperties("expose"));
+    }
+
+    /** maxPageSize=N among an @expose's parameters, as a whole number 1 or more; null otherwise. */
+    public static Integer maxPageSizeOf(java.util.Map<String, String> expose) {
+        String text = maxPageSizeText(expose);
+        if (text == null) return null;
+        try {
+            int n = Integer.parseInt(text);
+            return n >= 1 ? Integer.valueOf(n) : null;
+        } catch (NumberFormatException notANumber) {
+            return null;
+        }
+    }
+
+    /** The maxPageSize=... text among an @expose's parameters, quotes taken off; null when it is not there. */
+    public static String maxPageSizeText(java.util.Map<String, String> expose) {
+        for (java.util.Map.Entry<String, String> en : expose.entrySet()) {
+            if ("maxPageSize".equalsIgnoreCase(en.getKey()) && en.getValue() != null) {
+                String v = en.getValue().trim();
+                if (v.length() >= 2 && (v.startsWith("\"") || v.startsWith("'"))) v = v.substring(1, v.length() - 1);
+                return v.trim();
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The largest page this search answers: @expose(maxPageSize=N), else 1000 - and never less than the search's
+     * own default page size, so a search that names no page size still answers. Null when the search does not page.
+     */
+    public Integer maxPageSize() {
+        if (searchPageSize == null) return null;
+        Integer declared = declaredMaxPageSize();
+        int max = declared != null ? declared.intValue() : DEFAULT_MAX_PAGE_SIZE;
+        return Math.max(max, searchPageSize.intValue());
+    }
+
+    /**
+     * Whether the search DTO's pageable interface has maxPageSize(): the generated PageableObject, or the runtime
+     * library's. An interface the project wrote itself bounds its pages itself.
+     */
+    public boolean pageableHasMaxPageSize() {
+        String p = pageableInterface;
+        return p == null || p.isEmpty() || RUNTIME_PAGEABLE_INTERFACE.equals(p);
+    }
+
+    /**
+     * Whether the search DTO overrides maxPageSize(): it pages, its interface has the method, and its maximum is
+     * not the interface's own - 1000 for the generated PageableObject. The runtime library's has no bound of its
+     * own, so the 2.x-compatible search DTOs on it page as before, and every 3.0 one on it says its maximum.
+     */
+    public boolean overridesMaxPageSize() {
+        Integer max = maxPageSize();
+        if (max == null || !pageableHasMaxPageSize()) return false;
+        return max.intValue() != DEFAULT_MAX_PAGE_SIZE || RUNTIME_PAGEABLE_INTERFACE.equals(pageableInterface);
+    }
+
     private String defaultSort;
 
     /**

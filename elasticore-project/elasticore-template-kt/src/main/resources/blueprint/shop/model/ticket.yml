@@ -36,6 +36,8 @@ entity:
       # Kept encrypted, found by an equal phone however it is written (@encrypt(digits) @s(eq)), shown masked
       # (010-****-5678); sent back as shown, an update keeps it. The keys are the tests' (TestCryptoKeys).
       phone:    string(20) @encrypt(digits) @s(eq) @env:maskphone
+      # Shown up to the city or district, the rest masked (BaseAddressMask, the project's own @Mask(using)).
+      address:  string(200) @env:maskaddress
 
   Ticket:
     # export: POST .../ticket/export - an agent's own tickets only, as the search (@owner)
@@ -45,6 +47,8 @@ entity:
       ticketId: string(36) @id @genid
       agent:    Agent @ManyToOne @onDelete(restrict)   # an agent with tickets is not deleted (a deleted ticket aside)
       subject:  string(100)!
+      # Masked in a search and the export, plain in one ticket's answer (@Mask scope = LIST, issue 392).
+      contactTel: string(20) @env:masklistphone
       status:   TicketStatus
       billing:  BillingStatus
       closedAt: timestamp @stamp(CLOSED)    # close or cancel: whichever moves it to CLOSED records when

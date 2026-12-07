@@ -48,6 +48,13 @@ class ReadOnlyEntityTest {
             .andReturn().response
         assertThat(found.status).isEqualTo(200)
         assertThat(found.contentAsString).contains("\"isoCode\":\"KR\"")
+        // @expose(maxPageSize=50): a page of 50 is answered, a larger one is the caller's 400.
+        fun page(size: Int) = mvc.perform(post("$countries/search").contentType(MediaType.APPLICATION_JSON)
+            .content("""{"pageSize":$size}""")).andReturn().response
+        assertThat(page(50).status).isEqualTo(200)
+        val tooLarge = page(51)
+        assertThat(tooLarge.status).isEqualTo(400)
+        assertThat(tooLarge.contentAsString).contains("pageSize must be at most 50, not 51")
 
         // No create, update or delete endpoint: nothing at the path, or not that method there.
         val writes = listOf(

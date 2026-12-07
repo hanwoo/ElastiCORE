@@ -81,7 +81,7 @@ public final class MongoDocs {
     }
 
     /** The mappedBy a relation names: the other side holds it. */
-    private static String mappedBy(FieldSpec f) {
+    static String mappedBy(FieldSpec f) {
         String m = f.dslProperty("onetomany", "mappedBy");
         if (m == null || m.trim().isEmpty()) m = f.dslProperty("onetoone", "mappedBy");
         return m == null || m.trim().isEmpty() ? null : m.trim();

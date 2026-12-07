@@ -144,7 +144,7 @@ public class ControllerMethodRulesTest {
 
         assertTrue(
                 said.contains(
-                        "[Order] @expose(size=...): @expose takes pageSize=N, methods=\"...\" and schema=false; size is"
+                        "[Order] @expose(size=...): @expose takes pageSize=N, maxPageSize=N, methods=\"...\" and schema=false; size is"
                                 + " ignored."),
                 said.toString());
         // pageSize is one of its words.

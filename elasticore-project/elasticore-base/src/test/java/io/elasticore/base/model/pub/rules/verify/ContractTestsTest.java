@@ -1320,6 +1320,100 @@ public class ContractTestsTest {
         assertTrue(method(t, "loseRefusesAVisitor").contains("401, \"not-signed-in\");"), t);
     }
 
+    /** A layered model whose CoreService writes the lifecycle (issue 320): each move a command with @access. */
+    private static final String LAYERED_MOVES = ACCESS.replace(
+                    "entity:\n",
+                    "  DealStatus:\n"
+                            + "    meta: enum @db(code) @json(code)\n"
+                            + "    fields:\n"
+                            + "      code:  string(3) @code\n"
+                            + "      label: string(20)\n"
+                            + "    enum:\n"
+                            + "      OPEN:      OPN, Open\n"
+                            + "      SHIPPED:   SHP, Shipped\n"
+                            + "      CLOSED:    CLS, Closed\n"
+                            + "      CANCELLED: CNC, Cancelled\n"
+                            + "\n"
+                            + "entity:\n")
+            .replace(
+                    "@access(read=owner|MANAGER, create=user, update=REP&owner, delete=MANAGER&owner)",
+                    "@access(read=owner|MANAGER, create=user, update=REP&owner, delete=MANAGER&owner,"
+                            + " ship=MANAGER, close=REP|MANAGER, cancel=owner)")
+            .replace(
+                    "      title:   string(40)!\n",
+                    "      title:   string(40)!\n"
+                            + "      status:  DealStatus\n"
+                            + "    states:\n"
+                            + "      status:\n"
+                            + "        initial: OPEN\n"
+                            + "        ship:    OPEN -> SHIPPED\n"
+                            + "        close:   SHIPPED -> CLOSED\n"
+                            + "        cancel:  OPEN -> CANCELLED\n");
+
+    /**
+     * A layered CoreService's moves are commands the controller serves, checked by accessWrite: each gets the
+     * access cases a DDD command gets - the role let in, another refused (403), a visitor 401, and where owner
+     * is the level the owner let in and another caller refused (404) - on a row in a state the move is given in
+     * (issue 409).
+     */
+    @Test
+    public void aLayeredLifecycleMoveIsTestedForWhoMayCallIt() throws Exception {
+        File project = project(LAYERED_MOVES, "contract");
+        String log = run(project, "layered", "java");
+        String t = read(project, "src/test/java/com/acme/shop/DealContractTest.java");
+        // ship=MANAGER: from OPEN, where a new row starts - no steps.
+        assertEquals(
+                "    @Test\n"
+                        + "    @DisplayName(\"ship=MANAGER: a MANAGER is let in\")\n"
+                        + "    void shipLetsInAManager() throws Exception {\n"
+                        + "        Object id = createdId(DEAL, newDeal(), \"dealId\");\n"
+                        + "        Caller caller = signIn(\"M\");\n"
+                        + "        assertAllowed(sentBy(caller, commanding(DEAL, id, \"ship\", null)));\n"
+                        + "    }\n",
+                method(t, "shipLetsInAManager"),
+                log);
+        assertTrue(method(t, "shipRefusesAUser").contains("403, \"forbidden\");"), t);
+        assertTrue(method(t, "shipRefusesAVisitor").contains("401, \"not-signed-in\");"), t);
+        // close=REP|MANAGER: from SHIPPED - the row is shipped first, so the case reaches the check, not the 409.
+        assertTrue(
+                method(t, "closeLetsInARep")
+                        .contains("        given(command(DEAL, id, \"ship\", null));\n"
+                                + "        Caller caller = signIn(\"R\");\n"
+                                + "        assertAllowed(sentBy(caller, commanding(DEAL, id, \"close\", null)));\n"),
+                t);
+        assertTrue(method(t, "closeLetsInAManager").contains("assertAllowed("), t);
+        assertTrue(method(t, "closeRefusesAUser").contains("403, \"forbidden\");"), t);
+        // cancel=owner: the owner on their row 2xx, another caller on it 404, a visitor 401.
+        assertTrue(
+                method(t, "cancelLetsInAUserOnTheirRow")
+                        .contains("assertAllowed(sentBy(caller, commanding(DEAL, id, \"cancel\", null)));"),
+                t);
+        assertTrue(method(t, "cancelRefusesAUserOnAnothersRow").contains("404, \"not-found\");"), t);
+        assertTrue(method(t, "cancelRefusesAVisitor").contains("401, \"not-signed-in\");"), t);
+    }
+
+    /** The same cases in Kotlin (issue 409). */
+    @Test
+    public void aLayeredKotlinLifecycleMoveIsTestedForWhoMayCallIt() throws Exception {
+        File project = project(LAYERED_MOVES, "contract");
+        String log = run(project, "layered", "kotlin");
+        String t = read(project, "src/test/kotlin/com/acme/shop/DealContractTest.kt");
+        assertTrue(
+                method(t, "closeLetsInARep")
+                        .contains("        given(command(DEAL, id, \"ship\", null))\n"
+                                + "        val caller = signIn(\"R\")\n"
+                                + "        assertAllowed(sentBy(caller, commanding(DEAL, id, \"close\", null)))\n"),
+                t + log);
+        assertTrue(method(t, "shipRefusesAUser").contains("403, \"forbidden\")"), t);
+        assertTrue(method(t, "cancelRefusesAUserOnAnothersRow").contains("404, \"not-found\")"), t);
+    }
+
+    /** Only the tests change: the generated application of a layered model with moves is what it was (issue 409). */
+    @Test
+    public void aLayeredLifecycleMoveTestChangesNothingElse() throws Exception {
+        onlyTheTestsAreAdded(LAYERED_MOVES, "jpa", "layered", "java", "src/test/java/com/acme/shop/", "java");
+    }
+
     /** What the generator cannot test of @access is counted with why, and the support class says it. */
     @Test
     public void whatIsNotTestedOfAccessIsSaid() throws Exception {
@@ -1691,6 +1785,98 @@ public class ContractTestsTest {
                 log.contains(
                         "contract tests: " + tests(project, "src/test/java/com/acme/shop") + " written, 1 skipped"),
                 log);
+    }
+
+    /** The mask's options (issue 355) and scope = LIST (issue 392). */
+    private static final String[] MASK_OPTIONS = {
+        "annotations:",
+        "  maskacct: \"@dto:io.elasticore.springboot3.mask.Mask(value = io.elasticore.springboot3.mask.MaskType.DIGITS,"
+                + " tail = 4)\"",
+        "  masklist: \"@dto:io.elasticore.springboot3.mask.Mask(value = io.elasticore.springboot3.mask.MaskType.PHONE,"
+                + " scope = io.elasticore.springboot3.mask.MaskScope.LIST)\"",
+        "  maskparts: \"@dto:io.elasticore.springboot3.mask.Mask(value = io.elasticore.springboot3.mask.MaskType.PARTS,"
+                + " keep = 1)\""
+    };
+
+    private static final String MASKED_OPTIONS = String.join(
+            "\n",
+            "entity:",
+            "  Contact:",
+            "    meta: entity @root @editable @expose(pageSize=20, methods=\"create,read,search,update,delete,export\")",
+            "    fields:",
+            "      contactId: long @id @sequence",
+            "      name:      string(30)!",
+            "      account:   string(20) @env:maskacct",
+            "      tel:       string(20) @env:masklist",
+            "      address:   string(40) @env:maskparts",
+            "");
+
+    /**
+     * An annotation with options is tested with the runtime's function of the DTO field's own annotation, as the
+     * generated update compares with it. A field masked in lists only: the read shows the value sent, the search and
+     * the export what the mask makes of it.
+     */
+    @Test
+    public void maskOptionsAndAListScopeAreTestedOverTheApi() throws Exception {
+        File project = project(MASKED_OPTIONS, "contract", "jpa", MASK_OPTIONS);
+        String log = run(project, "hexagonal", "java");
+        String t = read(project, "src/test/java/com/acme/shop/ContactContractTest.java");
+        String account = method(t, "accountIsShownMasked");
+        assertTrue(account.contains("        String sent = digits(12);\n"), account);
+        assertTrue(
+                account.contains("        String masked = masked(sent, io.elasticore.springboot3.mask.Masks.of(")
+                        && account.contains("ContactDTO.class, \"account\").apply(sent));\n"),
+                account);
+        assertTrue(account.contains("        assertMasked(read(CONTACT, id), \"account\", masked);\n"), account);
+        assertTrue(
+                method(t, "accountSentBackMaskedKeepsTheStoredValue")
+                        .contains(
+                                "        assertUpdated(put(CONTACT, obj(\"contactId\", id, \"account\", masked)));\n"),
+                t);
+        // PARTS: a value of two parts, so that keep = 1 shows the second masked.
+        assertTrue(method(t, "addressIsShownMasked").contains("        String sent = text(6) + \" \" + text(6);\n"), t);
+
+        String tel = method(t, "telIsMaskedInListsOnly");
+        assertTrue(
+                tel.contains("ContactDTO.class, \"tel\").apply(sent));\n"
+                        + "        assertValue(read(CONTACT, id), \"tel\", sent);\n"
+                        + "        assertFoundMasked(search(CONTACT, obj(\"contactId\", id)), \"contactId\", id, \"tel\","
+                        + " masked);\n"),
+                tel);
+        assertFalse(t.contains("telIsShownMasked"), t);
+        // A row of a list sent back carries masked text: the round trip is tested whatever the scope.
+        assertTrue(t.contains("void telSentBackMaskedKeepsTheStoredValue()"), t);
+        String exported = method(t, "telIsExportedMasked");
+        assertTrue(
+                exported.contains("ContactDTO.class, \"tel\").apply(sent);\n"
+                        + "        Map<String, Object> export = obj(\"search\", obj(\"contactId\", id), \"columns\","
+                        + " list(\"contactId\", \"tel\"), \"headers\", list(\"contactId\", \"tel\"));\n"
+                        + "        assertExportedMasked(exportOf(CONTACT, export), id, masked);\n"),
+                exported);
+        String s = read(project, "src/test/java/com/acme/shop/ShopContractSupport.java");
+        assertTrue(
+                s.contains("    protected void assertExportedMasked(MvcResult result, Object id, String masked)"
+                        + " throws Exception {\n"),
+                s);
+        assertFalse(log.contains("names no MaskType constant"), log);
+
+        // Kotlin: the class literal of Kotlin, the same checks.
+        File kt = project(MASKED_OPTIONS, "contract", "jpa", MASK_OPTIONS);
+        run(kt, "layered", "kotlin");
+        String k = read(kt, "src/test/kotlin/com/acme/shop/ContactContractTest.kt");
+        assertTrue(method(k, "telIsMaskedInListsOnly").contains("ContactDTO::class.java, \"tel\").apply(sent))\n"), k);
+        assertTrue(
+                method(k, "telIsExportedMasked")
+                        .contains("        assertExportedMasked(exportOf(CONTACT, export), id, masked)\n"),
+                k);
+        assertTrue(read(kt, "src/test/kotlin/com/acme/shop/ShopContractSupport.kt")
+                .contains("    protected fun assertExportedMasked(result: MvcResult, id: Any?, masked: String) {\n"));
+
+        // Without a field masked in lists only, the support class has no check of it: what it was.
+        File plain = project(PRIVATE, "contract", "jpa", MASKS);
+        run(plain, "hexagonal", "java");
+        assertFalse(read(plain, "src/test/java/com/acme/shop/ShopContractSupport.java")
+                .contains("assertExportedMasked"));
     }
 
     /** The same tests in Kotlin; over MyBatis nothing is written out first; over MongoDB the document is read. */
@@ -3185,6 +3371,96 @@ public class ContractTestsTest {
                 "protected open fun newNoticeRow(): MutableMap<String, Any> = x", "Notice", true));
         assertFalse(ContractTestSource.writesRow("fun newNoticeRow(): Any {", "Notice", true));
         assertFalse(ContractTestSource.writesRow(null, "Notice", true));
+    }
+
+    // ---- a member's reference: an order line's item (#409) ----------------------------
+
+    /**
+     * A Basket sent with its lines; each line's product is optional in the model, a supplier the API does not
+     * create, and the basket's own coupon is optional.
+     */
+    private static final String MEMBER_REFERENCE = String.join(
+            "\n",
+            "entity:",
+            "  Product:",
+            "    meta: entity @root @editable @expose(20) @invariant(price > 0, 'a product has a price')",
+            "    fields:",
+            "      productId: long @id @sequence",
+            "      name:      string(30)!",
+            "      price:     bigdecimal(10.2)! @min(0)",
+            "",
+            "  Coupon:",
+            "    meta: entity @root @editable @expose(20)",
+            "    fields:",
+            "      couponId: long @id @sequence",
+            "      code:     string(10)!",
+            "",
+            "  Supplier:",
+            "    meta: entity",
+            "    fields:",
+            "      supplierId: long @id @sequence",
+            "      name:       string(30)!",
+            "",
+            "  Basket:",
+            "    meta: entity @root @expose(20)",
+            "    fields:",
+            "      basketId: long @id @sequence",
+            "      label:    string(20)!",
+            "      coupon:   Coupon @ManyToOne",
+            "      lines:    List<BasketLine> @OneToMany(mappedBy=\"basket\") @dtype(List<BasketLineDTO>) @minsize(1)",
+            "",
+            "  BasketLine:",
+            "    meta: entity",
+            "    fields:",
+            "      lineId:   long @id @sequence",
+            "      basket:   Basket @ManyToOne",
+            "      product:  Product @ManyToOne",
+            "      supplier: Supplier @ManyToOne",
+            "      quantity: int! @min(1)",
+            "",
+            "dto:",
+            "  BasketLineDTO:",
+            "    meta: dto @template(BasketLine)",
+            "    fields:",
+            "      productId:  long @ref(product.productId)",
+            "      supplierId: long @ref(supplier.supplierId)",
+            "");
+
+    /**
+     * A line sent with a new row carries a row made for each reference it has, required or not - the service may
+     * read it to make the line (an order line's unit cost is its item's). A reference to a row the API does not
+     * create is left out, as before; the row's own optional reference too.
+     */
+    @Test
+    public void aMembersReferenceIsSentARowOfTheTests() throws Exception {
+        for (String mode : new String[] {"jpa", "mybatis"}) {
+            File project = project(MEMBER_REFERENCE, "contract", mode);
+            run(project, "layered", "java");
+            String t = read(project, "src/test/java/com/acme/shop/BasketContractTest.java");
+            int at = t.indexOf("    private Map<String, Object> newBasket() throws Exception {\n");
+            assertTrue(at >= 0, mode + "\n" + t);
+            String builder = t.substring(at, t.indexOf("\n    }\n", at));
+            assertTrue(builder.contains("createdId(PRODUCT, newProduct(), \"productId\")"), mode + "\n" + builder);
+            assertFalse(builder.contains("SUPPLIER"), mode + "\n" + builder);
+            assertFalse(builder.contains("COUPON"), mode + "\n" + builder);
+            assertTrue(t.contains("    private static final String PRODUCT = \"/api/shop/product\";\n"), t);
+        }
+        File kt = project(MEMBER_REFERENCE, "contract");
+        run(kt, "layered", "kotlin");
+        String k = read(kt, "src/test/kotlin/com/acme/shop/BasketContractTest.kt");
+        assertTrue(k.contains("createdId(PRODUCT, newProduct(), \"productId\")"), k);
+
+        // Where the service checks @invariant (DDD, hexagonal), the product made for the line passes the
+        // Product's own: @invariant(price > 0) takes no price of 0, which @min(0) alone would give.
+        File hex = project(MEMBER_REFERENCE, "contract");
+        run(hex, "hexagonal", "java");
+        String h = read(hex, "src/test/java/com/acme/shop/BasketContractTest.java");
+        int at = h.indexOf("    private Map<String, Object> newProduct() throws Exception {\n");
+        assertTrue(at >= 0, h);
+        String product = h.substring(at, h.indexOf("\n    }\n", at));
+        assertTrue(product.contains("\"price\", num(\""), product);
+        assertFalse(product.contains("\"price\", num(\"0\")"), product);
+        assertTrue(h.contains("createdId(PRODUCT, newProduct(), \"productId\")"), h);
     }
 
     // ---- helpers ----------------------------------------------------------------------

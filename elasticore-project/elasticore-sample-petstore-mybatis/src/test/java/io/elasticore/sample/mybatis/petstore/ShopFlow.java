@@ -134,6 +134,55 @@ abstract class ShopFlow {
                 .andExpect(jsonPath("$.unitCost").value(10.00));
     }
 
+    /**
+     * One search box (ProductSrchDTO.keyword @search(words:name, description, category.name)), in the mapper XML:
+     * every word has to be found, each in any of the fields, ignoring case and as written; the category is joined
+     * LEFT, so a product without one is still found (issue 410) - as the JPA pet store's WordsSearchCheck.
+     */
+    @Test
+    void oneSearchBoxFindsEveryWordInAnyField() throws Exception {
+        MockHttpSession admin = signIn("admin", "admin");
+        List<Long> productIds = new java.util.ArrayList<Long>();
+        Long categoryId = null;
+        try {
+            categoryId = created(admin, "/api/petstore/category",
+                    "{\"name\":\"Wordy Reptiles\",\"description\":\"cold blooded\"}", "$.categoryId");
+            productIds.add(created(admin, "/api/petstore/product", "{\"name\":\"Wordy Iguana\","
+                    + "\"description\":\"green and calm\",\"categoryCategoryId\":" + categoryId + "}", "$.productId"));
+            productIds.add(created(admin, "/api/petstore/product", "{\"name\":\"Wordy Gecko\","
+                    + "\"description\":\"sticky feet, 100% cute\",\"categoryCategoryId\":" + categoryId + "}", "$.productId"));
+            productIds.add(created(admin, "/api/petstore/product",
+                    "{\"name\":\"Wordy Stone\",\"description\":\"no category at all\"}", "$.productId"));
+
+            assertThat(productNames("wordy REPTILES")).containsExactly("Wordy Gecko", "Wordy Iguana");
+            assertThat(productNames("wordy green")).containsExactly("Wordy Iguana");
+            assertThat(productNames("  wordy　  category ")).containsExactly("Wordy Stone");
+            assertThat(productNames("wordy 100%")).containsExactly("Wordy Gecko");
+            assertThat(productNames("wordy 100_")).isEmpty();
+            assertThat(productNames("wordy nothing-like-this")).isEmpty();
+            // With the other conditions: an AND.
+            mvc.perform(json(post("/api/petstore/product/search"),
+                            "{\"keyword\":\"wordy\",\"categoryCategoryId\":" + categoryId + "}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.content[*].name").value(contains("Wordy Gecko", "Wordy Iguana")));
+        } finally {
+            for (Long id : productIds) mvc.perform(delete("/api/petstore/product/" + id).session(admin));
+            if (categoryId != null) mvc.perform(delete("/api/petstore/category/" + categoryId).session(admin));
+        }
+    }
+
+    private Long created(MockHttpSession who, String path, String body, String id) throws Exception {
+        MvcResult r = mvc.perform(json(post(path), body).session(who)).andExpect(status().isOk()).andReturn();
+        return ((Number) com.jayway.jsonpath.JsonPath.read(r.getResponse().getContentAsString(), id)).longValue();
+    }
+
+    private List<String> productNames(String keyword) throws Exception {
+        MvcResult r = mvc.perform(json(post("/api/petstore/product/search"),
+                        "{\"keyword\":\"" + keyword + "\",\"pageSize\":50}"))
+                .andExpect(status().isOk()).andReturn();
+        return com.jayway.jsonpath.JsonPath.read(r.getResponse().getContentAsString(), "$.content[*].name");
+    }
+
     @Test
     void aVisitorCannotChangeTheCatalogNorOrder() throws Exception {
         mvc.perform(json(post("/api/petstore/category"), "{\"name\":\"Fake\",\"description\":\"x\"}"))

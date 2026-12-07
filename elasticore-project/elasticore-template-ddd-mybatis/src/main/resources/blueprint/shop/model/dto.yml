@@ -23,6 +23,19 @@ dto:
     fields:
       categoryName: string @search(like) @ref(category.name)
 
+  # One search box: every word in the category's name, its description or
+  # the name of one of its sub-categories (a collection - EXISTS). Declared,
+  # the search DTO replaces the one @expose derives: its conditions are kept.
+  CategorySrchDTO:
+    meta: dto @searchable(entity=Category, pageSize=30)
+    fields:
+      keyword: string(50) @search(words:name, description, subCategories.name)
+      catId: long @search(eq)
+      description: text @search
+      sortOrder: int @search(eq)
+      active: boolean @search(eq)
+      parentCategoryCatId: long @search(eq) @ref(parentCategory.catId)
+
   CategoryDTO:
     meta: dto @template(Category)
     # A category names its parent by identity, parentCategoryCatId from the

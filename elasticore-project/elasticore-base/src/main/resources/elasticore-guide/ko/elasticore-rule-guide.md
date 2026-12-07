@@ -1184,9 +1184,16 @@ HTTP/1.1 409                       (헤더 없음)
   `coded(problem(..., messages.text(ex.getCode(), ex.getMessage(), ex.getArgs())), ex.getCode())` 로 고치세요.
 
 **400 (필드 검증)** 은 `errors` (`"필드: 메시지"` 목록, 예전과 같음) 에 더해 `fieldErrors` 를 보냅니다:
-`[{ "field": "lines", "code": "Size", "message": "장바구니가 비어 있습니다" }]`. 필드 메시지는 Spring 의
-메시지 코드(`Size.lines`, `NotNull.customerDTO.login`, `NotNull` ...)로 같은 번들에서 찾습니다.
-생성된 TypeScript 클라이언트의 `ApiError` 는 `code` 와 `fieldErrors` (필드 -> 메시지)를 읽습니다.
+`[{ "field": "keyword", "code": "Size", "message": "검색어은(는) 50자까지입니다", "values": { "max": 50 } }]`. 필드 메시지는 Spring 의
+메시지 코드(`Size.keyword`, `NotNull.customerDTO.login`, `NotNull` ...)로 같은 번들에서 찾습니다.
+`values` (3.1 부터) 는 제약이 선언한 값을 속성 이름으로 담습니다 - `validateXxxCodes` 가 부르는 이름: 숫자(`DecimalMin` 의 경계도)와 문자열,
+기본값 그대로인 속성(`Size` 의 `min` 0)과 `inclusive` 는 빼고, 없으면 `{}` (`NotNull`, `typeMismatch`, 직접 만든 제약).
+`{0}` 을 쓰는 메시지(`Size.keyword={0}은(는) {1}자까지입니다`)는 필드를 응답 언어의 라벨로 부릅니다
+(라벨 번들의 `ProductSrchDTO.keyword`: `@label(en=...)`, "--" 문구). 라벨이 없으면 예전처럼 속성 이름입니다.
+중첩 경로(`lines[0].quantity`)는 요소 타입의 라벨(`OrderLineDTO.quantity`)이고, 애플리케이션이 메시지에 필드 이름을 적었다면
+(`keyword=...`, Spring 방식) 그 이름을 둡니다. `field` 와 `detail`/`errors` 의 앞부분은 속성 경로 그대로입니다. 라벨은 필드의
+제약 오류에만 붙습니다: `typeMismatch` 나 `@RequestParam` 은 이름 그대로입니다.
+생성된 TypeScript 클라이언트의 `ApiError` 는 `code`, `fieldErrors` (필드 -> 메시지), `fieldValues` (필드 -> 값)를 읽습니다.
 `validateXxx` (필드 -> 메시지, 그대로) 옆의 `validateXxxCodes(value, partial)` 는 보내기 전에 같은 검사를 하고
 `fieldErrors` 가 부르는 이름으로 답합니다: `[{ field: "name", code: "Size", values: { max: 30 } }]` - `NotNull`, `Size`
 (`min`, `max`), `Min`/`Max` (`value`, 소수형이나 소수 값이면 `DecimalMin`/`DecimalMax`), `Pattern` (`regexp`), `Email`.
@@ -1199,6 +1206,9 @@ HTTP/1.1 409                       (헤더 없음)
   고쳤다면 그대로 둡니다. 새 형식을 쓰려면 파일을 지우고 다시 빌드하세요. 고친 파일도 런타임만 올리면 `@Valid` 의
   기본 메시지는 요청 언어로 나갑니다(`messages.text(f)`). 서비스 측 검증은 `messages.text(code + "." + field, v.getMessage())`
   를 `messages.violation(code + "." + field, v, v.getMessage())` 로 바꿔야 같아집니다.
+- 이미 있는(고친) `XxxApiErrors` 에서 `values` 를 쓰려면 파일의 `fieldError(field, code, message)` 대신 런타임으로 항목을 만드세요 -
+  `invalidBody` 에서 `Map<String, Object> entry = messages.fieldError(f);`, `invalid` 에서 `messages.fieldError(v)` (Kotlin:
+  `ex.bindingResult.fieldErrors.map { messages.fieldError(it) }`, `ex.constraintViolations.map { messages.fieldError(it) }`). `{0}` 의 라벨은 고칠 것이 없습니다.
 - `MessageSource` 빈이 여럿이고 primary 가 없으면 애플리케이션의 것은 쓰지 않습니다 (기동은 됨). classpath 의
   `messages_<언어>.properties` 와 도메인 번들은 그대로 찾습니다.
 - 번역이 있는지는 classpath 의 파일(`messages_<언어>`, 도메인 번들, `ValidationMessages`)로 봅니다. `spring.messages.basename`
@@ -1699,7 +1709,7 @@ pluginManagement {
 
 ```gradle
 plugins {
-    id 'io.elasticore' version '3.0.261119'
+    id 'io.elasticore' version '3.1.0-rc1'
 }
 
 elasticore {
@@ -2026,7 +2036,7 @@ relationships:
 | `@id` 필드 (복합 키 포함) | `primary_key` | |
 | `@unique`, `@Index(unique="true")` | `unique_keys` | 데이터셋 필드의 컬럼 이름으로 - `columnList` 의 속성 이름(`seatNo`)은 그 필드의 컬럼(`seat_no`, `@column` 이면 그 이름), 컬럼 이름은 대소문자와 상관없이 그 필드의 것(`@column(HALL_ID)` 이면 `HALL_ID`), 그 밖의 이름은 Hibernate 처럼(`seqCd` → `seq_cd`). 같은 키는 한 번. 내보내기에서 빠지는 컬럼(`@password`, `@writeonly`, `@sensitive`)이 든 키는 통째로 쓰지 않고 `[ossie]` 경고를 냅니다 - 나머지 컬럼만으로는 다른 키이고, 유일하지 않습니다 |
 | 값 필드 | `fields[]` + `expression.sql`(컬럼) + `datatype` | 타입 대응은 DSL 가이드 "값 타입 한눈에" 표 |
-| `@formula(sql)` | `expression` = 그 SQL | 계산 컬럼. 식이면 `expression.sql`, 서브쿼리(SELECT)가 들어 있으면 `dialects` 의 `ANSI_SQL` 항목 하나 - 아래 "식의 형태" |
+| `@formula(sql)` | `expression` = 그 SQL | 계산 컬럼. 식이면 `expression.sql`, 서브쿼리(SELECT)가 들어 있으면 `nonportable_dialects` 의 `ANSI_SQL` 항목 하나 - 아래 "식의 형태" |
 | `@extend(Parent)` 의 필드 | 자식 dataset 의 `fields` | 상속된 컬럼도 그 테이블에 있으므로 |
 | `@Embedded` 값 객체 | 그 컬럼들 (`deliveryAddress.city`) | `@embedded(prefix)` 면 `prefix_city` |
 | enum 필드 | `datatype: String` + `ai_context: "Codes: PLC = Placed, ..."`, 그리고 확장에 데이터로: `{"enumeration": "OrderStatus", "codes": {"PLC": "Placed", ...}}`. 언어별 라벨 컬럼(`label_en`, DSL 가이드 "enumeration 의 다른 언어 라벨")이 있으면 `ai_context` 에 `PLC = Placed (ja: 注文済み, ko: 주문됨)`, `codes` 옆에 `"code_labels": {"PLC": {"ja": "注文済み", "ko": "주문됨"}, ...}` | 테이블에는 코드만 있으므로 뜻을 함께 - 사람에게는 문장, 프로그램에게는 객체 |
@@ -2039,10 +2049,10 @@ relationships:
 | `metrics:` 의 지표 | 엔티티 하나: 그 dataset 의 `metrics[]`. 두 엔티티 이상의 지표를 계산: 모델의 `metrics[]` (`expression.sql`, `datatype`, `description`) | 선언한 것만. 문법은 DSL 가이드 "업무 지표". 아래 "지표가 들어가는 곳" |
 | `@terms(…)` (엔티티·필드·지표) | `ai_context.synonyms` | 업무 용어 |
 
-**식의 형태**: Ossie 의 `expression` 은 최상위 `sql` 과 `dialects` 목록 중 하나 이상을 가집니다. 최상위 `sql` 은
+**식의 형태**: Ossie 의 `expression` 은 최상위 `sql` 과 `nonportable_dialects` 목록 중 하나 이상을 가집니다. 최상위 `sql` 은
 이식 가능한 형태로, 스펙이 의미를 정의한 유일한 dialect 인 `OSSIE_SQL_2026` 으로 씁니다
 (`core-spec/expression_language.md` - 컬럼 참조, 산술·비교·논리 연산, `CASE WHEN`, 집계, `COALESCE`·`NULLIF`·`CAST`
-같은 함수). 둘 다 있으면 `sql` 이 우선합니다. `dialects` 의 dialect 이름은 자유 문자열이라 `ANSI_SQL` 같은 항목은 소비자가
+같은 함수). 둘 다 있으면 `sql` 이 우선합니다. `nonportable_dialects` 의 dialect 이름은 자유 문자열이라 `ANSI_SQL` 같은 항목은 소비자가
 **무시해도 됩니다**. 그래서 컬럼 이름인 필드 식과 `metrics:` 에서 만든 지표 식은 모두 최상위 `sql` 로 내보냅니다.
 `@formula` 는 식에 따라 갈립니다:
 
@@ -2053,7 +2063,7 @@ expression:
 
 # @formula("(select count(*) from ...)") - 서브쿼리
 expression:
-  dialects:
+  nonportable_dialects:
     - dialect: ANSI_SQL
       expression: "(select count(*) from ...)"
 ```
@@ -2062,7 +2072,7 @@ expression:
 없이 `ANSI_SQL` 항목 하나만 내보냅니다 - 읽는 쪽이 그 SQL 을 이해하면 쓰고, 아니면 건너뜁니다. `@formula` 필드는
 `nonportable_extensions` 에 `"formula": "database"` 가 붙어 데이터베이스가 계산하는 컬럼임을 알립니다.
 3.0.261027-rc2 까지는 모든 식을 `dialects` 목록으로 내보냈습니다(이식 가능한 식은 `dialect: OSSIE_SQL_2026`). Ossie 가 최상위
-`sql` 을 이식 가능한 형태로 정한 뒤(apache/ossie #617) 지금 형태로 바뀌었습니다 - 식의 내용은 같습니다.
+`sql` 을 이식 가능한 형태로 정한 뒤(apache/ossie #617) 지금 형태로 바뀌었습니다 - 식의 내용은 같습니다. 3.0.261203 까지 목록 이름은 `dialects` 였고, Ossie 가 `nonportable_dialects` 로 바꿨습니다(apache/ossie #817).
 
 **지표가 들어가는 곳**: Ossie 는 지표에 범위를 둡니다(스펙 "Metric Scoping"). 집계가 모두 엔티티 하나를 읽는 지표는 - 그 엔티티의
 지표끼리 계산한 `averageOrder: revenue / orderCount` 도 - 그 엔티티의 dataset 에 속합니다. dataset 의 `metrics` 에 쓰이고,
@@ -2156,6 +2166,50 @@ task elcore3(type: JavaExec) {
 
 > `elasticore-template`의 생성 소스는 **골든 파일**입니다. 이 모듈은 `output = 'v2'` 라
 > `elcore3` 도 호환 모드로 씁니다. `-Pv3`/`-Pforce`로 덮어썼다면 되돌리세요.
+
+### DSL 저장, 실행 중인 애플리케이션에 반영 (`gradle -t`)
+
+개발 중에는 저장한 DSL 파일이 JVM 을 멈추지 않고 실행 중인 애플리케이션에 반영됩니다. 연속 Gradle 빌드가
+재생성과 컴파일을 하고, Spring Boot DevTools 가 새 클래스로 애플리케이션 컨텍스트를 다시 띄웁니다.
+DSL 은 바뀌지 않습니다. 터미널 두 개와 설정 두 개입니다.
+
+```groovy
+// build.gradle - DevTools 는 bootRun 의 클래스패스에만 있고 jar 에는 들어가지 않습니다
+dependencies {
+    developmentOnly 'org.springframework.boot:spring-boot-devtools'
+}
+```
+
+```yaml
+# application-dev.yml (bootRun 에 --spring.profiles.active=dev) - 빌드가 모두 쓰인 뒤 한 번만 재시작
+spring:
+  devtools:
+    restart:
+      additional-paths: build/elasticore/reload
+      trigger-file: .reloadtrigger
+```
+
+```bash
+./gradlew -t classes    # 터미널 1: blueprint 파일을 저장할 때마다 재생성하고 컴파일
+./gradlew bootRun --args=--spring.profiles.active=dev   # 터미널 2: 애플리케이션
+```
+
+- 플러그인은 blueprint 파일을 `elcore3`(그리고 `elcore`, `elcore3ts`)의 입력으로 선언합니다. 그래서 연속 빌드가
+  저장에 반응하고, 컴파일이 안 된 저장 뒤에도 반응합니다. 생성이 그 안에 쓰는 파일(`schema.yml`,
+  `semantic_model.yml`, `_resource/`)은 감시하지 않습니다. `generateBeforeCompile = false` 면 `-t elcore3 classes`.
+- `classes` 뒤에 `elcoreReloadTrigger` 가 붙습니다. 어느 모듈이든 클래스나 리소스가 바뀌면(blueprint 에 복사된
+  가이드 `blueprint/*.md` 는 빼고 - 애플리케이션이 읽지 않습니다) 모든 모듈의
+  `build/elasticore/reload/.reloadtrigger` 를 갱신합니다. 트리거 파일이 없으면 DevTools 가 컴파일러가 아직 쓰는
+  도중에 재시작해서, 반쯤 된 빌드로 뜰 수 있습니다(`required a bean ... that could not be found`). 두 설정은
+  Gradle 로 띄우는 프로필에만 두세요. 이 설정이 있으면 DevTools 는 이 파일이 바뀔 때만 재시작합니다.
+- DSL 에 실수가 있으면 빌드가 DSL 경고를 보여 주고 실패합니다. 애플리케이션은 마지막으로 성공한 버전을
+  계속 제공하고, 빌드가 되는 다음 저장에서 다시 뜹니다.
+- IDE 에서 저장한 직접 작성 코드도 같은 연속 빌드가 컴파일하고, 같은 방식으로 애플리케이션을 다시 띄웁니다.
+- 테이블 변경은 애플리케이션의 스키마 설정을 따릅니다. `ddl-auto: create-drop` 이면 재시작할 때마다 개발 DB 를
+  다시 만듭니다.
+- 이 저장소의 pet store(엔티티 16개, 생성 파일 약 175개)에서 잰 값: 저장부터 새 필드가 응답에 나오기까지
+  약 12초, 그중 컨텍스트 재시작이 3~4초입니다(처음 기동은 18~23초).
+  작은 프로젝트는 더 짧습니다.
 
 ### CI 에서 점검 (`elcoreValidate`)
 

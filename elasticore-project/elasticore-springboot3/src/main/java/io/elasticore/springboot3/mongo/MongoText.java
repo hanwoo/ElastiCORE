@@ -1,5 +1,8 @@
 package io.elasticore.springboot3.mongo;
 
+import io.elasticore.springboot3.mapper.Words;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.regex.Pattern;
 
 /**
@@ -39,6 +42,17 @@ public final class MongoText {
             else appendQuoted(sb, ch);
         }
         return Pattern.compile(sb.append('$').toString(), Pattern.DOTALL);
+    }
+
+    /**
+     * The patterns of a words search ({@code @search(words: ...)}), one per word: the text split as the JPA code
+     * splits it (Words.of - on white space, each word once, the first five), each word found anywhere in a value,
+     * as written and ignoring case. Empty for a text without a word, which narrows nothing.
+     */
+    public static List<Pattern> words(String text) {
+        List<Pattern> out = new ArrayList<Pattern>();
+        for (String word : Words.of(text)) out.add(match(word, true, true, true));
+        return out;
     }
 
     /** The text with every character a regular expression reads escaped. */

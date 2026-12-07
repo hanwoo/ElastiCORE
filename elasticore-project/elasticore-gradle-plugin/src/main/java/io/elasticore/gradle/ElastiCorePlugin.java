@@ -112,8 +112,9 @@ public class ElastiCorePlugin implements Plugin<Project> {
         TaskProvider<JavaExec> elcoreMigrationCheck = project.getTasks()
                 .register("elcoreMigrationCheck", JavaExec.class, task -> {
                     task.setGroup(GROUP);
-                    task.setDescription("Reports what the first 3.0 build of a project 2.x generated would do,"
-                            + " writing nothing (build/elasticore/migration-check.md)");
+                    task.setDescription("Reports what the next build would do - the first 3.0 build of a project"
+                            + " 2.x generated, or what 3.1 changes in a project 3.0 generated - writing nothing"
+                            + " (build/elasticore/migration-check.md)");
                     task.setClasspath(tools);
                     task.getMainClass().set(RULE_ENGINE);
                     task.systemProperty("elasticore.migration.check", "true");
@@ -167,8 +168,21 @@ public class ElastiCorePlugin implements Plugin<Project> {
                     task.args(new File(evaluated.getProjectDir(), "src/main/java").getAbsolutePath());
                 }
             });
-            elcore3.configure(task -> ruleEngineArguments(task, evaluated, extension));
-            elcore3ts.configure(task -> ruleEngineArguments(task, evaluated, extension));
+            // The DSL as the generation tasks' inputs, so a continuous build
+            // (gradle -t) regenerates when a blueprint file is saved - also after
+            // a build that failed before the resources were copied. They declare
+            // no outputs, so they still run every time, as before.
+            List<File> blueprints = blueprintsOf(evaluated, extension);
+            elcore.configure(task -> watchBlueprints(task, evaluated, blueprints));
+            elcore3.configure(task -> {
+                ruleEngineArguments(task, evaluated, extension);
+                watchBlueprints(task, evaluated, blueprints);
+            });
+            elcore3ts.configure(task -> {
+                ruleEngineArguments(task, evaluated, extension);
+                watchBlueprints(task, evaluated, blueprints);
+            });
+            reloadTrigger(evaluated);
             elcoreDdl.configure(task -> ruleEngineArguments(task, evaluated, extension));
             elcoreMigrationCheck.configure(task -> ruleEngineArguments(task, evaluated, extension));
             elcoreValidate.configure(task -> {
@@ -553,6 +567,159 @@ public class ElastiCorePlugin implements Plugin<Project> {
         if (project.hasProperty(property)) {
             task.systemProperty(systemProperty, String.valueOf(project.property(property)));
         }
+    }
+
+    /** The blueprint directories generation reads: each module's, or the project's own. */
+    private List<File> blueprintsOf(Project project, ElastiCoreExtension extension) {
+        List<File> out = new ArrayList<File>();
+        List<String> modules = modulesOf(project, extension);
+        if (modules.isEmpty())
+            modules =
+                    java.util.Collections.singletonList(project.getProjectDir().getAbsolutePath());
+        for (String module : modules) out.add(new File(module, BLUEPRINT));
+        return out;
+    }
+
+    /**
+     * The DSL files as a task's inputs - what a continuous build watches. The
+     * two files generation writes into the blueprint itself are left out, so
+     * a run does not set off the next one.
+     */
+    private static void watchBlueprints(JavaExec task, Project project, List<File> blueprints) {
+        for (int i = 0; i < blueprints.size(); i++) {
+            File dir = blueprints.get(i);
+            task.getInputs()
+                    .files(project.fileTree(dir, tree -> {
+                        tree.include("**/*.yml", "**/*.yaml");
+                        // Written by generation: the schema, the Ossie model, a remote diagram's copy.
+                        tree.exclude("schema.yml", "semantic_model.yml", "**/_resource/**");
+                    }))
+                    .withPropertyName("blueprint" + i)
+                    .withPathSensitivity(org.gradle.api.tasks.PathSensitivity.RELATIVE);
+        }
+    }
+
+    /**
+     * A module's resources output without the guides generation copies into
+     * the blueprint root (blueprint/*.md, the guide index too): the running
+     * application does not read them, and processResources writes them again
+     * on every build - a continuous build that watched them ran a second build
+     * after a save (issue 450).
+     */
+    private static org.gradle.api.file.FileTree withoutGuides(Project project, File resources) {
+        return project.fileTree(resources, tree -> tree.exclude("blueprint/*.md"));
+    }
+
+    /** The file the build touches once the classes and resources of every module are written. */
+    static final String RELOAD_TRIGGER = ".reloadtrigger";
+
+    /**
+     * After {@code classes}: build/elasticore/reload/.reloadtrigger in each
+     * module, touched when the classes or resources of any module changed
+     * (up to date otherwise). Spring Boot DevTools pointed at it (trigger-file)
+     * restarts once, on the whole build, instead of while the compiler is
+     * still writing - which started the application on half a build. Every
+     * module's trigger follows every module's output, so an application
+     * module restarts on a change generation made in another one.
+     *
+     * One task, in the project that runs generation: a module that applies the
+     * plugin itself has its own and is left to it. Registered in every build,
+     * not only a continuous one, so the configuration cache cannot hand a
+     * continuous build a graph without it; nothing else reads the file.
+     */
+    private void reloadTrigger(Project project) {
+        List<Project> targets = new ArrayList<Project>(project.getSubprojects());
+        targets.add(project);
+        // The directories as files, not as the tasks' outputs: depending on them would compile
+        // every module whenever one module's classes are built. Ordered after them instead.
+        java.util.concurrent.Callable<List<Object>> outputs = () -> {
+            List<Object> out = new ArrayList<Object>();
+            for (Project target : reloadTargets(project, targets)) {
+                org.gradle.api.tasks.SourceSetOutput output = mainOf(target).getOutput();
+                File resources = output.getResourcesDir();
+                for (File f : output.getFiles()) {
+                    if (f.equals(resources)) out.add(withoutGuides(project, f));
+                    else out.add(f);
+                }
+            }
+            return out;
+        };
+        java.util.concurrent.Callable<List<Object>> classesTasks = () -> {
+            List<Object> out = new ArrayList<Object>();
+            for (Project target : reloadTargets(project, targets)) {
+                out.add(target.getTasks().named("classes"));
+                out.add(target.getTasks().named(mainOf(target).getCompileJavaTaskName()));
+                out.add(target.getTasks().named(mainOf(target).getProcessResourcesTaskName()));
+                if (target.getTasks().getNames().contains("compileKotlin")) {
+                    out.add(target.getTasks().named("compileKotlin"));
+                }
+            }
+            return out;
+        };
+        java.util.concurrent.Callable<List<File>> triggers = () -> {
+            List<File> out = new ArrayList<File>();
+            for (Project target : reloadTargets(project, targets)) {
+                out.add(new File(
+                        target.getLayout().getBuildDirectory().get().getAsFile(),
+                        "elasticore/reload/" + RELOAD_TRIGGER));
+            }
+            return out;
+        };
+        TaskProvider<org.gradle.api.Task> touch = project.getTasks().register("elcoreReloadTrigger", task -> {
+            task.setGroup(GROUP);
+            task.setDescription("Touches build/elasticore/reload/" + RELOAD_TRIGGER
+                    + " when the classes or resources changed (Spring Boot DevTools trigger-file)");
+            task.getInputs()
+                    .files(outputs)
+                    .withPropertyName("output")
+                    .withPathSensitivity(org.gradle.api.tasks.PathSensitivity.RELATIVE);
+            task.getOutputs().files(triggers).withPropertyName("triggers");
+            task.mustRunAfter(classesTasks);
+            task.doLast(t -> {
+                byte[] now =
+                        String.valueOf(System.currentTimeMillis()).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                for (File trigger : t.getOutputs().getFiles()) {
+                    try {
+                        java.nio.file.Files.createDirectories(
+                                trigger.getParentFile().toPath());
+                        java.nio.file.Files.write(trigger.toPath(), now);
+                    } catch (java.io.IOException e) {
+                        throw new java.io.UncheckedIOException(e);
+                    }
+                }
+            });
+        });
+        for (Project target : targets) {
+            target.getPluginManager().withPlugin("java", applied -> target.getTasks()
+                    .named("classes")
+                    // Decided when the task graph is built: a module of the generator's own
+                    // classpath compiles before generation and is not followed by it -
+                    // running elcore3 alone would otherwise compile the whole application.
+                    .configure(classes -> classes.finalizedBy(project.provider(() -> {
+                        boolean own =
+                                target != project && target.getPluginManager().hasPlugin("io.elasticore");
+                        boolean generator = generatorModules(project).contains(target.getPath());
+                        return own || generator
+                                ? java.util.Collections.emptyList()
+                                : java.util.Collections.singletonList(touch.get());
+                    }))));
+        }
+    }
+
+    /** The modules whose trigger this project keeps: those with main classes, not applying the plugin themselves. */
+    private static List<Project> reloadTargets(Project project, List<Project> targets) {
+        List<Project> out = new ArrayList<Project>();
+        for (Project target : targets) {
+            if (target != project && target.getPluginManager().hasPlugin("io.elasticore")) continue;
+            if (mainOf(target) != null) out.add(target);
+        }
+        return out;
+    }
+
+    private static org.gradle.api.tasks.SourceSet mainOf(Project project) {
+        org.gradle.api.tasks.SourceSetContainer sets =
+                project.getExtensions().findByType(org.gradle.api.tasks.SourceSetContainer.class);
+        return sets == null ? null : sets.findByName("main");
     }
 
     /**

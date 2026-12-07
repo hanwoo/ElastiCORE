@@ -21,12 +21,15 @@ enumeration:
     fields:
       code: string(2) @code
       name: string(30)
+      # Columns besides the code and the label: PaymentMethodColumns in the TypeScript client.
+      online: boolean
+      feePercent: int
     enum:
-      CREDIT_CARD: CC,Credit Card
-      DEBIT_CARD: DC,Debit Card
-      BANK_TRANSFER: BT,Bank Transfer
-      PAYPAL: PP,PayPal
-      CASH: CA,Cash
+      CREDIT_CARD: CC,Credit Card,true,3
+      DEBIT_CARD: DC,Debit Card,true,1
+      BANK_TRANSFER: BT,Bank Transfer,true,0
+      PAYPAL: PP,PayPal,true,4
+      CASH: CA,Cash,false,0
 
   CustomerType:
     meta: enum @db(code) @json(code)

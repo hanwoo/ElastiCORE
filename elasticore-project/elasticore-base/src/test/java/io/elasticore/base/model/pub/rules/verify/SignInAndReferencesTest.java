@@ -844,7 +844,7 @@ public class SignInAndReferencesTest {
         String kt = kt("adapter/in/web/SrshopApiErrors.kt");
         assertTrue(kt.contains("problem(HttpStatus.CONFLICT, \"state\", \"Not allowed in this state\", detail)"), kt);
         assertTrue(kt.contains("@Import(RequestShapeErrors::class)"), kt);
-        assertTrue(kt.contains("messages.violation(code + \".\" + field, it, it.message)"), kt);
+        assertTrue(kt.contains("ex.constraintViolations.map { messages.fieldError(it) }"), kt);
 
         // A row a GET or DELETE names that is not there: the problem body's 404, in Kotlin too.
         String ktControl = kt("adapter/in/web/SrOrderController.kt");

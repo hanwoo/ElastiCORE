@@ -251,32 +251,43 @@ public class DddStateRules implements CodeRules {
      * the generated move cannot know where it goes, the request has to send it,
      * and it was dropped without a word (issue 170) - unless the behavior class
      * overrides the command, where the parameter is the developer's to use.
+     *
+     * A secret field - @password, @writeonly, @nooutput - is never filled from a
+     * parameter of its name: a command that asks for the current password to
+     * confirm (withdraw, change of e-mail) would store it as it came, unhashed.
+     * Such a parameter is not kept, and the warning says why.
      */
     private static List<String> kept(EntitySpec e, EntitySpec.CommandSpec cmd, boolean kt) {
         List<String> out = new ArrayList<String>();
         if (cmd == null) return out;
         List<String> unused = new ArrayList<String>();
+        List<String> secrets = new ArrayList<String>();
         for (FieldSpec p : cmd.params()) {
             FieldSpec field = field(e, p.name());
             // In Kotlin an optional parameter cannot fill a required field.
             boolean fits = !kt || p.required() || field == null || !field.required();
-            if (field != null
+            boolean same = field != null
                     && fits
                     && !field.isEntityRef()
                     && !field.isList()
-                    && simple(field.typeName()).equals(simple(p.typeName()))) {
+                    && simple(field.typeName()).equals(simple(p.typeName()));
+            String secret = field == null ? null : secretOf(field);
+            if (same && secret == null) {
                 out.add(String.format("    this.%s = %s%s", field.name(), p.name(), kt ? "" : ";"));
             } else {
                 unused.add(p.name());
+                if (secret != null) secrets.add(secretReason(p.name(), secret));
             }
         }
         // Overridden in the behavior class: that is where the warning sends
         // the parameter, so it is not said again (issue 229).
         if (!unused.isEmpty() && !io.elasticore.base.model.pub.rules.BehaviorOverrides.overrides(e, cmd.name())) {
+            StringBuilder why = new StringBuilder();
+            for (String s : secrets) why.append("; ").append(s);
             io.elasticore.base.model.pub.rules.ModelCheck.warn(String.format(
                     "[%s] %s.%s(%s): the generated move does not keep %s - name a parameter as the field it fills"
                             + " (a field of %s of the same type is set by the move), or override %s in %s and keep it"
-                            + " there",
+                            + " there%s",
                     e.domainClassName(),
                     e.getName(),
                     cmd.name(),
@@ -284,9 +295,30 @@ public class DddStateRules implements CodeRules {
                     String.join(", ", unused),
                     e.getName(),
                     cmd.name(),
-                    e.getName()));
+                    e.getName(),
+                    why));
         }
         return out;
+    }
+
+    /** The annotations of a field a move never fills from a parameter, in the order they are named. */
+    private static final String[] SECRET = {"password", "writeonly", "nooutput"};
+
+    /** The annotation that makes the field secret to a move, or null for a field a move may fill. */
+    static String secretOf(FieldSpec field) {
+        for (String a : SECRET) {
+            if (field.hasDsl(a)) return a;
+        }
+        return null;
+    }
+
+    private static String secretReason(String name, String annotation) {
+        String said = name + " is a @" + annotation + " field: the move does not store it";
+        if ("password".equals(annotation)) {
+            return said + "; if the command sets a new password, hash it through PasswordHasher and store it in"
+                    + " your own code";
+        }
+        return said + "; if the command sets it, store it in your own code";
     }
 
     /**

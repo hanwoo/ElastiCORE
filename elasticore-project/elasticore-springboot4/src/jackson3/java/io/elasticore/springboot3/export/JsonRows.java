@@ -3,6 +3,7 @@ package io.elasticore.springboot3.export;
 import com.fasterxml.jackson.annotation.JsonFormat;
 import io.elasticore.springboot3.mask.Mask;
 import io.elasticore.springboot3.mask.MaskJackson;
+import io.elasticore.springboot3.mask.Masks;
 import java.io.StringWriter;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -77,7 +78,11 @@ final class JsonRows {
      * text and the property is not masked, the date itself, for a sheet's date cell.
      */
     List<Object> values(Object row, Class<?> view, List<String> columns, boolean typed) {
-        byte[] json = (view == null ? mapper.writer() : mapper.writerWithView(view)).writeValueAsBytes(row);
+        // A row of a list: a field masked only in lists (MaskScope.LIST) is masked here too, though the row is
+        // written on its own.
+        byte[] json = (view == null ? mapper.writer() : mapper.writerWithView(view))
+                .withAttribute(Masks.LIST, true)
+                .writeValueAsBytes(row);
         Map<String, Object> found = new LinkedHashMap<String, Object>();
         try (JsonParser parser = mapper.createParser(json)) {
             if (parser.nextToken() == JsonToken.START_OBJECT) {

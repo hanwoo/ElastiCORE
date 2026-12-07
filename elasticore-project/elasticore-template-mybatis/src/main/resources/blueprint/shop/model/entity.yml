@@ -71,6 +71,17 @@ entity:
       opensAt: time
       stampedAt: timestamp
 
+  # Issues 355 and 392: the account is shown by its last four digits in every answer (@Mask DIGITS, tail = 4); the
+  # phone is masked where many rows are shown - a search, the export - and plain in one row's answer (scope = LIST).
+  # Sent back as either answer showed them, an update keeps the stored values.
+  Contact:
+    meta: entity @expose(pageSize=20, methods="create,read,search,update,delete,export") @access(*=public) -- contact
+    fields:
+      contactId: long @id @sequence
+      name: string(50)! @search(like)
+      account: string(30) @env:maskaccount
+      tel: string(20) @env:masklisttel
+
   PurchaseOrder:
     meta: entity @expose(20) @access(*=public) -- order
     fields:

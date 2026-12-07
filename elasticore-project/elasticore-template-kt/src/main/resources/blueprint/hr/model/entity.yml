@@ -6,7 +6,7 @@ entity:
       code: string(10)! @search(eq)
       name: string(100)! @search(like)
       nameInsensitive: string(100) @search(%__%)
-      description: text
+      description: string(1000)
       budget: bigdecimal(14.2) @search(between)
       headCount: int @default(0) @search(>=)
       maxCapacity: int @default(100) @search(<=)

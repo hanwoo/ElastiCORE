@@ -1,10 +1,12 @@
 package io.elasticore.springboot3.bean;
 
 import io.elasticore.springboot3.util.ReflectUtils;
+import io.elasticore.springboot3.validation.BadRequestException;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -111,6 +113,22 @@ public final class PortRows {
     }
 
     /**
+     * What an input's getPageable() answers, or null when it cannot be asked (then the fields are read). A page
+     * the caller got wrong - getPageable()'s 400, a page larger than the search's maximum - stays the caller's
+     * 400 rather than turning into the default page.
+     */
+    public static Pageable askedPage(Method method, Object input) {
+        try {
+            return (Pageable) method.invoke(input);
+        } catch (InvocationTargetException e) {
+            if (e.getCause() instanceof BadRequestException refused) throw refused;
+            return null;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    /**
      * The page a call asks for: a Pageable, an input's getPageable(), a map's
      * page and size, an input's page and size fields - page 0 of 50 when it
      * names none (as DbmsServiceProxyFactory reads it).
@@ -127,11 +145,8 @@ public final class PortRows {
             if ((method.getName().equals("getPageable") || method.getName().equals("pageable"))
                     && Pageable.class.isAssignableFrom(method.getReturnType())
                     && method.getParameterCount() == 0) {
-                try {
-                    return (Pageable) method.invoke(input);
-                } catch (Exception e) {
-                    // read as the fields below
-                }
+                Pageable fromInput = askedPage(method, input);
+                if (fromInput != null) return fromInput;
             }
         }
         if (input instanceof Map) {

@@ -285,6 +285,35 @@ public final class AnnotationWords {
         return out;
     }
 
+    /**
+     * The annotations written on a line, before the "--" text, whose '(' is not closed (issue 449). The
+     * brackets are optional to {@link #ANNOTATION}: with no ')' that closes them the bare name matches,
+     * and the arguments after its '(' are not read. A '(' or ')' inside a quoted value the loader reads
+     * (issue 267) closes nothing early and is not one.
+     */
+    static List<String> unclosed(String line) {
+        List<String> out = new ArrayList<String>();
+        if (line == null) return out;
+        String text = line;
+        int comment = text.indexOf(" --");
+        if (comment < 0 && text.startsWith("--")) comment = 0;
+        if (comment >= 0) text = text.substring(0, comment);
+        Matcher m = ANNOTATION.matcher(text);
+        while (m.find()) {
+            if (m.end() == m.end(1) && m.end() < text.length() && text.charAt(m.end()) == '(') out.add(m.group(1));
+        }
+        return out;
+    }
+
+    /** The warnings for the annotations of a line whose '(' is not closed; empty when there are none. */
+    static List<String> unclosedWarnings(String domain, String where, String line) {
+        List<String> out = new ArrayList<String>();
+        for (String name : unclosed(line)) {
+            out.add(String.format("[%s] %s: @%s( is not closed - its arguments are not read", domain, where, name));
+        }
+        return out;
+    }
+
     /** The names a domain's env.yml annotations: setting declares, lowercased. */
     static Set<String> declared(Map<String, Object> config) {
         Set<String> out = new HashSet<String>();

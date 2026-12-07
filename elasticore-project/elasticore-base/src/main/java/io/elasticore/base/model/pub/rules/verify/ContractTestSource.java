@@ -269,6 +269,7 @@ final class ContractTestSource {
             privacy.decrypted |= t.decryptedTests;
             privacy.puts |= t.putTests > 0;
             export.tests |= t.exportTests > 0;
+            export.masked |= t.maskedExportTests;
             if (principal == null) withoutOwner(t, unowned);
             Source src = new Source(t.e.getName() + "ContractTest", t.render(pkg, support, Groups.ALL), t.tests.size());
             fallbacks(t, pkg, support, src);
@@ -413,6 +414,9 @@ final class ContractTestSource {
         /** Some test of the export is written: the export, the search's rows, the checks of the file. */
         boolean tests;
 
+        /** Some test checks a field masked in lists only (@Mask scope LIST) in the file: assertExportedMasked. */
+        boolean masked;
+
         final List<String> skipped;
 
         Export(List<String> skipped) {
@@ -501,7 +505,8 @@ final class ContractTestSource {
         "exportedRows",
         "assertSameRows",
         "assertWritten",
-        "assertTooManyRows"
+        "assertTooManyRows",
+        "assertExportedMasked"
     };
 
     /**
@@ -1411,18 +1416,24 @@ final class ContractTestSource {
             }
             visiting.push(target.getName());
             try {
-                b.fields = fields(
-                        target,
-                        targetDto,
-                        target == e ? promises : java.util.Collections.<Promise>emptyList(),
-                        visiting,
-                        b,
-                        null);
+                b.fields = fields(target, targetDto, target == e ? promises : promisesOf(target), visiting, b, null);
             } finally {
                 visiting.pop();
             }
             if (b.problem == null) builders.put(target.getName(), b);
             return b;
+        }
+
+        /**
+         * What another entity's @invariant promises, read as the entity's own are: a row the test makes for a
+         * reference must pass them too - Product @invariant(price > 0) takes no price of 0.
+         */
+        private List<Promise> promisesOf(EntitySpec target) {
+            List<Promise> out = new ArrayList<Promise>();
+            if (!s.invariants || !target.aggregateRoot() || !target.hasMeta("invariant")) return out;
+            for (String[] declared : DddInvariantRules.declaredPromises(target))
+                out.add(read(declared[0], declared[1]));
+            return out;
         }
 
         /** Whether its controller is written: as this run wrote it for the domain, as the DSL says for another. */
@@ -1456,8 +1467,13 @@ final class ContractTestSource {
                     // A member's reference to its root is the root's to set.
                     if (backTo != null && backTo.equals(simple(relation.typeName()))) continue;
                     boolean needed = relation.required() || f.required() || derivedThrough.contains(relation.name());
-                    if (!needed) continue;
+                    // A member's reference is what the member is about - an order line's item - and the
+                    // service may well read it to make the line, required or not: it is sent with a row
+                    // made for it where one can be. Where none can, the member goes without it, as before.
+                    boolean wanted = !needed && backTo != null;
+                    if (!needed && !wanted) continue;
                     EntitySpec other = entity(simple(relation.typeName()));
+                    if (other == null && wanted) continue;
                     if (other == null) {
                         into.problem = relation.name() + " names " + relation.typeName()
                                 + ", which is not an entity of the run";
@@ -1470,6 +1486,7 @@ final class ContractTestSource {
                     if (other.pkField() == null
                             || !keyName.equals(other.pkField().name())) continue;
                     Builder needs = builder(other, visiting);
+                    if (needs.problem != null && wanted) continue;
                     if (needs.problem != null) {
                         into.problem = relation.name() + ": " + needs.problem;
                         return out;
@@ -2397,10 +2414,15 @@ final class ContractTestSource {
             accessOf("create");
             if (rows && updates()) accessOf("update");
             if (rows && deletes()) accessOf("delete");
-            if (rows && s.commands && DddBehaviorRules.splits(e)) {
-                // POST /{id}/command: each declared command, and each move of a lifecycle.
+            boolean split = s.commands && DddBehaviorRules.splits(e);
+            // A layered CoreService writes each move as a command too, checked as the DDD ones are (issue 409).
+            boolean layered = s.lifecycles && io.elasticore.base.model.pub.rules.base.ServiceStateRules.writes(e);
+            if (rows && (split || layered)) {
+                // POST /{id}/command: each declared command of a split root, and each move of a lifecycle.
                 Set<String> done = new LinkedHashSet<String>();
-                for (EntitySpec.CommandSpec c : e.commands()) done.add(c.name());
+                if (split) {
+                    for (EntitySpec.CommandSpec c : e.commands()) done.add(c.name());
+                }
                 if (s.lifecycles) {
                     for (EntitySpec.StateMachine m : e.stateMachines()) {
                         for (EntitySpec.Move mv : m.moves()) {
@@ -2870,11 +2892,11 @@ final class ContractTestSource {
          * finds the row by its value and not by another. What cannot be tested is counted, with why.
          */
         void privacy() {
-            Map<String, String> maskOf = new HashMap<String, String>();
-            for (MaskedFields.Masked m : MaskedFields.of(e)) maskOf.put(m.field(), m.maskType());
+            Map<String, MaskedFields.Masked> maskOf = new HashMap<String, MaskedFields.Masked>();
+            for (MaskedFields.Masked m : MaskedFields.of(e)) maskOf.put(m.field(), m);
             for (FieldSpec f : dto.fields()) {
                 FieldSpec declared = field(e, f.name());
-                String maskType = maskOf.get(f.name());
+                MaskedFields.Masked maskType = maskOf.get(f.name());
                 boolean encrypted = declared != null && declared.hasDsl(EncryptRules.ENCRYPT) && f.isStringType();
                 if (maskType == null && !encrypted) continue;
                 String where = e.getName() + "." + f.name() + (maskType != null ? " @Mask" : " @encrypt");
@@ -2897,7 +2919,7 @@ final class ContractTestSource {
                 Sample value = privateValue(f, declared, maskType);
                 if (value == null) {
                     privacySkip(where + ": no value of " + f.typeName() + " the generator builds fits it"
-                            + (maskType != null ? " and shows " + maskName(maskType) : ""));
+                            + (maskType != null ? " and shows " + maskLabel(maskType) : ""));
                     continue;
                 }
                 if (maskType != null) {
@@ -2928,7 +2950,7 @@ final class ContractTestSource {
          * letters or more for NAME - unique for each row; its @pattern's where it has one. Null when none
          * fits the field's length.
          */
-        private Sample privateValue(FieldSpec f, FieldSpec declared, String maskType) {
+        private Sample privateValue(FieldSpec f, FieldSpec declared, MaskedFields.Masked maskType) {
             if (regex(f) != null) {
                 String v = text(f, false);
                 return v == null ? null : new Sample(v, v.startsWith("vary("));
@@ -2936,7 +2958,28 @@ final class ContractTestSource {
             int max = f.validationMaxLength();
             if (max < 0) max = f.rawLength() > 0 ? f.rawLength() : 0;
             int min = Math.max(0, f.minLength());
-            String type = maskType == null ? null : maskName(maskType);
+            String type = maskType == null ? null : maskType.shape();
+            if (f.hasDsl("email")) {
+                // Its validation refuses any other value, whatever the mask.
+                int n = fit(max, min, 24, "EMAIL".equals(type) ? 8 : 6);
+                return n < 0 ? null : new Sample("email(" + n + ")", true);
+            }
+            if ("PARTS".equals(type)) {
+                // Two parts at least, so that a mask keeping the first shows the second masked.
+                String separator = maskType.separator() == null ? " " : maskType.separator();
+                int n = separator.isEmpty() ? -1 : fit(max, min, 12 + separator.length(), 2 + separator.length());
+                if (n >= 0) {
+                    int first = (n - separator.length()) / 2;
+                    return new Sample(
+                            "text(" + first + ") + " + lang.string(separator) + " + text("
+                                    + (n - separator.length() - first) + ")",
+                            true);
+                }
+            }
+            if ("DIGITS".equals(type)) {
+                int n = fit(max, min, 12, 4);
+                return n < 0 ? null : new Sample("digits(" + n + ")", true);
+            }
             boolean digits = declared != null
                     && EncryptRules.DIGITS.equalsIgnoreCase(String.valueOf(declared.dslValue(EncryptRules.ENCRYPT))
                             .trim());
@@ -2986,7 +3029,7 @@ final class ContractTestSource {
         }
 
         /** The read and the search show the field as its mask writes the value sent. */
-        private void shownMasked(FieldSpec f, String maskType, Sample value) {
+        private void shownMasked(FieldSpec f, MaskedFields.Masked maskType, Sample value) {
             String where = e.getName() + "." + f.name() + " @Mask";
             if (ControllerBaseRules.exposeOmitted(e).contains("read")) {
                 privacySkip(where + ": its API takes no read (@expose methods), so no answer of a row is read");
@@ -3012,22 +3055,88 @@ final class ContractTestSource {
                             + ", so no search is narrowed to the test's row - the read is checked");
                 }
             }
-            String name = maskName(maskType);
+            String name = maskLabel(maskType);
+            String path = constant(e);
+            String key = lang.string(json(e.pkFields().get(0)));
+            if (maskType.inListOnly()) {
+                // scope = LIST (issue 392): one row's answer shows the value, a list masks it.
+                Test t = privacyTest(
+                        f.name() + "IsMaskedInListsOnly",
+                        f.name() + ": masked in lists only (@Mask " + name + ", scope LIST) - the read shows the"
+                                + " value sent"
+                                + (narrowed != null ? ", the search what " + name + " makes of it" : ""));
+                rowWith(t, f, value);
+                t.lines.add(lang.text("masked", "masked(sent, " + maskFunction(maskType) + ".apply(sent))"));
+                t.lines.add(lang.stmt("assertValue(read(" + path + ", id), " + lang.string(json(f)) + ", sent)"));
+                if (narrowed != null) {
+                    t.lines.add(lang.stmt("assertFoundMasked(search(" + path + ", " + narrowed + "), " + key + ", id, "
+                            + lang.string(json(f)) + ", masked)"));
+                }
+                exportedMasked(f, maskType, value);
+                return;
+            }
             Test t = privacyTest(
                     f.name() + "IsShownMasked",
                     f.name() + ": shown masked (@Mask " + name + ") - the read"
                             + (narrowed != null ? " and the search" : "") + " show what " + name
                             + " makes of the value sent");
             rowWith(t, f, value);
-            t.lines.add(lang.text("masked", "masked(sent, " + maskType + ".apply(sent))"));
-            String path = constant(e);
-            String key = lang.string(json(e.pkFields().get(0)));
+            t.lines.add(lang.text("masked", "masked(sent, " + maskFunction(maskType) + ".apply(sent))"));
             t.lines.add(lang.stmt("assertMasked(read(" + path + ", id), " + lang.string(json(f)) + ", masked)"));
             if (narrowed != null) {
                 t.lines.add(lang.stmt("assertFoundMasked(search(" + path + ", " + narrowed + "), " + key + ", id, "
                         + lang.string(json(f)) + ", masked)"));
             }
         }
+
+        /** How a test names the mask: its MaskType constant, or "using" for a class of the project's. */
+        private String maskLabel(MaskedFields.Masked mask) {
+            return "USING".equals(mask.shape()) ? "using" : mask.shape();
+        }
+
+        /**
+         * The function a test masks the value sent with, as the generated update does: the MaskType constant, or the
+         * runtime's function of the DTO field's own annotation.
+         */
+        private String maskFunction(MaskedFields.Masked mask) {
+            String dtoClass = e.pkg("dto") + "." + e.dtoClassName();
+            return mask.function(lang.kotlin ? dtoClass + "::class.java" : dtoClass + ".class");
+        }
+
+        /**
+         * scope = LIST: the export is a list, so the file shows the field masked (issue 392) - the row of the test
+         * exported with its key and the field. Where the API has no export, nothing is written.
+         */
+        private void exportedMasked(FieldSpec f, MaskedFields.Masked mask, Sample value) {
+            if (!ControllerBaseRules.exports(e)) return;
+            String where = e.getName() + "." + f.name() + " @Mask scope LIST";
+            // No POST /export: export() says so once.
+            if (!exported.contains(key(modelOf.get(e), e.getName()))) return;
+            String result = e.searchResultDtoName();
+            if (result != null && !result.trim().isEmpty() && !result.trim().equals(e.dtoClassName())) {
+                exportSkip(where + ": its search answers with " + result.trim() + ", not " + e.dtoClassName()
+                        + ", so the file's columns are its own");
+                return;
+            }
+            String path = constant(e);
+            String key = lang.string(json(e.pkFields().get(0)));
+            String name = lang.string(json(f));
+            Test t = exportTest(
+                    f.name() + "IsExportedMasked",
+                    f.name() + ": masked in the export (@Mask " + maskLabel(mask) + ", scope LIST) - the file shows"
+                            + " what the mask makes of the value sent");
+            rowWith(t, f, value);
+            t.lines.add(lang.text("masked", maskFunction(mask) + ".apply(sent)"));
+            t.lines.add(lang.map(
+                    "export",
+                    "obj(\"search\", " + searchBody("id") + ", \"columns\", list(" + key + ", " + name
+                            + "), \"headers\", list(" + key + ", " + name + "))"));
+            t.lines.add(lang.stmt("assertExportedMasked(exportOf(" + path + ", export), id, masked)"));
+            maskedExportTests = true;
+        }
+
+        /** Some test of the export checks a field masked in lists only: the support class has its check. */
+        boolean maskedExportTests;
 
         /** Whether the search's answer names its rows by their key: the entity's DTO, or a @searchResult one with it. */
         private boolean searchAnswersKey() {
@@ -3065,7 +3174,8 @@ final class ContractTestSource {
          * Issue 270: the masked text sent back by an update keeps the stored value - read past the
          * application, or found by an equality search of its value - and a new value replaces it.
          */
-        private void sentBackMasked(FieldSpec f, FieldSpec declared, String maskType, Sample value, boolean encrypted) {
+        private void sentBackMasked(
+                FieldSpec f, FieldSpec declared, MaskedFields.Masked maskType, Sample value, boolean encrypted) {
             String where = e.getName() + "." + f.name() + " @Mask sent back";
             boolean byCommands = s.commands && DddCommandRules.nothingEditable(e);
             boolean noPut = e.hasMeta("readonly")
@@ -3106,7 +3216,7 @@ final class ContractTestSource {
                     f.name() + "SentBackMaskedKeepsTheStoredValue",
                     f.name() + ": the masked text sent back keeps the stored value, a new value replaces it");
             rowWith(t, f, value);
-            t.lines.add(lang.text("masked", "masked(sent, " + maskType + ".apply(sent))"));
+            t.lines.add(lang.text("masked", "masked(sent, " + maskFunction(maskType) + ".apply(sent))"));
             t.lines.add(lang.stmt("assertUpdated(put(" + path + ", obj(" + key + ", id, " + name + ", masked)))"));
             keeps(t, stored, encrypted, by, "sent", null);
             t.lines.add(lang.text("other", value.expression));
@@ -3134,7 +3244,7 @@ final class ContractTestSource {
         }
 
         /** The column holds no plain value - it decrypts to the value sent - and the API answers the value. */
-        private void storedEncrypted(FieldSpec f, FieldSpec declared, String maskType, Sample value) {
+        private void storedEncrypted(FieldSpec f, FieldSpec declared, MaskedFields.Masked maskType, Sample value) {
             String where = e.getName() + "." + f.name() + " @encrypt";
             String stored = storedCall(f, declared);
             if (stored == null) {
@@ -3741,11 +3851,6 @@ final class ContractTestSource {
 
     private static void add(List<String> list, String item) {
         if (!list.contains(item)) list.add(item);
-    }
-
-    /** The constant of a qualified MaskType: EMAIL for io.elasticore.springboot3.mask.MaskType.EMAIL. */
-    static String maskName(String maskType) {
-        return maskType.substring(maskType.lastIndexOf('.') + 1);
     }
 
     /** The article of a role's name, read letter by letter: an ADMIN, an EDITOR, a USER, a MANAGER. */
@@ -4865,6 +4970,7 @@ final class ContractTestSource {
         if (privacy.tests) j.append(javaPrivacy(s, privacy));
         else if (privacy.puts) j.append(JAVA_PUT);
         if (export.tests) j.append(JAVA_EXPORT);
+        if (export.tests && export.masked) j.append(JAVA_EXPORT_MASKED);
         j.append(access.unowned.isEmpty() ? JAVA_HELPERS : javaWithoutOwner(access.unowned, lang));
         j.append("}\n");
         return j.toString();
@@ -5814,6 +5920,32 @@ final class ContractTestSource {
             + "    }\n"
             + "\n";
 
+    /** What a test of a field masked in lists only calls in the file (Java): issue 392. */
+    private static final String JAVA_EXPORT_MASKED = ""
+            + "    /** The file holds the row of this key, its second column - the field asked for - masked. */\n"
+            + "    protected void assertExportedMasked(MvcResult result, Object id, String masked) throws Exception {\n"
+            + "        Assertions.assertTrue(exportedKeys(result).contains(String.valueOf(id)), () -> \"the export does not hold \" + id);\n"
+            + "        List<List<String>> records = records(result);\n"
+            + "        for (int i = 1; i < records.size(); i++) {\n"
+            + "            List<String> row = records.get(i);\n"
+            + "            if (!String.valueOf(id).equals(unguarded(row.get(0)))) continue;\n"
+            + "            Assertions.assertEquals(masked, row.size() > 1 ? unguarded(row.get(1)) : null, () -> \"the export does not show it masked: \" + row);\n"
+            + "        }\n"
+            + "    }\n"
+            + "\n";
+
+    /** The same in Kotlin. */
+    private static final String KOTLIN_EXPORT_MASKED = ""
+            + "    /** The file holds the row of this key, its second column - the field asked for - masked. */\n"
+            + "    protected fun assertExportedMasked(result: MvcResult, id: Any?, masked: String) {\n"
+            + "        Assertions.assertTrue(exportedKeys(result).contains(id.toString())) { \"the export does not hold $id\" }\n"
+            + "        for (row in records(result).drop(1)) {\n"
+            + "            if (unguarded(row[0]) != id.toString()) continue\n"
+            + "            Assertions.assertEquals(masked, if (row.size > 1) unguarded(row[1]) else null) { \"the export does not show it masked: $row\" }\n"
+            + "        }\n"
+            + "    }\n"
+            + "\n";
+
     /** The same in Kotlin. */
     private static final String KOTLIN_EXPORT = ""
             + "    // ---- the tests of the export\n"
@@ -6450,6 +6582,7 @@ final class ContractTestSource {
         if (privacy.tests) k.append(kotlinPrivacy(s, privacy));
         else if (privacy.puts) k.append(KOTLIN_PUT);
         if (export.tests) k.append(KOTLIN_EXPORT);
+        if (export.tests && export.masked) k.append(KOTLIN_EXPORT_MASKED);
         k.append(access.unowned.isEmpty() ? KOTLIN_HELPERS : kotlinWithoutOwner(access.unowned, lang));
         k.append("}\n");
         return k.toString();

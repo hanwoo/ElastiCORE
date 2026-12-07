@@ -56,8 +56,11 @@ export interface ProblemDetail {
     code?: string;
     /** "field: message" for each field a 400 found wrong. */
     errors?: string[];
-    /** The same, as data: the field, the constraint (NotNull, Size ...) and the message in the request's language. */
-    fieldErrors?: { field: string; code?: string; message?: string }[];
+    /**
+     * The same, as data: the field, the constraint (NotNull, Size ...), the message in the request's
+     * language and the constraint's values (Size: { max: 50 }), as validateXxxCodes gives them.
+     */
+    fieldErrors?: { field: string; code?: string; message?: string; values?: Record<string, number | string> }[];
     [key: string]: unknown;
 }
 
@@ -71,6 +74,8 @@ export class ApiError extends Error {
     readonly problem?: ProblemDetail;
     /** Field -> message, from a 400's errors: what a form shows beside each field. */
     readonly fieldErrors: Record<string, string> = {};
+    /** Field -> the constraint's values ({ max: 50 }), from a 400's fieldErrors: for a message a screen says in its own words. */
+    readonly fieldValues: Record<string, Record<string, number | string>> = {};
 
     // Fields assigned here rather than constructor parameter properties, which a
     // project with erasableSyntaxOnly (create-vite's) refuses (TS1294).
@@ -86,6 +91,7 @@ export class ApiError extends Error {
                 if (Array.isArray(this.problem.fieldErrors)) {
                     for (const e of this.problem.fieldErrors) {
                         if (e && e.field) this.fieldErrors[e.field] = String(e.message ?? '');
+                        if (e && e.field && e.values && typeof e.values === 'object') this.fieldValues[e.field] = e.values;
                     }
                 } else {
                     // A server from before fieldErrors: "field: message" strings.

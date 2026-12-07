@@ -1,4 +1,196 @@
-# ElastiCORE 2.x → 3.0 마이그레이션 가이드
+# ElastiCORE 마이그레이션 가이드: 2.x → 3.0, 그리고 3.0 → 3.1
+
+3.0 이 생성한 프로젝트를 3.1 로 올린다면 바로 아래 "3.0 → 3.1" 에서 시작합니다. 2.x 프로젝트는 그 뒤의 "요약: 고칠 것이
+없습니다" 에서 시작합니다: 거기서부터는 전부 2.x → 3.0 이야기입니다.
+
+## 3.0 → 3.1
+
+3.1 은 `3.1.0`, `3.1.1`, ... 로 번호를 붙입니다(3.0 은 `3.0.YYMMDD` 그대로). 3.0 프로젝트를 3.1 로 올리면 아래 자리들에서
+생성되는 것이 바뀝니다. 각 항목은 누구에게 해당하는지, 무엇이 보이는지, 무엇을 할지, 그리고 설정이나 DSL 표기로 3.0 의
+동작을 유지할 수 있으면 그 방법을 적습니다. 빌드나 클라이언트를 깨뜨릴 가능성이 큰 것부터 차례로 놓았습니다.
+
+### 체크리스트 (Checklist)
+
+1. **버전.** 플러그인과 모든 ElastiCORE 라이브러리를 같은 3.1 버전으로 올립니다: `id 'io.elasticore' version '3.1.0'`,
+   `io.elasticore:elasticore-base`, 그리고 `elasticore-springboot3` 또는 `elasticore-springboot4`. 생성 코드는 같은 버전의
+   런타임 클래스를 부르므로, 옛 런타임으로는 컴파일되지 않습니다.
+2. **점검.** `./gradlew elcoreMigrationCheck` 는 다음 빌드를 아무것도 쓰지 않고 돌려
+   `build/elasticore/migration-check.md` 를 씁니다. 3.0 이 생성한 프로젝트라면 그 안의 "Changes 3.1 makes in this project"
+   절이 아래 항목들이 이 프로젝트에서 찾은 것을 항목 제목(영문)과 함께 나열하고, 그 뒤의 절들은 2.x 때처럼 충돌, 개발자의
+   것으로 남는 파일, 지워지는 파일을 나열합니다. 점검은 DDL 단계를 돌리지 않고 `orm.xml`(`mapping: xml`)도 쓰지
+   않습니다. 그 단계가 쓰는 파일(`db/schema-<db>.sql`, `META-INF/orm.xml`)은 지워지는 파일이 아니라 "Not checked"
+   절에 나옵니다. 항목은 모델에서 나오므로, 이미 3.1 로 빌드한 프로젝트에도 다시
+   나옵니다. 한 번 처리했으면 더 할 것은 없습니다. 점검은 Java 프로젝트를 읽습니다. Kotlin 프로젝트는
+   `./gradlew elcoreValidate` 가 빌드가 바꿀 파일을 나열합니다.
+3. **빌드.** `./gradlew build`. 컴파일되지 않는 것(첫 항목)을 고치고, `CONFLICT` 를 하나씩 풀고, `KEPT` 줄이 가리키는 것을
+   손으로 옮깁니다. "DSL no longer read since 3.1" 아래의 알림은 빌드를 실패시키지 않습니다.
+4. **테스트.** 테스트를 돌리고 클라이언트에서 API 를 불러 봅니다. 소스를 `.elasticore/generated-base.zip` 과 함께 커밋합니다.
+
+### html 필드: clean·plain 메서드 (html fields: the clean and plain methods)
+
+**누구:** `html` 필드가 있는 엔티티(#217). **보이는 것:** CoreService 에 필드마다 `@safe`·`@plain` 이 말하는 일을 하는 한 쌍이
+생깁니다 - `protected String cleanContent(Post row, String html)` 와, `@plain` 이 사본을 가리키면
+`plainContent` (Kotlin: `protected open fun cleanContent(row: Post, html: String?): String?`). 서비스는 요청(또는 명령)이 행을
+바꾼 뒤, 그 필드가 바뀐 경우에만 정리합니다: 바뀌지 않은 필드는 다시 정리하지 않습니다.
+엔티티의 `cleanHtml()` 은 그것을 부르는 개발자 코드를 위해 남습니다.
+**할 일:** `XxxService`(`XxxCoreService` 를 상속)에 같은 이름의 메서드가 이미 있을 수 있습니다:
+- 매개변수는 같고(`Post`, `String`) 반환 타입이 다르거나, 접근이 더 좁거나(package-private, `private`), `static` 이거나
+  검사 예외를 `throws` 하면: 컴파일되지 않습니다 - 이름을 바꾸세요(Kotlin 에서는 `html: String` 도 `String?` 처럼 부딪힙니다);
+- 매개변수가 같고 `protected` 또는 `public` 이며 `String` 을 반환하면: 오버라이드가 되어 이제 정리를 맡습니다 - 그 용도일
+  때만 두세요. Kotlin 에서는 `override` 가 있어야 하고, 없으면 컴파일되지 않습니다;
+- 매개변수가 다르면: 오버로드라 컴파일됩니다. 정리처럼 읽히면 이름을 바꾸세요.
+필드가 `html` 이 되기 전에 저장된 값은 바뀌기 전까지 다시 정리하지 않습니다. 마크업을 원하는 대로 다루려면 이 쌍을
+오버라이드합니다(애너테이션 가이드 "html / @safe / @plain"). **3.0 의 동작:** 설정은 없습니다. 이 쌍이 3.0 이 하던 일을 하고,
+바뀌지 않은 필드를 다시 정리하지 않는 것에도 설정은 없습니다.
+
+### JPA 의 @OneToOne(mappedBy): 반대편 컬럼 (@OneToOne(mappedBy) under JPA: the inverse column)
+
+**누구:** JPA 코드(Java·Kotlin, 모든 아키텍처)에
+`customer: Customer @OneToOne(mappedBy="vipProfile")` 같은 줄이 있는 경우(#407). **보이는 것:** 그쪽은 반대편입니다 -
+자기 컬럼 없이 `@OneToOne(mappedBy = "vipProfile")`. 프로젝트 DDL(`db/schema-*.sql`)에서 반대편 테이블의
+컬럼(`shop_vip_profile.customer_customer_id`), 그 외래 키, 그 유니크 인덱스가 빠지고, 매퍼는 그쪽의 DTO 키를 더 쓰지
+않습니다(`VipProfileDTO.customerCustomerId` 는 읽기만 합니다). 관계는 소유 쪽의
+컬럼(`shop_customer.vip_profile_profile_id`)입니다. 3.0 에는 컬럼이 둘 있었고, JPA 는 그것을 별개의 관계 둘로 매핑했습니다.
+**할 일:** 반대편 컬럼만 채워진 곳(`VipProfile.customer` 나 그 DTO 키로 이은 쌍)은 그 컬럼을 지우기 전에 소유 쪽으로
+복사합니다. 생성된 Flyway 마이그레이션은 스스로 지우지 않습니다: 검토할 변경 사이에
+`DROP COLUMN` 을 주석으로 나열합니다.
+
+```sql
+-- H2, PostgreSQL, Oracle
+UPDATE shop_customer c SET vip_profile_profile_id = (SELECT v.profile_id FROM shop_vip_profile v WHERE v.customer_customer_id = c.customer_id) WHERE c.vip_profile_profile_id IS NULL AND EXISTS (SELECT 1 FROM shop_vip_profile v WHERE v.customer_customer_id = c.customer_id);
+-- SQL Server
+UPDATE c SET vip_profile_profile_id = v.profile_id FROM shop_customer c JOIN shop_vip_profile v ON v.customer_customer_id = c.customer_id WHERE c.vip_profile_profile_id IS NULL;
+```
+
+그다음 그 컬럼의 외래 키, 유니크 인덱스, 컬럼을 지웁니다. `NOT NULL` 로 만든 컬럼(필드가 필수 `!` 였던 경우)은 지우거나
+NULL 을 허용하기 전까지 새 행을 모두 거절합니다. 반대편 DTO 키로 쌍을 잇던 클라이언트는 대신
+소유 쪽 키를 보냅니다. **3.0 의 동작:** 3.0 코드에는 없습니다(2.x 호환 출력 `output = 'v2'` 는
+컬럼 둘을 유지합니다). 되돌아오는 to-one 필드를 가리키지 않는 `mappedBy` 는 DSL 경고이고, 그 필드는 자기 컬럼을 유지합니다.
+
+### 레이어드 states: 명령과 읽기 전용 필드 (Layered states: commands and read-only fields)
+
+**누구:** `states:` 와 서비스(`@expose` 또는 `@service`)가 있는 레이어드 엔티티(JPA, MyBatis, MongoDB; Java, Kotlin)
+(#320). 3.0 은 초기 상태만 썼습니다. **보이는 것:** 전이마다 CoreService 에 `ship(id)` 가 생깁니다 - 행을 읽고
+(404), `@access` 를 검사하고, 상태를 검사하고(409 `state.<Entity>.<field>.ship`), 전이하고, `@stamp` 시각을 넣고, 서비스가
+오버라이드할 수 있는 빈 `onShip(entity)` 를 부르고, 저장합니다 - API 에는 `POST /{id}/ship` 이 생깁니다(GraphQL 이 켜져
+있으면 GraphQL 뮤테이션, TypeScript 클라이언트에는 `canShip`/`ship`). `delete:` 는 삭제 전에 검사합니다(409 `state.<Entity>.<field>.delete`).
+상태 필드와 `@stamp` 필드는 요청에서 읽기 전용입니다: 그것을 보내는 수정은 아무것도 바꾸지 않습니다.
+쓰지 않는 것(경고가 알립니다): 명령이 매개변수를 받는 전이, 서비스가 없는 엔티티, `@readonly` 엔티티,
+복합 키.
+**할 일:** 수정으로 상태를 바꾸던 클라이언트는 대신 명령을 부릅니다. `delete:` 가 나열하지 않은 상태에서의 삭제는
+거절됩니다. **3.0 의 동작:** 설정은 없습니다 - `states:` 를 적는 것이 선택입니다. `states:` 를 빼면 그 엔티티는
+초기 상태도 받지 않습니다.
+
+### 홀더를 읽는 사람에게 실리는 중첩 행 (Nested rows for the holder's readers)
+
+**누구:** 다른 엔티티의 행 전체를 싣는 DTO(`product: Product @ManyToOne @dtype(ProductDTO)`)가 있는 3.0 코드(모든 모드, 언어,
+아키텍처)로, 그 엔티티를 누구나 읽을 수는 없지만 홀더를 읽는 사람은 모두 읽을 수 있는 경우
+(#321) - 둘 다 `read=MANAGER` 로 읽는 `Coverage` 와 그 `Product`. **보이는 것:** 단건 조회, 검색, 내보내기가 그 행을
+답합니다(3.0 은 뺐습니다). TypeScript 타입과 정렬 경로에도 생깁니다. 생성, 수정, 명령, `me()`, 로그인은
+그것을 `null` 로 답하고, 생성·수정에 보낸 행은 참조된 엔티티를 쓰지 않습니다. 식별자는 그대로입니다.
+**할 일:** 클라이언트가 그 필드를 받아들이는지 확인합니다. **3.0 의 동작:** 도메인의 `env.yml` 에
+`config: nestedRows: public` (도메인 전체). 3.0 에서 `nestedRows: readers` 를 적은 도메인은 바뀌는 것이 없고 그 줄을 빼도 됩니다.
+
+### 검색 DTO 의 속성 (Search DTO properties)
+
+**누구:** 검색 DTO 가 엔티티나 파일의 순서에 기대던 프로젝트(#376): 같은 `@extend` 부모를 둔 `@expose` 엔티티와
+`@service` 엔티티, 또는 `@expose` 인 X 를 위해 DSL 에 적은 `@searchable(entity=X)` DTO.
+**보이는 것:** `@expose` 형제보다 먼저 만들어지던 검색 DTO 는 부모의 필드를 얻습니다(매퍼의 `toSpec`,
+TypeScript 타입); DSL 에 적고 X 의 것보다 뒤에 만들어지던 검색 DTO 는 자기 `@search` 가 없는 X 의 고유 필드를
+잃습니다. 잃은 속성을 아직 보내는 요청은 거절되지 않습니다: 그 속성은 무시되므로 검색이 더 많은 행을 찾습니다.
+**할 일 / 3.0 의 동작:** 고유 필드를 남기려면 엔티티에서 그 필드에 `@search` 를 줍니다(`price: int @search(eq)`).
+부모의 필드를 빼려면 부모에서 `@searchBypass` 를 붙입니다(그러면 그 부모를 상속하는 엔티티의 모든 검색 DTO 에서,
+`@expose` 의 것까지 빠집니다). 점검은 속성이 `.elasticore/generated-base.zip` 과 다른
+검색 DTO 를 하나씩 나열합니다.
+
+### MyBatis·MongoDB 의 단어 검색 (Words search under MyBatis and MongoDB)
+
+**누구:** 검색 DTO 필드에 `@search(words: ...)` 가 있는 `mode: mybatis` 또는 `mode: mongo`
+(`keyword: string(50) @search(words: name, description, category.name)`) (#410). **보이는 것:** 3.0 은 경고와 함께 조건을
+빼서 검색창이 모든 행에 맞았습니다. 3.1 은 JPA 코드처럼 검색합니다 - 모든 단어가 경로 중 하나에 있어야 하고,
+대소문자를 무시합니다(MyBatis 는 `LIKE`, MongoDB 는 정규식). 그 속성을 보내는 검색은 이제 좁혀집니다.
+모드가 닿지 못하는 경로(MyBatis: 조인한 행의 관계나 컬렉션 행의 관계, MongoDB: 참조를 거치는 경로)는 DSL 경고이고
+빠집니다. 남는 경로가 없으면 검색창이 아무것도 좁히지 않는다는 DSL 경고가 나옵니다. JPA 에서는 `@dtype` 으로 싣는 관계를
+거치는 경로도 이제 검색합니다. **할 일:** 검색창을 쓰는 화면을 확인합니다.
+**3.0 의 동작:** 설정은 없습니다.
+
+### 철자가 틀린 애너테이션과 @relation (Misspelled annotations and @relation)
+
+**누구:** ElastiCORE 가 읽지 않는 `@` 뒤의 단어가 있는 모델(#399), 또는 옛 가이드에서 복사한
+`@relation(mappedBy=...)` (#403). **보이는 것:** DSL 경고 - `Category.description: @requird is not an annotation ElastiCORE reads - did
+you mean @required?`, `@relation` 에는 `did you mean @OneToMany(mappedBy=...)?` (또는 `@OneToOne`). 생성되는 것은
+바뀌지 않고 빌드도 계속되지만, `elcoreValidate -Pstrict` 는 이것으로 실패합니다.
+**할 일:** 철자를 고칩니다 - 그러면 애너테이션이 적용되므로 생성 코드가 바뀝니다(`@required` 는 `NOT NULL`
+컬럼과 `@NotNull`). `@relation` 은 한 번도 읽힌 적이 없습니다: 뜻한 것을 적거나(매핑이 바뀝니다 - 위의 `@OneToOne`
+항목), 지금 생성되는 대로 두려면 지웁니다. **3.0 의 동작:** 개발자의 규칙 셋이 읽는 자기 단어는
+도메인의 `env.yml` 이 `annotations:` 아래에 선언하면 경고하지 않습니다.
+
+### 제거된 DSL: domainService, processManager, @specification (Removed DSL: domainService, processManager, @specification)
+
+**누구:** `domainService:`, `processManager:`, `@specification` 또는 `namespace.processManager` 가 있는
+ddd·헥사고날 프로젝트(#370). **보이는 것:** 어느 것도 생성되지 않습니다. 빌드는 통과하고, 각각에 대해
+`[elcore3] DSL no longer read since 3.1 - remove it (a notice: -Pstrict does not count it):` 아래에 쓸 코드를 알려 주는 알림을
+하나씩 출력합니다. 3.0 이 그것들을 위해 생성한 클래스 중 코드가 아직 쓰거나 상속하는 것은 남고(`... still uses it - kept`),
+고친 것은 개발자의 것이 되며(`... it is yours now; delete it, or move what you wrote.`, 한 번만), 쓰이지 않고 고치지 않은 것은 지워집니다.
+`src/main/ts/XxxSpecifications.ts` 는 개발자에게 넘겨집니다.
+**할 일:** 대체 코드를 쓰고, 선언과 `namespace.processManager` 를 지웁니다(`namespace.domainService` 는
+남깁니다). 남은 클래스는 아무도 쓰지 않게 된 뒤의 빌드에서 지워집니다. 도메인 서비스는 `domain.service` 패키지의
+`@Service` 로 생성자에서 리포지토리 포트를 받습니다. 명세는 개발자 클래스의 static
+`Predicate<Order> highValue()` 입니다. 프로세스 매니저는 리스너입니다 - 그 베이스가 하던 것을 옮겨 적습니다:
+
+```java
+@Component
+public class LoyaltyListener {
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
+    @Transactional(propagation = Propagation.REQUIRES_NEW)   // 핸들러가 쓰기를 할 때
+    public void on(OrderPlaced event) { ... }
+}
+```
+
+`fallbackExecution` 이 없으면 트랜잭션 밖에서 발행된 이벤트는 버려집니다. `REQUIRES_NEW` 가 없으면 커밋 뒤의 쓰기가
+끝난 트랜잭션에 합류해 커밋되지 않습니다. 호출자의 트랜잭션 안에서 돌려면 평범한 `@EventListener` 를 씁니다.
+
+### 루트 blueprint/env.yml (The root blueprint/env.yml)
+
+**누구:** `src/main/resources/blueprint/env.yml` 이 있는 프로젝트(#248). 3.0 은 그 파일을 읽지 않았습니다. **보이는 것:** 그 키들이
+그 폴더의 모든 도메인에 적용됩니다(각 도메인의 `env.yml` 이 우선). 빌드는
+`[ElastiCORE] blueprint/env.yml: N settings inherited by M domains` 를 출력하고, `-PlistRules` 는 그 설정에 `*` 를 붙입니다.
+거기 적은 `domainName` 과 `enable` 은 경고하고 무시합니다. **할 일:** 남아 있던 파일이라면 지우거나
+옮깁니다. **3.0 의 동작:** 파일이 없으면 모든 도메인을 전처럼 읽습니다(`elasticore-env-guide.md` 1-1).
+
+### fieldErrors: values 와 라벨 (fieldErrors: values and labels)
+
+**누구:** `fieldErrors` 로 400 을 답하는 모든 3.0 애플리케이션(#398). **보이는 것:** 각 항목에 제약이 선언한 것인
+`values` 가 생깁니다(`"values": {"max": 50}`). `{0}` 으로 쓴 개발자의 메시지(`Size.keyword={0}: up to {1}
+characters`)는 속성 이름 대신 응답 언어의 필드 라벨을 말합니다. 매개변수 제약의 기본 메시지는
+요청 언어로 나옵니다. TypeScript `ApiError` 에 `fieldValues` 가 생깁니다.
+`<Domain>ApiErrors` 는 한 번만 생성됩니다: 고친 적 없는 것은 변경과 함께 다시 쓰이고, 고친 것은 핸들러마다 한 줄
+변경(`elasticore-rule-guide.md`, 400 필드 검증)을 옮기기 전까지 `values` 없이 답합니다.
+**3.0 의 동작:** `field`, `code`, `message` 를 읽는 클라이언트는 영향이 없습니다. `{0}` 에 속성 이름을 남기려면
+메시지에서 Spring 방식으로 필드 이름을 정하거나(`keyword=keyword`), `spring.messages.use-code-as-default-message=true` 를 둡니다.
+
+### TypeScript 클라이언트: XxxColumns (TypeScript client: XxxColumns)
+
+**누구:** 코드와 라벨 말고도 컬럼이 있는 열거형의 TypeScript 클라이언트(#397). **보이는 것:** 그 열거형의 `.ts` 에
+그 컬럼들을 값별로 담은 `XxxColumns` 가 생깁니다(`NotificationKindColumns[NotificationKind.COMMENT].mutable`).
+이미 있던 것은 바뀌지 않습니다. 컬럼의 타입이 아닌 값은 `null` 이 되고 DSL 경고가 나옵니다. **할 일:** 없습니다. 화면에서
+손으로 유지하던 목록은 이것을 읽게 바꿀 수 있습니다(`elasticore-dsl-guide.md`, "5. Enumeration 정의").
+
+### 작은 변경 (Smaller changes)
+
+- MyBatis·MongoDB: `@expose` 가 끌어낸 검색 조건 중 그 모드가 적용할 수 없는 것은 경고 없이 빠집니다. 생성 파일은
+  같습니다(#408).
+- MongoDB: 빌드를 멈추던 반대편 일대일(`card: Card @OneToOne(mappedBy="holder")`)이 있는 모델이 이제 빌드됩니다.
+  반대편의 id(`cardCardId`)를 보내는 검색은 400 으로 거절됩니다(#422).
+- 계약 테스트(`testCode: contract`): 레이어드 생명주기 전이에 `@access` 케이스가 생깁니다(#409). 새 행과 함께 보내는 멤버는
+  자기가 참조하는 엔티티마다 만든 행을 싣고, 다른 엔티티를 위해 만든 행은 그 엔티티의 `@invariant` 를 통과합니다
+  (#422). 그렇게 만든 행을 애플리케이션이 거절하면, 지원 클래스의 `new<Entity>Row()` 가 행을 만드는 법을 정합니다.
+- `@Mask` 옵션(`DIGITS(head, tail)`, `PARTS`, `ALL`, `using`, `scope = MaskScope.LIST`, #355·#392)은 새것이고
+  선택입니다: `@Mask(MaskType.X)` 만 쓰는 프로젝트는 같은 파일을 생성하고 같은 JSON 을 답합니다. 개발자의 것으로 둔
+  계약 테스트 지원 클래스에는 `LIST` 필드용 `assertExportedMasked` 가 없으니 `build/elasticore/contract/` 에서
+  가져와 더합니다. 그 전까지 실행은 그 엔티티의 내보내기 테스트를 빼고 그렇게 알립니다.
+
+---
 
 ## 요약: 고칠 것이 없습니다
 
@@ -7,7 +199,7 @@
 
 ```gradle
 - implementation      'io.elasticore:elasticore-base:2.2.260703'
-+ implementation      'io.elasticore:elasticore-base:3.0.261119'
++ implementation      'io.elasticore:elasticore-base:3.0.261203'
 ```
 
 **생성되는 소스 코드는 바뀌지 않습니다** - 2.x 의 결함을 고친 몇 곳만 다르고, 그 목록은

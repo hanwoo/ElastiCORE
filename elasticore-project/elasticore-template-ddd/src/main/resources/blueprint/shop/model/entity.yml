@@ -15,7 +15,7 @@ entity:
     fields:
       catId: long @id @sequence
       name: string(100)! @search(like)
-      description: text
+      description: string(1000)
       sortOrder: int @default(0) @min(0) @max(999)
       active: boolean @default(true)
       parentCategory: Category @ManyToOne
@@ -28,7 +28,7 @@ entity:
       productId: string(36) @id @genid
       name: string(200)! @search(like)
       sku: string(50)! @search(eq)
-      description: text
+      description: string(4000)
       price: bigdecimal(12.2)! @min(0) @search(between)
       costPrice: bigdecimal(12.2) @min(0)
       stockQuantity: int @default(0) @min(0) @search(>=)
@@ -38,9 +38,9 @@ entity:
       launchDate: date @search(between)
       lastRestocked: datetime
       uuid: string(36)
-      metadata: text
+      metadata: string(4000)
       thumbnail: string(500)
-      manualContent: text
+      manualContent: string(4000)
       tags: string[] @env:stringarray
       category: Category @dtype(CategoryDTO) @ManyToOne @fetchjoin @notaudited
       orderItems: List<OrderItem> @OneToMany(mappedBy="product") @notaudited
@@ -87,7 +87,7 @@ entity:
       customer: Customer @ManyToOne @fetchjoin @NotAudited
       items: List<OrderItem> @OneToMany(mappedBy="order") @dtype(List<OrderItemDTO>) @NotAudited @editable
       shippingAddress: Address @Embedded
-      notes: text @editable
+      notes: string(2000) @editable
       trackingNumber: string(50)
       version: long @jpa:Version
     # What the order is asked to do. Each is an endpoint, a use case and a

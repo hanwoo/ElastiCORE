@@ -495,7 +495,7 @@ entity:
 
 #### 4. When the move needs more work
 
-The generated code does the move itself; you override extra work (such as recording a shipping number) in the behavior class. A command parameter named as a field of the entity, of the same type (`reject: rejectReason: string(500)!` beside the field `rejectReason`), is stored by the move itself, from 3.0.261117-rc17; for any other parameter the build warns that the move does not keep it:
+The generated code does the move itself; you override extra work (such as recording a shipping number) in the behavior class. A command parameter named as a field of the entity, of the same type (`reject: rejectReason: string(500)!` beside the field `rejectReason`), is stored by the move itself, from 3.0.261117-rc17 - except a `@password`, `@writeonly` or `@nooutput` field: a parameter named as one (the `password` a withdrawal asks for to confirm) is never stored by the move, so a password is not saved as it came, unhashed; a command that sets a new password hashes it through `PasswordHasher` and stores it in your own code. For any other parameter, and for these, the build warns that the move does not keep it:
 
 ```java
 public class PurchaseOrder extends PurchaseOrderBase {
@@ -920,7 +920,8 @@ Ossie has only 10 DataTypes: `String`, `Integer`, `Decimal`, `Float`, `Boolean`,
 - **Do not use types that are not in the table.** A type in the table already says the same thing: `short` and `byte` are `int`, `char` is `string(1)`,
   `OffsetDateTime` and `ZonedDateTime` are `timestamp`, and a UUID key is `string @id @genid` (without a length it is `UUID.randomUUID()`).
 - Every type in the table above is verified by generation, storage and an HTTP round trip in `catalog/model/reading.yml` of `elasticore-template-ddd`
-  (`TypeRoundTripTest`; `html`, which a write cleans, by `board`'s `BoardHtmlTest`). In earlier versions, `timestamp`, `clob`, `json`, `blob` and `decimal` (without a size) were
+  (`TypeRoundTripTest`; `html`, which a write cleans, and `text` - its `contentText` - by `board`'s `BoardHtmlTest`:
+  the module lists Oracle, which has no TEXT, so `reading.yml` holds no `text` field). In earlier versions, `timestamp`, `clob`, `json`, `blob` and `decimal` (without a size) were
   written into the entity as the DSL word itself (`private timestamp at;`) and did not compile - fixed in 3.0.260925.
 - The table is based on the 3.0 rule engine (`elcore3`). The output of the 2.x generator (`elcore`) has not changed
   (`timestamp` is `Instant` in 2.x too). `clob` / `blob` are text / bytea on PostgreSQL, clob / blob on Oracle - in the row, not a `@Lob` (before 3.0.261116-rc16; PostgreSQL kept only its number).
@@ -1095,6 +1096,43 @@ enumeration:
 > **A value must fit its field.** `CANCELLED: CXL,Cancelled` with `code: string(2)` stops the build. `elcore` (2.x code) says
 > `[shop] enum OrderStatus.CANCELLED: field 'code' value 'CXL' (length 3) exceeds max length 2`; `elcore3` (3.0 code; up to 3.0.261119 only a warning)
 > says the same with `Make field 'code' at least 3 characters long or shorten the value.` after it. A value the line leaves out is filled with the constant's name, and said so: `field 'code' has no value on the line, so the constant's name 'CANCELLED' (length 9) stands in ...`.
+
+### In the TypeScript client
+> **Works in:** TypeScript client (`elcore3ts`) · **Not in:** 2.x generator (no TypeScript client)
+
+`elcore3ts` writes one `.ts` per enumeration: the constants (the `@json` value, else the constant's name), `xxxOf(value)`,
+`XxxLabel` (the label column) and, with `label_<language>` columns, `XxxLabels` (above). Every other column - not the
+`@json` code, not the `@db` code, not the label column or its translations - is in `XxxColumns`, by value:
+
+```yaml
+NotificationKind:
+  meta: enum @db(code) @json(code)
+  fields:
+    code:     string(3) @code
+    label:    string(30)
+    label_en: string(40)
+    mutable:  boolean
+  enum:
+    COMMENT:  CMT, 내 글에 댓글, Comments on my posts, true
+    VERIFIED: VOK, 인증 승인, Verification approved, false
+```
+```ts
+/** The enumeration's other columns, by value. */
+export const NotificationKindColumns: Record<NotificationKind, { mutable: boolean }> = {
+    [NotificationKind.COMMENT]: { mutable: true },
+    [NotificationKind.VERIFIED]: { mutable: false },
+};
+```
+
+- A screen reads `NotificationKindColumns[value].mutable` - the same column the server reads with `getMutable()`.
+- The type follows the column: `boolean`; `number` for `int`, `long`, `double`, `decimal`; `string` for text, dates
+  and every other type. A value is the one the Java enum receives: `10L`, `1_000` and `0x10` are numbers, a text is what
+  its quotes hold (`"say \"hi\""`), and a text column's `null` is the text `"null"`, as in Java.
+- `null`, a value not of the column's type (`TRUE`; a Java constant such as `Integer.MAX_VALUE` or `Boolean.TRUE`; for a date
+  or an enumeration column anything unquoted) and a number or boolean value the line leaves out are `null`, the type takes
+  `| null` (`number | null`), and all but `null` warn (`DSL_WARN`). A text the line leaves out is the constant's name, as in Java.
+- A text with a comma is quoted with no space after the comma before it: `true,'a, b'` - `true, 'a, b'` is two values.
+- An enumeration with no such column gets no `XxxColumns`: its `.ts` is as before.
 
 ---
 

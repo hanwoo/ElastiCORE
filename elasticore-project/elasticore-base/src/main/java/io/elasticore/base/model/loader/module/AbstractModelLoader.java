@@ -92,6 +92,8 @@ public class AbstractModelLoader implements ConstantParam {
     /**
      * A word after '@' on a field or meta: line that ElastiCORE does not read is
      * said (issue 399): a typo such as @serch(like) was dropped without a word.
+     * So is an annotation whose '(' is not closed (issue 449): @length(min=2 was
+     * read as a bare @length.
      * Said by the 3.0 rule engine only, as the length warning above: the 2.x
      * annotation processor and extractor fail the build on any DSL warning, and
      * this DSL built there. Said once, however many loaders read the line.
@@ -103,11 +105,14 @@ public class AbstractModelLoader implements ConstantParam {
         if (annotationWordsChecked || where == null || !(line instanceof String)) return;
         if (!io.elasticore.base.model.entity.BaseFieldType.ruleEngineTypes()) return;
         Map<String, Object> config = modelLoaderContext == null ? null : modelLoaderContext.getConfigMap();
-        if (AnnotationWords.teamRules(config)) return;
         String domain = modelLoaderContext == null ? null : modelLoaderContext.getDomainId();
+        // A bracket left open loses the arguments whoever reads the word (issue 449): said for a team's own too.
+        List<String> warnings = new ArrayList<String>(AnnotationWords.unclosedWarnings(domain, where, (String) line));
+        if (!AnnotationWords.teamRules(config)) {
+            warnings.addAll(AnnotationWords.warnings(domain, where, (String) line, AnnotationWords.declared(config)));
+        }
         List<String> stored = null;
-        for (String warning :
-                AnnotationWords.warnings(domain, where, (String) line, AnnotationWords.declared(config))) {
+        for (String warning : warnings) {
             if (stored == null) stored = ConsoleLog.storedLogs("DSL_WARN");
             if (stored.contains(warning)) continue;
             ConsoleLog.storeLog("DSL_WARN", warning);

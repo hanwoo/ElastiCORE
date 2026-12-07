@@ -1,11 +1,16 @@
 package io.elasticore.springboot3.validation;
 
+import org.springframework.util.ClassUtils;
+
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 
 /**
  * Bean Validation for the calls the controller cannot validate.
@@ -93,6 +98,51 @@ public final class BeanValidation {
             return Checks.argumentsOf(violation);
         } catch (RuntimeException | LinkageError cannot) {
             return new Object[0];
+        }
+    }
+
+    /**
+     * The values a constraint declares, by attribute name, for a client that
+     * says the error in its own words: Size {max: 50}, Min {value: 1},
+     * Pattern {regexp: ...} - the shape of the TypeScript client's
+     * validateXxxCodes values. Numbers and texts only (a DecimalMin/DecimalMax
+     * bound as a number, as the TypeScript checks give it; a boolean such as
+     * inclusive is not carried); Bean Validation's own attributes (message,
+     * groups, payload) and an attribute left at its default (Size's min 0)
+     * are left out. Only the constraints of Bean Validation and Hibernate
+     * Validator carry values: one of the application's own may hold names a
+     * client should not read.
+     *
+     * The error is a ConstraintViolation, or a Spring error that carries one
+     * (a FieldError from @Valid).
+     *
+     * @return the values in name order; empty when the error carries no ConstraintViolation
+     */
+    public static Map<String, Object> valuesOf(Object error) {
+        if (error == null || !AVAILABLE) return new LinkedHashMap<String, Object>();
+        try {
+            return Checks.valuesOf(error);
+        } catch (RuntimeException | LinkageError cannot) {
+            return new LinkedHashMap<String, Object>();
+        }
+    }
+
+    /**
+     * The label bundle's key of the field a violation is about: the simple
+     * name of the type that declares the field, a dot and the field's name
+     * ({@code ProductSrchDTO.keyword}). For a nested path ({@code lines[0].quantity})
+     * it is the element's type ({@code OrderLineDTO.quantity}), the type
+     * whose field the label was written on.
+     *
+     * @return the key; null when the error is not about a property of an object
+     *         (a method parameter, a class-level constraint) or carries no ConstraintViolation
+     */
+    public static String labelKeyOf(Object error) {
+        if (error == null || !AVAILABLE) return null;
+        try {
+            return Checks.labelKeyOf(error);
+        } catch (RuntimeException | LinkageError cannot) {
+            return null;
         }
     }
 
@@ -232,6 +282,70 @@ public final class BeanValidation {
             attributes.remove("payload");
             args.addAll(attributes.values());
             return args.toArray();
+        }
+
+        static Map<String, Object> valuesOf(Object error) {
+            Map<String, Object> values = new LinkedHashMap<String, Object>();
+            jakarta.validation.ConstraintViolation<?> v = violationOf(error);
+            if (v == null) return values;
+            jakarta.validation.metadata.ConstraintDescriptor<?> descriptor = v.getConstraintDescriptor();
+            Class<?> type = descriptor.getAnnotation() == null
+                    ? null
+                    : descriptor.getAnnotation().annotationType();
+            if (type == null || !isBuiltIn(type)) return values;
+            boolean decimal = "DecimalMin".equals(type.getSimpleName()) || "DecimalMax".equals(type.getSimpleName());
+            for (Map.Entry<String, Object> a : new TreeMap<String, Object>(descriptor.getAttributes()).entrySet()) {
+                String name = a.getKey();
+                Object value = a.getValue();
+                if ("message".equals(name) || "groups".equals(name) || "payload".equals(name)) continue;
+                if (!(value instanceof Number) && !(value instanceof String)) continue;
+                if (value.equals(defaultOf(type, name))) continue;
+                values.put(name, decimal && "value".equals(name) ? number((String) value) : value);
+            }
+            return values;
+        }
+
+        /**
+         * A constraint of Bean Validation or of Hibernate Validator: what the TypeScript checks know.
+         * A constraint of the application's own may hold names a client has no business reading.
+         */
+        private static boolean isBuiltIn(Class<?> annotation) {
+            String name = annotation.getName();
+            return name.startsWith("jakarta.validation.constraints.")
+                    || name.startsWith("org.hibernate.validator.constraints.");
+        }
+
+        /** DecimalMin("0.01"): the bound as a number, as the TypeScript checks give it; as written when it is none. */
+        private static Object number(String text) {
+            try {
+                return new java.math.BigDecimal(text.trim());
+            } catch (NumberFormatException notANumber) {
+                return text;
+            }
+        }
+
+        /** The attribute's default as the annotation declares it; null when it has none. */
+        private static Object defaultOf(Class<?> annotation, String attribute) {
+            try {
+                return annotation.getMethod(attribute).getDefaultValue();
+            } catch (NoSuchMethodException | SecurityException none) {
+                return null;
+            }
+        }
+
+        static String labelKeyOf(Object error) {
+            jakarta.validation.ConstraintViolation<?> v = violationOf(error);
+            if (v == null || v.getLeafBean() == null || v.getPropertyPath() == null) return null;
+            jakarta.validation.Path.Node last = null;
+            for (jakarta.validation.Path.Node node : v.getPropertyPath()) last = node;
+            if (last == null || last.getKind() != jakarta.validation.ElementKind.PROPERTY || last.getName() == null) {
+                return null;
+            }
+            Class<?> type = ClassUtils.getUserClass(v.getLeafBean().getClass());
+            // An entity behind a Hibernate proxy (Item$HibernateProxy$...): the entity's own class.
+            while (type.getName().contains("$HibernateProxy$") && type.getSuperclass() != null)
+                type = type.getSuperclass();
+            return type.getSimpleName() + "." + last.getName();
         }
 
         /** The violation itself, or the one a Spring error (a FieldError from @Valid) carries. */

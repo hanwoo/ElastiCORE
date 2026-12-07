@@ -249,6 +249,21 @@ public class ServiceStateRules implements CodeRules {
     // ---- the CoreService -------------------------------------------------------------------------
 
     /**
+     * What 3.0 did not write for a layered entity with states: - its commands, and the fields a request no longer
+     * writes - for elcoreMigrationCheck (issue 406). Value: the commands, a tab, the read-only fields.
+     */
+    private static void noteLifecycle(EntitySpec e, List<String> commands) {
+        java.util.Set<String> readOnly = new java.util.LinkedHashSet<String>();
+        for (FieldSpec f : e.allFields().isEmpty() ? e.fields() : e.allFields()) {
+            if (lifecycleField(e, f)) readOnly.add(f.name());
+        }
+        io.elasticore.base.model.pub.rules.UpgradeNotes.record(
+                io.elasticore.base.model.pub.rules.UpgradeNotes.Kind.LAYERED_LIFECYCLE,
+                "[" + e.domainClassName() + "] " + e.getName(),
+                String.join(", ", commands) + "\t" + String.join(", ", readOnly));
+    }
+
+    /**
      * One method per command, a hook each, a check per lifecycle, and the delete guard. After the access
      * checks (40), whose accessWrite the commands call and after whose line the delete check goes; before the
      * {@code @onDelete} and {@code @count} lines of a delete (90, 91).
@@ -261,6 +276,7 @@ public class ServiceStateRules implements CodeRules {
         if (!kt && c.syntax() != Syntax.JAVA) return;
         Store store = new Store(c, e);
         List<String> commands = commands(e);
+        noteLifecycle(e, commands);
         java.util.Set<EntitySpec.StateMachine> checked = new java.util.LinkedHashSet<EntitySpec.StateMachine>();
         for (String command : commands) {
             for (EntitySpec.StateMachine m : e.machinesOf(command)) {

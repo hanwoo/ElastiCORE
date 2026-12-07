@@ -618,6 +618,12 @@ class ShopFlowTest {
                 .andExpect(status().isBadRequest());
         mvc.perform(json(post("/api/petstore/item/search"), "{\"pageSize\":0}"))
                 .andExpect(status().isBadRequest());
+        // A page has an upper bound too: one request does not read the whole table.
+        mvc.perform(json(post("/api/petstore/item/search"), "{\"pageSize\":100000000}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.detail").value("pageSize must be at most 1000, not 100000000"));
+        mvc.perform(json(post("/api/petstore/item/search"), "{\"pageSize\":1000}"))
+                .andExpect(status().isOk());
     }
 
     private MockHttpSession signUp(String login) throws Exception {

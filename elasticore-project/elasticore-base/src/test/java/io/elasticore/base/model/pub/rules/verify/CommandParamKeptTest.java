@@ -58,7 +58,93 @@ public class CommandParamKeptTest {
             "        note: string(100)",
             "");
 
+    /**
+     * A command that asks for the current password to confirm: the parameter
+     * is named as the @password field, of its type, and must not be stored -
+     * the move would write it as it came, unhashed. A @writeonly field the same.
+     */
+    private static final String SECRETS = String.join(
+            "\n",
+            "enumeration:",
+            "  CkMemberStatus:",
+            "    meta: enum @db(code) @json(code)",
+            "    fields:",
+            "      code: string(3) @code",
+            "    enum:",
+            "      ACTIVE:    ACT",
+            "      WITHDRAWN: WDR",
+            "",
+            "entity:",
+            "  CkMember:",
+            "    meta: entity @root @expose(20)",
+            "    fields:",
+            "      memberId: long @id @sequence",
+            "      email: string(100)",
+            "      password: string(255) @password",
+            "      pin: string(10) @writeonly",
+            "      withdrawReason: string(200)",
+            "      status: CkMemberStatus",
+            "    states:",
+            "      status:",
+            "        initial: ACTIVE",
+            "        withdraw: ACTIVE -> WITHDRAWN",
+            "    commands:",
+            "      withdraw:",
+            "        password: string(255)",
+            "        pin: string(10)",
+            "        withdrawReason: string(200)",
+            "        confirmText: string(20)",
+            "");
+
     private final List<File> projects = new ArrayList<File>();
+
+    @Test
+    public void javaNeverStoresASecretFieldFromAParameter() throws Exception {
+        File project = project(SECRETS);
+        ByteArrayOutputStream log = new ByteArrayOutputStream();
+        assertEquals(0, run(project, "java", log));
+        String withdraw = section(found(project, "CkMemberBase.java"), "public void withdraw(");
+        assertFalse(withdraw.contains("this.password"), withdraw);
+        assertFalse(withdraw.contains("this.pin"), withdraw);
+        assertTrue(withdraw.contains("this.withdrawReason = withdrawReason;"), withdraw);
+        String out = new String(log.toByteArray(), StandardCharsets.UTF_8);
+        assertSaysSecrets(out);
+    }
+
+    @Test
+    public void kotlinNeverStoresASecretFieldFromAParameter() throws Exception {
+        File project = project(SECRETS);
+        ByteArrayOutputStream log = new ByteArrayOutputStream();
+        assertEquals(0, run(project, "kotlin", log));
+        String withdraw = section(found(project, "CkMemberBase.kt"), "open fun withdraw(");
+        assertFalse(withdraw.contains("this.password"), withdraw);
+        assertFalse(withdraw.contains("this.pin"), withdraw);
+        assertTrue(withdraw.contains("this.withdrawReason = withdrawReason"), withdraw);
+        assertSaysSecrets(new String(log.toByteArray(), StandardCharsets.UTF_8));
+    }
+
+    /** The move is the same rule under MyBatis and the ddd architecture. */
+    @Test
+    public void myBatisDddNeverStoresASecretFieldFromAParameter() throws Exception {
+        File project = project(SECRETS, "mybatis");
+        ByteArrayOutputStream log = new ByteArrayOutputStream();
+        assertEquals(0, run(project, "java", "ddd", log));
+        String withdraw = section(found(project, "CkMemberBase.java"), "public void withdraw(");
+        assertFalse(withdraw.contains("this.password"), withdraw);
+        assertFalse(withdraw.contains("this.pin"), withdraw);
+        assertTrue(withdraw.contains("this.withdrawReason = withdrawReason;"), withdraw);
+        assertSaysSecrets(new String(log.toByteArray(), StandardCharsets.UTF_8));
+    }
+
+    private static void assertSaysSecrets(String out) {
+        assertTrue(
+                out.contains("CkMember.withdraw(password, pin, confirmText): the generated move does not keep"
+                        + " password, pin, confirmText"),
+                out);
+        assertTrue(out.contains("password is a @password field: the move does not store it"), out);
+        assertTrue(out.contains("hash it through PasswordHasher"), out);
+        assertTrue(out.contains("pin is a @writeonly field: the move does not store it"), out);
+    }
 
     @Test
     public void javaKeepsTheNamedParameterAndSaysTheOther() throws Exception {
@@ -187,6 +273,14 @@ public class CommandParamKeptTest {
     }
 
     private File project() throws IOException {
+        return project(MODEL);
+    }
+
+    private File project(String model) throws IOException {
+        return project(model, "jpa");
+    }
+
+    private File project(String model, String mode) throws IOException {
         File project = Files.createTempDirectory("elcore-command").toFile();
         projects.add(project);
         File dir = new File(project, "src/main/resources/blueprint/ckdesk");
@@ -200,17 +294,21 @@ public class CommandParamKeptTest {
                                 "  config:",
                                 "    domainName: ckdesk",
                                 "    framework: springboot",
-                                "    mode: jpa",
+                                "    mode: " + mode,
                                 "    j2ee: jakarta",
                                 "  namespace:",
                                 "    base: io.acme.ckdesk",
                                 "")
                         .getBytes(StandardCharsets.UTF_8));
-        Files.write(new File(dir, "model/model.yml").toPath(), MODEL.getBytes(StandardCharsets.UTF_8));
+        Files.write(new File(dir, "model/model.yml").toPath(), model.getBytes(StandardCharsets.UTF_8));
         return project;
     }
 
     private static int run(File project, String language, ByteArrayOutputStream captured) {
+        return run(project, language, "hexagonal", captured);
+    }
+
+    private static int run(File project, String language, String architecture, ByteArrayOutputStream captured) {
         String[] keys = {
             "elasticore.base.path",
             "elasticore.architecture",
@@ -227,7 +325,7 @@ public class CommandParamKeptTest {
             for (String k : keys) System.clearProperty(k);
             System.setOut(new PrintStream(captured, true, "UTF-8"));
             System.setProperty("elasticore.base.path", project.getAbsolutePath());
-            System.setProperty("elasticore.architecture", "hexagonal");
+            System.setProperty("elasticore.architecture", architecture);
             System.setProperty("elasticore.language", language);
             System.setProperty("elasticore.rules.force", "true");
             return RulesGenRunner.run(new String[0]);

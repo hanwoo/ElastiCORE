@@ -89,6 +89,38 @@ public enum MaskType {
         public String apply(String value) {
             return maskDigits(value, 7, 0);
         }
+    },
+
+    /**
+     * Digits: every digit masked but the first {@link Mask#head()} and the last {@link Mask#tail()}, the separators
+     * kept - {@code tail = 4} makes 110-123-456789 ***-***-**6789. A number with no more digits than head and tail
+     * together is masked whole. Without the options ({@code apply}), every digit is masked.
+     */
+    DIGITS {
+        @Override
+        public String apply(String value) {
+            return maskDigits(value, 0, 0);
+        }
+    },
+
+    /**
+     * Parts: the value split at {@link Mask#separator()} (a space unless given), the first {@link Mask#keep()} parts
+     * kept and every other character but white space masked, the separators kept - {@code keep = 1} makes
+     * "Kim Minsu" "Kim *****". Without the options ({@code apply}), every part is masked.
+     */
+    PARTS {
+        @Override
+        public String apply(String value) {
+            return maskParts(value, " ", 0);
+        }
+    },
+
+    /** All: every character masked but white space - "101 202" becomes "*** ***". */
+    ALL {
+        @Override
+        public String apply(String value) {
+            return maskAll(value);
+        }
     };
 
     /** The value as a response shows it. */
@@ -136,7 +168,28 @@ public enum MaskType {
         return sb.toString();
     }
 
-    private static String maskAll(String value) {
+    /**
+     * The first {@code keep} parts of the value, split at {@code separator}, kept; the rest masked but its white space,
+     * the separators kept. An empty separator makes the value one part.
+     */
+    static String maskParts(String value, String separator, int keep) {
+        if (separator == null || separator.isEmpty()) return keep > 0 ? value : maskAll(value);
+        StringBuilder sb = new StringBuilder(value.length());
+        int part = 0;
+        int from = 0;
+        while (true) {
+            int at = value.indexOf(separator, from);
+            String piece = at < 0 ? value.substring(from) : value.substring(from, at);
+            sb.append(part < keep ? piece : maskAll(piece));
+            if (at < 0) break;
+            sb.append(separator);
+            from = at + separator.length();
+            part++;
+        }
+        return sb.toString();
+    }
+
+    static String maskAll(String value) {
         StringBuilder sb = new StringBuilder();
         value.codePoints().forEach(cp -> {
             if (Character.isWhitespace(cp)) sb.appendCodePoint(cp);

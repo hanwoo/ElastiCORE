@@ -13,8 +13,8 @@ entity:
       logId: long @id @sequence
       endpoint: string(500)! @search(like)
       method: string(10)!
-      requestBody: text
-      responseBody: text
+      requestBody: clob
+      responseBody: clob
       statusCode: int @search(eq)
       duration: long
       createdAt: datetime @search(between)
@@ -30,7 +30,7 @@ entity:
       entityId: string(100)
       syncStatus: SyncStatus @search(in)
       syncDate: datetime @search(between)
-      errorMessage: text
+      errorMessage: clob
       retryCount: int @default(0)
 
 enumeration:

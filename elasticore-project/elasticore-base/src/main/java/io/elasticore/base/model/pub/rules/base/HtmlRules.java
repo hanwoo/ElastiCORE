@@ -7,6 +7,7 @@ import io.elasticore.base.model.pub.rules.ModelCheck;
 import io.elasticore.base.model.pub.rules.Rule;
 import io.elasticore.base.model.pub.rules.SourceCode;
 import io.elasticore.base.model.pub.rules.Syntax;
+import io.elasticore.base.model.pub.rules.UpgradeNotes;
 import io.elasticore.base.model.pub.rules.mongo.MongoDocs;
 import io.elasticore.base.model.pub.rules.mybatis.MyBatisSql;
 
@@ -155,11 +156,29 @@ public class HtmlRules implements CodeRules {
             c.var("htmlAfterCommand", "%s", String.join("\n        ", clean));
         }
 
-        for (FieldSpec f : html) c.addMethod(pair(s, e.getName(), e, f));
+        for (FieldSpec f : html) {
+            c.addMethod(pair(s, e.getName(), e, f));
+            notePair(e, e.getName(), f);
+        }
         for (Map.Entry<String, EntitySpec> owner : owners.entrySet()) {
             EntitySpec member = owner.getValue();
             String type = member.pkg("entity") + "." + member.getName();
-            for (FieldSpec f : htmlFields(member)) c.addMethod(pair(s, type, member, f));
+            for (FieldSpec f : htmlFields(member)) {
+                c.addMethod(pair(s, type, member, f));
+                notePair(e, member.getName(), f);
+            }
+        }
+    }
+
+    /**
+     * The pair's names, for elcoreMigrationCheck (issue 406): a method of that name the developer's service already
+     * had in 3.0 may clash with it. Key: the service's entity and the method; value: the row type.
+     */
+    private static void notePair(EntitySpec service, String rowType, FieldSpec f) {
+        String cap = f.capitalName();
+        UpgradeNotes.record(UpgradeNotes.Kind.CLEAN_PAIR, service.getName() + "#clean" + cap, rowType);
+        if (plainTarget(f) != null) {
+            UpgradeNotes.record(UpgradeNotes.Kind.CLEAN_PAIR, service.getName() + "#plain" + cap, rowType);
         }
     }
 

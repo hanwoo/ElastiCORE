@@ -24,6 +24,7 @@ entity:
       name: string(50)! @search(like)
       email: string(100) @unique @search(eq) @env:maskemail   # shown masked; sent back as shown, an update keeps it
       grade: int @default(1) @search(>=)
+      phone: string(20) @env:masklistphone   # masked in lists only (a search, the export); plain in one answer
       address: Address
       joinedAt: datetime @jpa:CreatedDate
       retiredAt: datetime @deleted   # a delete keeps the document: orders still name the customer

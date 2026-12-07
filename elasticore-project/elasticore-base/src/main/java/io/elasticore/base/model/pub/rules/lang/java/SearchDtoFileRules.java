@@ -107,5 +107,21 @@ public class SearchDtoFileRules implements CodeRules {
             body.add((Object) "@Builder.Default");
             body.add("private int pageSize=%d;", e.searchPageSize());
         }
+        // The 2.x search DTO has no upper bound on its page; the 3.0 one is bounded by PageableObject.
+        if (!c.compatible()) maxPageSize(e, body);
+    }
+
+    /**
+     * maxPageSize() where the search's maximum is not PageableObject's 1000: @expose(maxPageSize=N), or a default
+     * page size above 1000. getPageable() answers a larger page with a 400.
+     */
+    static void maxPageSize(EntitySpec e, CodeTemplate.Paragraph body) {
+        if (!e.overridesMaxPageSize()) return;
+        body.add((Object) "");
+        body.add((Object) "/** The largest page this search answers; a larger pageSize is a 400. */");
+        body.add((Object) "@Override");
+        body.add((Object) "public int maxPageSize() {");
+        body.add("\treturn %d;", e.maxPageSize());
+        body.add((Object) "}");
     }
 }

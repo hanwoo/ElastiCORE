@@ -1184,9 +1184,16 @@ HTTP/1.1 409                       (no header)
   `coded(problem(..., messages.text(ex.getCode(), ex.getMessage(), ex.getArgs())), ex.getCode())`.
 
 **400 (field validation)** sends `fieldErrors` in addition to `errors` (a list of `"field: message"`, same as before):
-`[{ "field": "lines", "code": "Size", "message": "장바구니가 비어 있습니다" }]`. The field message is looked up in the same bundle by Spring's
-message codes (`Size.lines`, `NotNull.customerDTO.login`, `NotNull` ...).
-The `ApiError` of the generated TypeScript client reads `code` and `fieldErrors` (field -> message).
+`[{ "field": "keyword", "code": "Size", "message": "Search words: up to 50 characters", "values": { "max": 50 } }]`. The field message is looked up in the same bundle by Spring's
+message codes (`Size.keyword`, `NotNull.customerDTO.login`, `NotNull` ...).
+`values` (from 3.1) holds what the constraint declares, by attribute name, as `validateXxxCodes` names them: numbers (a `DecimalMin` bound too) and texts,
+an attribute left at its default (`Size`'s `min` 0) and `inclusive` left out, `{}` when there is none (`NotNull`, a `typeMismatch`, a constraint of your own).
+A message that says `{0}` (`Size.keyword={0}: up to {1} characters`) names the field by its label in the response language
+(`ProductSrchDTO.keyword` in the label bundle: `@label(en=...)`, the "--" text); without a label, the property name, as before.
+A nested path (`lines[0].quantity`) takes the element type's label (`OrderLineDTO.quantity`); a name the application gave the field
+in its messages (`keyword=...`, Spring's way) is kept. `field` and the `detail`/`errors` prefix stay the property path. Only a constraint's error of a
+field gets the label: a `typeMismatch` or a `@RequestParam` keeps the name.
+The `ApiError` of the generated TypeScript client reads `code`, `fieldErrors` (field -> message) and `fieldValues` (field -> values).
 Beside `validateXxx` (field -> message, unchanged), `validateXxxCodes(value, partial)` makes the same checks before sending
 and answers as `fieldErrors` names them: `[{ field: "name", code: "Size", values: { max: 30 } }]` - `NotNull`, `Size`
 (`min`, `max`), `Min`/`Max` (`value`; `DecimalMin`/`DecimalMax` on a decimal or a fraction), `Pattern` (`regexp`), `Email`.
@@ -1199,6 +1206,9 @@ A 2xx without a body - a 204, or the 200 of `PUT /batch` (`ResponseEntity.ok().b
   and if you edited it, it is left as it is. To use the new format, delete the file and build again. Even an edited file, if you only upgrade the runtime, sends the default message of `@Valid`
   in the request language (`messages.text(f)`). For service-side validation to be the same, change `messages.text(code + "." + field, v.getMessage())`
   to `messages.violation(code + "." + field, v, v.getMessage())`.
+- `values` in an existing (edited) `XxxApiErrors`: build each entry with the runtime instead of the file's own `fieldError(field, code, message)` -
+  `Map<String, Object> entry = messages.fieldError(f);` in `invalidBody`, `messages.fieldError(v)` in `invalid` (Kotlin:
+  `ex.bindingResult.fieldErrors.map { messages.fieldError(it) }`, `ex.constraintViolations.map { messages.fieldError(it) }`). The label in `{0}` needs no change.
 - If there are several `MessageSource` beans and none is primary, the application's is not used (startup still works). The `messages_<language>.properties` on the classpath
   and the domain bundle are still found.
 - Whether a translation exists is judged by the files on the classpath (`messages_<language>`, the domain bundle, `ValidationMessages`). A language that exists only in a bundle changed with `spring.messages.basename`
@@ -1699,7 +1709,7 @@ pluginManagement {
 
 ```gradle
 plugins {
-    id 'io.elasticore' version '3.0.261119'
+    id 'io.elasticore' version '3.1.0-rc1'
 }
 
 elasticore {
@@ -2026,7 +2036,7 @@ relationships:
 | `@id` field (including a composite key) | `primary_key` | |
 | `@unique`, `@Index(unique="true")` | `unique_keys` | By the column name of the dataset field - an attribute name in `columnList` (`seatNo`) becomes the column of that field (`seat_no`, or the `@column` name if there is one), a column name belongs to that field regardless of case (`HALL_ID` if `@column(HALL_ID)`), and any other name follows Hibernate (`seqCd` -> `seq_cd`). The same key appears once. A key that holds a column the export leaves out (`@password`, `@writeonly`, `@sensitive`) is not written at all, with a `[ossie]` warning - its other columns alone are another key, which is not unique |
 | Value field | `fields[]` + `expression.sql` (column) + `datatype` | The type mapping is the "Value types at a glance" table in the DSL guide |
-| `@formula(sql)` | `expression` = that SQL | A computed column. An expression goes in `expression.sql`; if it contains a subquery (SELECT), one `ANSI_SQL` entry in `dialects` - see "Form of the expression" below |
+| `@formula(sql)` | `expression` = that SQL | A computed column. An expression goes in `expression.sql`; if it contains a subquery (SELECT), one `ANSI_SQL` entry in `nonportable_dialects` - see "Form of the expression" below |
 | Fields of `@extend(Parent)` | `fields` of the child dataset | Because the inherited columns are also in that table |
 | `@Embedded` value object | Its columns (`deliveryAddress.city`) | `prefix_city` if `@embedded(prefix)` |
 | enum field | `datatype: String` + `ai_context: "Codes: PLC = Placed, ..."`, and as data in the extension: `{"enumeration": "OrderStatus", "codes": {"PLC": "Placed", ...}}`. With label columns per language (`label_en`, DSL guide "An enumeration's labels in other languages"): `PLC = Placed (ja: 注文済み, ko: 주문됨)` in `ai_context`, and `"code_labels": {"PLC": {"ja": "注文済み", "ko": "주문됨"}, ...}` beside `codes` | The table holds only codes, so the meaning goes with them - a sentence for a reader, an object for a program |
@@ -2039,10 +2049,10 @@ relationships:
 | A metric in `metrics:` | Over one entity: that dataset's `metrics[]`. Over the metrics of two or more entities: the model's `metrics[]` (`expression.sql`, `datatype`, `description`) | Only what you declare. The syntax is "Business metrics" in the DSL guide. See "Where a metric goes" below |
 | `@terms(…)` (entity, field, metric) | `ai_context.synonyms` | Business terms |
 
-**Form of the expression**: The Ossie `expression` has a top-level `sql` and/or a `dialects` list, at least one of them. The top-level `sql` is
+**Form of the expression**: The Ossie `expression` has a top-level `sql` and/or a `nonportable_dialects` list, at least one of them. The top-level `sql` is
 the portable form, written in `OSSIE_SQL_2026`, the only dialect whose meaning the spec defines
 (`core-spec/expression_language.md` - column references, arithmetic, comparison and logical operators, `CASE WHEN`, aggregates, functions such as `COALESCE`, `NULLIF` and `CAST`).
-If both are present, `sql` wins. The dialect name in `dialects` is a free string, so a consumer **may ignore** an entry such as `ANSI_SQL`.
+If both are present, `sql` wins. The dialect name in `nonportable_dialects` is a free string, so a consumer **may ignore** an entry such as `ANSI_SQL`.
 That is why field expressions that are column names and metric expressions built from `metrics:` are all exported as the top-level `sql`.
 `@formula` splits by expression:
 
@@ -2053,7 +2063,7 @@ expression:
 
 # @formula("(select count(*) from ...)") - a subquery
 expression:
-  dialects:
+  nonportable_dialects:
     - dialect: ANSI_SQL
       expression: "(select count(*) from ...)"
 ```
@@ -2062,7 +2072,7 @@ A subquery cannot be written in that language (spec "Not Supported in Expression
 without a top-level `sql` - the reader uses that SQL if it understands it, and skips it if not. A `@formula` field
 carries `"formula": "database"` in `nonportable_extensions` to say that the database computes the column.
 Up to 3.0.261027-rc2, every expression was exported as a `dialects` list (a portable expression was `dialect: OSSIE_SQL_2026`). After Ossie fixed the top-level
-`sql` as the portable form (apache/ossie #617), it changed to the current form - the content of the expression is the same.
+`sql` as the portable form (apache/ossie #617), it changed to the current form - the content of the expression is the same. Up to 3.0.261203 the list was named `dialects`; Ossie renamed it `nonportable_dialects` (apache/ossie #817).
 
 **Where a metric goes**: Ossie gives a metric a scope (spec "Metric Scoping"). A metric whose aggregates all read one entity - also arithmetic over
 that entity's metrics, such as `averageOrder: revenue / orderCount` - belongs to that entity's dataset. It is written in the dataset's `metrics`,
@@ -2156,6 +2166,50 @@ when you choose an architecture other than layered.
 
 > The generated sources of `elasticore-template` are **golden files**. This module has `output = 'v2'`, so
 > `elcore3` also writes in compatibility mode. If you overwrote them with `-Pv3`/`-Pforce`, revert them.
+
+### Save the DSL, see it in the running application (`gradle -t`)
+
+While you develop, a saved DSL file can reach the running application without stopping the JVM: a continuous
+Gradle build regenerates and compiles, and Spring Boot DevTools restarts the application context on the new classes.
+Nothing in the DSL changes; it is two terminals and two settings.
+
+```groovy
+// build.gradle - DevTools is on the classpath of bootRun only, never in the jar
+dependencies {
+    developmentOnly 'org.springframework.boot:spring-boot-devtools'
+}
+```
+
+```yaml
+# application-dev.yml (bootRun with --spring.profiles.active=dev) - restart once the whole build is written
+spring:
+  devtools:
+    restart:
+      additional-paths: build/elasticore/reload
+      trigger-file: .reloadtrigger
+```
+
+```bash
+./gradlew -t classes    # terminal 1: regenerates and compiles on every save of a blueprint file
+./gradlew bootRun --args=--spring.profiles.active=dev   # terminal 2: the application
+```
+
+- The plugin declares the blueprint files as the inputs of `elcore3` (and `elcore`, `elcore3ts`), so a continuous build
+  reacts to a save - also after a save that did not compile. Files generation writes there (`schema.yml`,
+  `semantic_model.yml`, `_resource/`) are not watched. With `generateBeforeCompile = false`, run `-t elcore3 classes`.
+- `classes` is followed by `elcoreReloadTrigger`, which touches `build/elasticore/reload/.reloadtrigger` in every module
+  when the classes or resources of any module changed - the guides copied into the blueprint (`blueprint/*.md`) aside,
+  which the application does not read. Without the trigger file, DevTools restarts while the compiler
+  is still writing and can start on half a build (`required a bean ... that could not be found`). Keep the two settings
+  in a profile you start from Gradle: with them, DevTools restarts only on this file.
+- A mistake in the DSL: the build shows the DSL warning and then fails; the application keeps serving the last good
+  version. The next save that builds restarts it.
+- Hand-written code saved in the IDE is compiled by the same continuous build and restarts the application the same way.
+- A table change follows the application's own schema setting: with `ddl-auto: create-drop` the development database
+  is created again on each restart.
+- Measured on the pet store of this repository (16 entities, about 175 generated files): about 12 seconds from save to
+  the new field served, of which 3 to 4 seconds is the context restart (a cold start took 18 to 23 seconds). A smaller
+  project takes less.
 
 ### Check in CI (`elcoreValidate`)
 

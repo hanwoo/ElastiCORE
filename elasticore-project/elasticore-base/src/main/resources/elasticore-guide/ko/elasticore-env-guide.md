@@ -450,6 +450,9 @@ allOpen { annotation 'org.springframework.data.mongodb.core.mapping.Document' }
 검색 조건: `eq`, `!=`, `>` `>=` `<` `<=`, `between`, `in`, `isnull`, 텍스트(`like`, 접두, 접미, 대소문자 무시)는 값의
 문자를 이스케이프한 정규식. 검색 경로는 문서의 값, 임베디드 값의 값, 참조의 id(`customer.customerId`)까지이고 그보다
 먼 것(`customer.name`)은 빌드를 멈춥니다.
+문서에 저장하지 않는 관계 - 일대일의 반대쪽(`mappedBy`) - 의 id 는 검색 DTO 가
+여전히 펼치지만(`cardCardId`) 검색에서 빠지고, 그 값을 보낸 요청은 400 으로 거절됩니다.
+그 관계에 `@search` 를 직접 쓴 경우에만 빌드가 경고합니다.
 
 인덱스는 `spring.data.mongodb.auto-index-creation=true` 일 때만 만들어집니다(Spring Data 기본값은 off).
 쓰기는 문서 하나 단위이고 여러 문서를 묶는 트랜잭션은 없습니다(일괄 수정은 문서를 하나씩).
@@ -615,6 +618,50 @@ config:
 - `MaskType`: `PHONE`(가운데 묶음), `EMAIL`(로컬 부분 앞 두 글자만), `NAME`(첫 글자와 끝 글자만), `PLATE`(끝 숫자 네 개), `CARD`(앞뒤 네 자리만), `RRN`(앞 일곱 자리만).
 - 가리는 것은 응답 JSON 뿐이고 요청은 보낸 그대로 읽는다. 본인과 관리자도 가린 값을 받는다.
 - 읽은 DTO 를 그대로 다시 보내도 된다: 3.0 코드의 수정(`PUT`, `PUT /batch`; JPA, MyBatis, MongoDB, Java, Kotlin)은 가린 필드의 글자를 저장된 값을 가린 것 - `@encrypt` 면 복호화한 값 - 과 비교해 같으면 저장된 값을 그대로 둔다. 그 밖의 글자는 저장하고, 생성은 보낸 그대로 저장한다. 필드는 클래스 이름 `io.elasticore.springboot3.mask.Mask`(또는 `runtimePackages` 가 바꾼 이름)로 찾는다. 지켜지지 않는 곳: 조건 수정(`updateBySpecification`), 매퍼를 직접 부르는 직접 짠 코드. 인자가 `MaskType` 상수가 아닌 `@Mask` 는 DSL 경고(`... names no MaskType constant - an update writes the field as sent, masked text included`)를 내고, 수정은 그 필드를 보낸 그대로 저장한다.
+
+**옵션이 있는 모양, 직접 만든 클래스, 목록에서만 가리기** (3.1 부터; issue 355, 392 - `@Mask` 의 런타임 옵션이며 DSL 단어가 아니다; JPA, MyBatis, MongoDB; Java, Kotlin; 모든 아키텍처):
+```yaml
+config:
+  annotations:
+    maskaccount: "@dto:io.elasticore.springboot3.mask.Mask(value = io.elasticore.springboot3.mask.MaskType.DIGITS, tail = 4)"
+    maskdetail:  "@dto:io.elasticore.springboot3.mask.Mask(io.elasticore.springboot3.mask.MaskType.ALL)"
+    maskfamily:  "@dto:io.elasticore.springboot3.mask.Mask(value = io.elasticore.springboot3.mask.MaskType.PARTS, keep = 1)"
+    maskbase:    "@dto:io.elasticore.springboot3.mask.Mask(using = com.acme.mask.BaseAddressMask.class)"
+    masklistphone: "@dto:io.elasticore.springboot3.mask.Mask(value = io.elasticore.springboot3.mask.MaskType.PHONE, scope = io.elasticore.springboot3.mask.MaskScope.LIST)"
+```
+```yaml
+      account:     string(30)  @env:maskaccount    # 110-123-456789 -> ***-***-**6789
+      detail:      string(100) @env:maskdetail     # 101동 202호 -> **** ****
+      fullName:    string(50)  @env:maskfamily     # Kim Minsu -> Kim *****
+      baseAddress: string(200) @env:maskbase       # 경기도 성남시 분당구 판교역로 166 -> 경기도 성남시 분당구 **** ***
+      telNumber:   string(20)  @env:masklistphone  # 목록·페이지: 010-****-5678, 한 건 응답: 010-1234-5678
+```
+- `DIGITS` (`head`, `tail`): 앞 `head` 개와 끝 `tail` 개를 뺀 모든 숫자를 가리고 구분자는 둔다 - `CARD`(4, 4), `RRN`(7, 0) 이 쓰는 규칙이다. 숫자가 `head + tail` 개 이하면 전부 가린다. `head = 6` 이면 900101-1234567 은 900101-******* 이 된다.
+- `PARTS` (`separator`, 주지 않으면 공백; `keep`, 주지 않으면 0): 값을 구분자로 나눠 앞 `keep` 개 부분은 두고 나머지 부분의 글자를 가리며, 구분자는 둔다. `keep = 0` 이면 모든 부분을 가린다(공백 기준이면 `ALL` 과 같다).
+- `ALL`: 공백을 뺀 모든 글자를 가린다.
+- `using`: JDK 의 `java.util.function.UnaryOperator<String>` 을 구현한 직접 만든 클래스 - ElastiCORE 인터페이스가 아니다 - 이며, 인자 없는 생성자가 있고 상태가 없어야 한다: 런타임이 하나 만들어 함께 쓴다. `value` 대신 쓰인다. Kotlin 프로젝트도 `@dto:` 줄에는 `X.class` 로 쓰고, 생성되는 Kotlin DTO 가 `X::class` 로 쓴다(모든 `@dto:` 줄의 클래스 리터럴; 배열 `{A.class, B.class}` 는 바꾸지 않는다). 한국 도로명 기본 주소를 시·도·군·구까지(지역에 따라 한 부분, 두 부분, 세 부분) 두고 나머지를 가리는 예:
+  ```java
+  public class BaseAddressMask implements java.util.function.UnaryOperator<String> {
+      private static final java.util.regex.Pattern REGION = java.util.regex.Pattern.compile(".+[시도군구]");
+
+      @Override
+      public String apply(String address) {
+          String[] parts = address.split(" ", -1);
+          StringBuilder out = new StringBuilder();
+          boolean region = true;
+          for (int i = 0; i < parts.length; i++) {
+              if (i > 0) out.append(' ');
+              region = region && i < 3 && REGION.matcher(parts[i]).matches();   // 시·군·구까지, 많아야 세 부분
+              out.append(region ? parts[i] : "*".repeat(parts[i].codePointCount(0, parts[i].length())));
+          }
+          return out.toString();
+      }
+  }
+  ```
+  `서울특별시 강남구 테헤란로 123` -> `서울특별시 강남구 **** ***`; `경기도 성남시 분당구 판교역로 166` -> `경기도 성남시 분당구 **** ***`; `경기도 화성시 동탄대로 1` -> `경기도 화성시 **** *`; `세종특별자치시 한누리대로 2130` -> `세종특별자치시 ***** ****` (런타임 테스트가 이 넷을 확인한다).
+- `scope = MaskScope.LIST`: 값이 어느 깊이에서든 JSON 배열 안에 쓰일 때 - 목록·페이지 응답, 한 건 응답 안의 목록(회사 응답 안의 담당자들) - 와 내보내기(`POST .../export`, CSV, .xlsx)에서 가린다. 한 건 응답(`GET .../{id}`, 생성·수정의 응답)은 그대로 보여 준다. 기본값은 `ALWAYS` 다. `LIST` 는 보여 주는 방식일 뿐 접근 제어가 아니다: 한 건을 읽을 수 있는 사람은 값을 그대로 본다 - 누가 읽을 수 있는지는 `@access` 로 정한다. 직접 짠 코드가 먼저 트리로 바꾼 값(`valueToTree`, 한 건의 `convertValue`)은 그때 정해진다: 나중에 그 트리를 목록에 넣어도 그대로 보인다.
+- 왕복: 수정은 돌려받은 값을, 응답이 쓴 것과 같은 함수 - DTO 필드의 `@Mask` 를 읽는 `Masks.of(dto.getClass(), "field")` - 로 가린 저장값과 비교한다. 목록에서 돌려보낸 행에도 가린 글자가 오므로 범위와 관계없이 비교한다. `@Mask(MaskType.X)` 만 쓰면 생성 코드는 지금처럼 `MaskType.X.apply(...)` 이므로 옵션을 쓰지 않는 프로젝트는 생성 결과가 그대로다. 응답, 내보내기, 수정은 한 함수 `Masks.of(Mask)` 로 가린다.
+- 모양이 읽지 않는 옵션(`PHONE` 의 `head`, `DIGITS` 의 `keep`, `using` 옆의 모양 옵션)이나 음수는 필드를 짚는 DSL 경고다. 빌드는 계속되고, 런타임은 음수를 0 으로 읽는다.
 
 **컬럼을 암호화해 저장하기** (`elasticore-springboot3` / `elasticore-springboot4`, 3.0.261121 부터): 3.0 코드의 `@encrypt`(어노테이션 가이드)가 하고, `@search(eq)` 에는 블라인드 인덱스도 쓴다. 생성기 없이 쓸 때는 런타임의 컨버터를 이름으로 둔다:
 ```yaml
@@ -882,7 +929,7 @@ DSL 이 선언한 것을 프로젝트 자신의 API 로 확인하는 테스트. 
 | `@minsize(n)` | 멤버 n 개는 통과, n - 1 개는 거부: 400 `Size` |
 | `@invariant` | `price > 0`, `items.size > 0`, `notNull`, `notEmpty`: 경계는 통과, 하나 넘으면 거부: 422 `invariant.<Entity>.<rule>` |
 | `@access` | API 가 제공하는 각 작업 - read, search, create, update, delete, 각 명령 - 을 그 항목, 없으면 `*`, 없으면 `admin` 수준으로: 각 항(term)이 들이는 호출자는 통과(2xx; 검색은 그 행을 찾음); 방문자는 401 `not-signed-in`, 어떤 항도 들이지 않는 역할의 호출자는 403 `forbidden`, `owner` 가 있는 곳에서는 남의 행에 대한 호출자가 404 `not-found` (검색은 그 행을 찾지 못함). `REP&owner` 는 자기 행이라도 다른 역할을, 남의 행이면 REP 도 거부; `owner\|MANAGER` 는 둘 중 하나면 들인다. 소유자로 키를 정하는 행(`@owner` 가 요청이 정하는 키)의 방문자 create 는 서비스가 하듯 401 로 거부 |
-| `@Mask` (env.yml 의 `@dto:` 애노테이션) | 마스크 모양의 값을 보낸다 - 세 묶음의 전화번호, 주소, 충분한 숫자: 읽기와 검색은 필드의 `MaskType` 이 그 값으로 만드는 것(생성된 수정이 비교하는 것과 같은 그 `apply`)을 보여 준다. 수정(`PUT`)이 돌려보낸 가린 글자는 저장된 값을 지키고, 새 값은 바꾼다(issue 270) - 애플리케이션을 거치지 않고 읽거나(`JdbcTemplate`, `MongoTemplate`), 아니면 `@encrypt @search(eq)` 검색으로 찾는다 |
+| `@Mask` (env.yml 의 `@dto:` 애노테이션) | 마스크 모양의 값을 보낸다 - 세 묶음의 전화번호, 주소, 충분한 숫자: 읽기와 검색은 필드의 `MaskType` 이 그 값으로 만드는 것(생성된 수정이 비교하는 것과 같은 그 `apply`)을 보여 준다. 수정(`PUT`)이 돌려보낸 가린 글자는 저장된 값을 지키고, 새 값은 바꾼다(issue 270) - 애플리케이션을 거치지 않고 읽거나(`JdbcTemplate`, `MongoTemplate`), 아니면 `@encrypt @search(eq)` 검색으로 찾는다. 옵션이나 `using` 이 있으면 기대값은 `Masks.of(TheDTO.class, "field").apply(sent)` 이고, `scope = MaskScope.LIST` 면 읽기는 보낸 값을, 검색과 내보내기(`@expose(methods)` 에 있을 때)는 가린 값을 보여 준다 |
 | `@encrypt` | 컬럼에는 평문이 없고 보낸 값으로 복호화된다; API 는 값을 답한다. `@search(eq)` 면: 그 값으로 검색하면 행을 찾고, 다른 값으로는 찾지 못한다 |
 | `@expose(methods)` 의 `export` | 테스트 자신의 행 둘 - 검색이 찾는 텍스트를 함께 가진다(검색이 그런 텍스트를 받지 않으면 호출자가 볼 수 있는 모든 행): `POST .../export` 의 파일(CSV)은 같은 본문으로 검색이 답하는 행을 담는다 - 검색이 맞추는 만큼, 검색의 순서로, 모든 응답이 보여 주는 키로 정렬해(`sortCode` `<key>-`). `elasticore.export.max-rows` 가 그 행 수면 쓰이고, 하나 적으면 아무것도 쓰기 전에 400 `export.too-many-rows` 로 거부된다 - 파일이 아닌 problem |
 
@@ -1175,7 +1222,7 @@ config:
 - `op` - 검색이 실제로 적용하는 것을 DSL 의 말로: `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `like`(대소문자 무시
   포함; `%__%` 도 이것), `%_%`(포함), `__=`, `_%`, `__%`, `%_`(`%` 하나도 이것), `%__`, `in`, `between`, `isnull`
   (`true`/`false` 를 보냄), `auto`, `words`. 모르는 조건은 적용하는 대로 `eq`. `null`: 아무것으로도 검색하지 않습니다.
-- MyBatis 와 MongoDB 에서 다음은 `null` 입니다(빌드가 이유를 말합니다): `@search(words: ...)`, 목록의 한 요소(`xItem`),
+- MyBatis 와 MongoDB 에서 다음은 `null` 입니다(빌드가 이유를 말합니다): 필드에 하나도 닿지 않는 `words`, 목록의 한 요소(`xItem`),
   `@formula`, 그리고 (MyBatis) 텍스트 외의 조건으로 검색하는 큰 값. MongoDB 는 숫자나 enum 을 `like` 라도
   `eq` 로 비교합니다.
 - `actions` - 이 요청을 한 사람이 할 수 있는 일: `read`, `create`, `update`, `delete` 와 각 명령(ddd, hexagonal;
@@ -1674,6 +1721,7 @@ config:
 `audit_table_suffix` 같은 설정을 읽습니다. 2.x 코드를 지키는 프로젝트(`output = 'v2'`)는 `elcoreDdl` 작업이 `elcore` 뒤에 쓰고, 빌드가 컴파일 전에 생성할 때(`generateBeforeCompile`, 기본 켬)만 `processResources` 전에도 씁니다.
 테이블을 생성된 소스에서 읽으므로, 코드를 생성하기 전에 `elcoreDdl` 을 돌리면(생성 소스를 git 에서 빼 둔 새 체크아웃) 빌드가
 멈추고 소스가 없거나 컬럼을 읽지 못한 엔티티를 알려 줍니다 - `elcore3`(또는 `elcore`)을 먼저 돌리십시오.
+타입이 풀리지 않는 필드(`pinnedMemo: PinnedKind` 같은 오타)는 컬럼이 없습니다. 마이그레이션 이력(`schema-state.json`)에 그 컬럼이 있으면 마이그레이션을 쓰지 않고 상태도 그대로 둡니다 - 경고가 필드를 짚어 줍니다. 그래서 지금 컬럼을 지웠다가 타입을 고친 뒤 다시 추가하는 일이 없습니다. `schema-{db}.sql` 은 읽은 모델대로 씁니다.
 
 확인: ElastiCORE 의 JPA 샘플 넷(2.x·헥사고날·Kotlin·펫스토어)이 이 DDL 로 만든 테이블에서 Hibernate
 `ddl-auto=validate` 로 기동하는지(H2, 펫스토어는 PostgreSQL·`oracleVersion = 23` 의 Oracle 23·SQL Server 에서도), MyBatis 펫스토어가 Flyway 로

@@ -524,6 +524,56 @@ abstract class DomainOnDatabase {
         return item;
     }
 
+    /**
+     * One search box (CategorySrchDTO.keyword @search(words:name, description, subCategories.name)), in the mapper
+     * XML: every word has to be found, each in the row's name, its description (a large value - a CLOB on Oracle) or
+     * the name of one of its sub-categories, asked with EXISTS - so each word may be in another sub-category, and
+     * the category comes once. Ignoring case, the word's own % and _ as written (issue 410).
+     */
+    @Test
+    @DisplayName("one search box finds every word in the row or in one of its sub-categories")
+    void oneSearchBoxLooksInTheSubCategories() throws Exception {
+        List<Long> made = new java.util.ArrayList<>();
+        try {
+            long reptiles = category("{\"name\":\"Wordy Reptiles\",\"description\":\"cold blooded, 100% scaly\"}");
+            made.add(reptiles);
+            made.add(0, category("{\"name\":\"Wordy Lizards\",\"parentCategoryCatId\":" + reptiles + "}"));
+            made.add(0, category("{\"name\":\"Wordy Snakes\",\"parentCategoryCatId\":" + reptiles + "}"));
+
+            assertThat(categoryNames("wordy LIZARDS")).containsExactlyInAnyOrder("Wordy Reptiles", "Wordy Lizards");
+            // Each word in another sub-category; the category once.
+            assertThat(categoryNames("lizards SNAKES wordy")).containsExactly("Wordy Reptiles");
+            assertThat(categoryNames("  wordy　scaly ")).containsExactly("Wordy Reptiles");
+            assertThat(categoryNames("wordy 100%")).containsExactly("Wordy Reptiles");
+            assertThat(categoryNames("wordy 100_")).isEmpty();
+            assertThat(categoryNames("wordy nothing-like-this")).isEmpty();
+        } finally {
+            for (Long id : made) {
+                mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete(
+                        "/api/v1/shop/category/" + id));
+            }
+        }
+    }
+
+    private long category(String body) throws Exception {
+        String created = mvc.perform(post("/api/v1/shop/category").contentType(MediaType.APPLICATION_JSON).content(body))
+                .andReturn().getResponse().getContentAsString();
+        JsonNode node = json.readTree(created);
+        assertThat(node.has("catId")).as(created).isTrue();
+        return node.path("catId").asLong();
+    }
+
+    private List<String> categoryNames(String keyword) throws Exception {
+        String found = mvc.perform(post("/api/v1/shop/category/search").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"keyword\":\"" + keyword + "\",\"pageSize\":30}"))
+                .andReturn().getResponse().getContentAsString();
+        List<String> names = new java.util.ArrayList<>();
+        JsonNode content = json.readTree(found).path("content");
+        assertThat(content.isArray()).as(found).isTrue();
+        for (JsonNode c : content) names.add(c.path("name").asText());
+        return names;
+    }
+
     private Product product(String sku, String price, boolean active) {
         Product p = new Product();
         p.setName("P " + sku);

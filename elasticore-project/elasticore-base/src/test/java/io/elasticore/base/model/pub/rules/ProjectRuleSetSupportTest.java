@@ -205,7 +205,9 @@ public class ProjectRuleSetSupportTest {
                 .templateSet(SourceCode.TemplateSet.V3).run(erp, "apiErrors").render().replace("\r\n", "\n");
         assertTrue(java.contains("@Import(RequestShapeErrors.class)\npublic class ErpApiErrors {"), java);
         assertTrue(java.contains("import io.elasticore.springboot3.validation.RequestShapeErrors;"), java);
-        assertTrue(java.contains("String message = messages.violation(code + \".\" + field, v, v.getMessage());"), java);
+        // A service-side violation and a @Valid error: the runtime's entry, with the constraint's values (issue 398).
+        assertTrue(java.contains("Map<String, Object> entry = messages.fieldError(v);"), java);
+        assertTrue(java.contains("Map<String, Object> entry = messages.fieldError(f);"), java);
         assertTrue(java.contains("@ExceptionHandler(io.elasticore.springboot3.http.PortCallException.class)"), java);
         assertTrue(java.contains("problem(HttpStatus.BAD_GATEWAY, \"upstream\", \"A called system failed\","), java);
         assertTrue(java.contains("@ExceptionHandler(io.elasticore.springboot3.validation.NotFoundException.class)"), java);
@@ -215,7 +217,8 @@ public class ProjectRuleSetSupportTest {
         String kotlin = RuleCatalog.standard().engineFor("jpa-springboot-kt")
                 .templateSet(SourceCode.TemplateSet.KOTLIN).run(erp, "apiErrors").render().replace("\r\n", "\n");
         assertTrue(kotlin.contains("@Import(RequestShapeErrors::class)\nclass ErpApiErrors("), kotlin);
-        assertTrue(kotlin.contains("messages.violation(code + \".\" + field, it, it.message)"), kotlin);
+        assertTrue(kotlin.contains("ex.constraintViolations.map { messages.fieldError(it) }"), kotlin);
+        assertTrue(kotlin.contains("ex.bindingResult.fieldErrors.map { messages.fieldError(it) }"), kotlin);
         assertTrue(kotlin.contains("messages.text(ex.code, ex.reason, *ex.args)), ex.code)"), kotlin);
         assertFalse(kotlin.contains("HttpMessageNotReadableException"), kotlin);
     }

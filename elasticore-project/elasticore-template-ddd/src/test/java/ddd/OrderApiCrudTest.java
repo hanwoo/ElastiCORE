@@ -90,6 +90,11 @@ class OrderApiCrudTest {
                 .andReturn().getResponse().getContentAsString());
         assertThat(page.path("content").isArray()).isTrue();
         assertThat(page.path("content").size()).isGreaterThan(0);
+        // A page has an upper bound: 1000 rows, where the entity says no other.
+        mvc.perform(post(ORDERS + "/search")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"pageNumber\":0,\"pageSize\":1001}"))
+                .andExpect(status().isBadRequest());
 
         // DELETE
         mvc.perform(delete(ORDERS + "/" + orderId)).andExpect(status().isOk());

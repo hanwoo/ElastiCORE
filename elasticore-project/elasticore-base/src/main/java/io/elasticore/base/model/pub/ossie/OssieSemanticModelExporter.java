@@ -1207,7 +1207,7 @@ public final class OssieSemanticModelExporter {
     /**
      * An expression object (core spec, "Expression"): what the Ossie language
      * says is the top-level sql - the portable OSSIE_SQL_2026 form, which needs
-     * no dialect named - and only what it cannot say is a dialect entry, under
+     * no dialect named - and only what it cannot say is a nonportable_dialects entry, under
      * the opaque ANSI_SQL. The text of the expression is written as given.
      */
     private static String expression(String indent, String sql) {
@@ -1218,11 +1218,14 @@ public final class OssieSemanticModelExporter {
         return b.toString();
     }
 
-    /** The SQL under the opaque dialect name: what the database runs, which a consumer may ignore. */
+    /**
+     * The SQL under the opaque dialect name: what the database runs, which a consumer may ignore.
+     * The list is nonportable_dialects since apache/ossie #817 (it was dialects before).
+     */
     private static String opaque(String indent, String sql) {
         StringBuilder b = new StringBuilder();
         b.append(indent).append("expression:\n");
-        b.append(indent).append("  dialects:\n");
+        b.append(indent).append("  nonportable_dialects:\n");
         b.append(indent).append("    - dialect: ").append(OssieSql.OPAQUE).append('\n');
         b.append(indent).append("      expression: ").append(yaml(sql)).append('\n');
         return b.toString();

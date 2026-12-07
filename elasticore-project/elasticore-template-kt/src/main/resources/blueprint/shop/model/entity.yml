@@ -14,7 +14,7 @@ entity:
     fields:
       catId: long @id @sequence
       name: string(100)! @search(like)
-      description: text
+      description: string(1000)
       sortOrder: int @default(0) @min(0) @max(999)
       active: boolean @default(true)
       parentCategory: Category @ManyToOne
@@ -26,7 +26,7 @@ entity:
       productId: string(36) @id @genid
       name: string(200)! @search(like)
       sku: string(50)! @search(eq)
-      description: text
+      description: clob
       price: bigdecimal(12.2)! @min(0) @search(between)
       costPrice: bigdecimal(12.2) @min(0)
       stockQuantity: int @default(0) @min(0) @search(>=)
@@ -36,9 +36,9 @@ entity:
       launchDate: date @search(between)
       lastRestocked: datetime
       uuid: string(36)
-      metadata: text
+      metadata: clob
       thumbnail: string(500)
-      manualContent: text
+      manualContent: clob
       # ----- @columnDef / @jdbcType verification fields (Phase 1: string-based) -----
       metadataRaw: string @columnDef('jsonb')                          # auto -> SqlTypes.JSON
       oldPayload:  string @columnDef('json')                           # auto -> SqlTypes.JSON
@@ -88,7 +88,7 @@ entity:
       customer: Customer @ManyToOne @fetchjoin @NotAudited
       items: List<OrderItem> @OneToMany(mappedBy="order") @cascade(ALL) @dtype(List<OrderItemDTO>) @NotAudited @editable
       shippingAddress: Address @Embedded
-      notes: text @editable
+      notes: clob @editable
       trackingNumber: string(50)
       version: long @jpa:Version
     # What the order is asked to do. Each is an endpoint, a use case and a
