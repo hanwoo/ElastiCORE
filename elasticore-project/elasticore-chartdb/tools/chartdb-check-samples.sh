@@ -4,7 +4,7 @@
 TOOLS="$(cd "$(dirname "$0")" && pwd)"
 SAMPLES="$(cd "$TOOLS/../.." && pwd)"
 FAILED=0
-for s in "elasticore-sample-petstore hexagonal 23" "elasticore-template-ddd hexagonal" "elasticore-template layered" \
+for s in "elasticore-sample-petstore hexagonal 23" "elasticore-template-ddd hexagonal" "elasticore-template layered/v2" \
          "elasticore-template-kt layered/kotlin"; do
     set -- $s
     for db in postgresql h2 oracle sqlserver; do

@@ -90,7 +90,8 @@ class SchemaSqlTest {
 
     @Test
     void theLayeredTemplate() throws Exception {
-        assertSame("elasticore-template", "layered");
+        // elasticore { output = 'v2' }: the 2.x code, whose inverse side of a one-to-one has a column of its own.
+        assertSame("elasticore-template", "layered/v2");
     }
 
     @Test

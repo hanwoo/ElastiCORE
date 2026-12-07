@@ -122,7 +122,7 @@ public final class ChartDbConverter {
                     + " [--expose=20] [--force=true]\n"
                     + "       to-json --blueprint=<dir> --json=<diagram.json> [--database=postgresql|h2|oracle|sqlserver]"
                     + " [--name=...]\n"
-                    + "               [--architecture=layered|ddd|hexagonal[/kotlin]] [--comments=false|true|all]"
+                    + "               [--architecture=layered|ddd|hexagonal[/kotlin]] [--output=v2] [--comments=false|true|all]"
                     + " [--defaults=true] [--oracleVersion=23]\n"
                     + "       sync    --json=<diagram.json> --blueprint=<dir> [the options to-json was given]"
                     + " [--dryRun=true]\n"
@@ -230,6 +230,8 @@ public final class ChartDbConverter {
         public String database;
         /** layered (default), ddd, hexagonal, with /kotlin: the build's architecture and language. */
         public String architecture;
+        /** v2 where the build keeps the 2.x generator's code (elasticore { output = 'v2' }); unsaid, the 3.x code. */
+        public String output;
         /** false (default), true (each column's label, as ddl { comments = true }), all (the entities' too). */
         public String comments;
         /** true draws {@code @default} as the column's DEFAULT, which the DDL does not have. */
@@ -241,6 +243,11 @@ public final class ChartDbConverter {
             Drawing d = new Drawing();
             d.database = options.get("database");
             d.architecture = options.get("architecture");
+            d.output = options.get("output");
+            // The reader takes what the build says as one word: layered/kotlin/v2.
+            if (d.output != null && !d.output.trim().isEmpty()) {
+                d.architecture = (d.architecture == null ? "layered" : d.architecture) + "/" + d.output.trim().toLowerCase();
+            }
             d.comments = options.get("comments");
             d.defaults = options.get("defaults");
             d.oracleVersion = options.get("oracleVersion");

@@ -23,7 +23,7 @@ ChartDB 다이어그램 JSON  <--to-json--  같은 blueprint (사이드카가 �
 # blueprint -> 다이어그램
 ./gradlew :elasticore-project:elasticore-chartdb:chartdbToJson \
     -Pblueprint=src/main/resources/blueprint -Pjson=shop.chartdb.json [-Pname=Shop] \
-    [-Pdatabase=postgresql|h2|oracle|sqlserver] [-Parchitecture=hexagonal] \
+    [-Pdatabase=postgresql|h2|oracle|sqlserver] [-Parchitecture=hexagonal] [-Poutput=v2] \
     [-Pcomments=true|all] [-Pdefaults=true] [-PoracleVersion=23]
 
 # 손으로 쓴 blueprint에서 만든 다이어그램을 고친 뒤, 고친 줄만 blueprint에 반영

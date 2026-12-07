@@ -225,7 +225,7 @@ blueprint에서 `chartdbToJson`으로 만든 JSON을 ChartDB에서 고친 뒤, *
 | `-Pjson` | ○ | ChartDB에서 내보낸(고친) JSON |
 | `-Pblueprint` | ○ | 반영할 blueprint 루트 |
 | `-Parchitecture` | | `chartdbToJson` 때 준 값과 같은 값 |
-| `-Pdatabase`, `-Pcomments`, `-Pdefaults`, `-PoracleVersion` | | `chartdbToJson` 때 준 값과 같은 값(5.1.1절). `-Pdatabase`는 생략하면 JSON의 DB 종류를 따름 |
+| `-Poutput`, `-Pdatabase`, `-Pcomments`, `-Pdefaults`, `-PoracleVersion` | | `chartdbToJson` 때 준 값과 같은 값(5.1.1절). `-Pdatabase`는 생략하면 JSON의 DB 종류를 따름 |
 | `-PdryRun` | | `true`이면 무엇을 바꿀지만 보여 주고 아무 파일도 쓰지 않습니다 |
 
 동작: 지금 blueprint가 주는 다이어그램을 계산해서 고친 JSON과 **이름 기준으로** 비교하고(ChartDB가 id를 새로
@@ -292,6 +292,7 @@ blueprint에서 `chartdbToJson`으로 만든 JSON을 ChartDB에서 고친 뒤, *
 | `-Pblueprint` | ○ | blueprint 루트 폴더 (도메인 폴더들의 부모) | |
 | `-Pjson` | ○ | 쓸 JSON 파일 | |
 | `-Pdatabase` | | 프로젝트 DDL의 DB: `postgresql`, `h2`, `oracle`, `sqlserver` (`postgres`, `mssql`, `sql_server`도 됨) | 사이드카의 값, 없으면 `postgresql` |
+| `-Poutput` | | 프로젝트 `build.gradle`이 `output = 'v2'`(2.x 생성기 코드 유지)이면 `v2`. 2.x 코드는 `@OneToOne(mappedBy=…)` 쪽에도 컬럼을 만들고, 3.x 코드는 만들지 않습니다 | 없음(3.x) |
 | `-Pcomments` | | `false`: 주석 없음. `true`: 컬럼의 `-- 설명`을 컬럼 주석으로(`ddl { comments = true }`와 같음). `all`: 엔티티 설명도 테이블 주석으로 | `false` |
 | `-Pdefaults` | | `true`이면 `@default(…)`를 컬럼의 `DEFAULT`로 그립니다 | `false` |
 | `-PoracleVersion` | | `ddl { oracleVersion }`과 같은 값. 23 이상이면 Oracle의 boolean이 `BOOLEAN`, 아니면 `NUMBER(1)` | 없음 |
@@ -381,6 +382,8 @@ ChartDB가 만든 SQL이 DDL과 다른 점(ChartDB의 SQL export가 정하는 �
   - `@Embedded` 값은 별도 테이블·타입 없이 보유 테이블의 컬럼으로 펼쳐집니다. 어느 한 곳에서라도
     선택적으로(`!` 없이) 보유하면 그 값의 컬럼은 모든 테이블에서 NULL 허용입니다.
   - `@abstract`의 필드는 자식 테이블로 내려가고, `JOINED` 상속의 부모는 자기 테이블을 가집니다.
+  - `@OneToOne(mappedBy=…)`는 역방향이라 컬럼이 없습니다(상대 쪽 컬럼 하나만 있음). `-Poutput=v2`인
+    프로젝트에서는 2.x 코드대로 이쪽에도 컬럼·FK·unique 인덱스가 생깁니다.
   - 엔티티가 없는 테이블도 그려집니다: `@ManyToMany`·컬렉션의 조인 테이블, `@audited`의 감사 테이블
     (`_aud`, 설정에 따라 `_hist`)과 `revinfo`, ddd의 outbox 테이블, 암호화 컬럼의 `_bidx` 컬럼.
   - FK·unique·인덱스 이름은 생성기와 같은 규칙(`fk_…`, `uk_…`, `ix_…`)입니다.
@@ -388,8 +391,8 @@ ChartDB가 만든 SQL이 DDL과 다른 점(ChartDB의 SQL export가 정하는 �
   둘 다 DDL에 없기 때문입니다(`DEFAULT`는 `-Pdefaults=true`로 그릴 수 있음).
 
 확인한 결과(각 샘플의 `schema-postgresql.sql`과 테이블·컬럼 순서·타입·NOT NULL·키·FK·인덱스가 일치):
-petstore는 테이블 15·관계 10, template-ddd는 테이블 34·관계 22(area는 `billing`, `board`, `catalog`,
-`forum`, `shop`), template은 테이블 31·관계 26, template-kt는 테이블 39·관계 27이고 커스텀 타입은 모두 0입니다.
+petstore는 테이블 15·관계 10, template-ddd는 테이블 34·관계 21(area는 `billing`, `board`, `catalog`,
+`forum`, `shop`), template은 테이블 31·관계 26, template-kt는 테이블 39·관계 26이고 커스텀 타입은 모두 0입니다.
 `SchemaSqlTest`가 이 일치를 네 샘플 각각 `postgresql`, `h2`, `oracle`, `sqlserver`의 `schema-{db}.sql`에 대해
 (16개 조합) 검사합니다. 시퀀스(`CREATE SEQUENCE`)는 ChartDB에 요소가 없어 그리지 않습니다.
 

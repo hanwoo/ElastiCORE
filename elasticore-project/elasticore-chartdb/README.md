@@ -23,7 +23,7 @@ ChartDB diagram JSON  <--to-json--  the same blueprint, with or without the side
 # blueprint -> diagram
 ./gradlew :elasticore-project:elasticore-chartdb:chartdbToJson \
     -Pblueprint=src/main/resources/blueprint -Pjson=shop.chartdb.json [-Pname=Shop] \
-    [-Pdatabase=postgresql|h2|oracle|sqlserver] [-Parchitecture=hexagonal] \
+    [-Pdatabase=postgresql|h2|oracle|sqlserver] [-Parchitecture=hexagonal] [-Poutput=v2] \
     [-Pcomments=true|all] [-Pdefaults=true] [-PoracleVersion=23]
 
 # a diagram written from a hand-written blueprint and edited: only the lines that declare the edits change

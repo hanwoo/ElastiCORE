@@ -122,7 +122,11 @@ final class DslReader {
         // "layered/kotlin": the language after the architecture, as the build says both.
         int slash = build.indexOf('/');
         reader.architecture = slash < 0 ? build : build.substring(0, slash);
-        reader.kotlin = slash >= 0 && build.substring(slash + 1).startsWith("kot");
+        // After it, in any order: the language where it is Kotlin, and v2 where the build keeps the 2.x output.
+        for (String word : slash < 0 ? new String[0] : build.substring(slash + 1).split("/")) {
+            if (word.startsWith("kot")) reader.kotlin = true;
+            if (word.equals("v2")) reader.v2 = true;
+        }
         reader.auditSuffix = auditSuffixOf(blueprintRoot);
         // timestamp and blob are types the 3.0 rule engine resolves; read as it reads them.
         boolean before = BaseFieldType.ruleEngineTypes();
@@ -149,6 +153,11 @@ final class DslReader {
     private String onlyDomain;
     private String architecture = "layered";
     private boolean kotlin;
+    /**
+     * The build keeps the 2.x generator's code (elasticore { output = 'v2' }). Its entities give the
+     * inverse side of a one-to-one a column of its own; the 3.x code maps it by the other side's.
+     */
+    private boolean v2;
 
     /** org.hibernate.envers.audit_table_suffix of the application.yml (or .properties) the blueprint lies beside. */
     private static String auditSuffixOf(File blueprintRoot) {
@@ -975,6 +984,11 @@ final class DslReader {
     private void reference(Unit u, Map<String, Map<String, Object>> fields, Field f, Entity target, List<Field> all) {
         if (f.hasAnnotation("onetomany") || f.hasAnnotation("manytomany")) return;
         Annotation oneToOne = f.getAnnotation("onetoone");
+        // @OneToOne(mappedBy=...) is the inverse side in the 3.x JPA code: the pair has the other side's column only.
+        if (oneToOne != null && !v2 && oneToOne.getProperties() != null
+                && oneToOne.getProperties().getProperty("mappedBy") != null) {
+            return;
+        }
         Unit to = unitOf.get(target);
         List<Field> keys = keysOf(target);
         if (keys.isEmpty()) return;
