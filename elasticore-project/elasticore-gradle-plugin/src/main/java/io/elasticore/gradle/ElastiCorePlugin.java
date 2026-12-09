@@ -104,6 +104,23 @@ public class ElastiCorePlugin implements Plugin<Project> {
             task.systemProperty("elasticore.ddl.only", "true");
         });
 
+        // The tables as ChartDB diagrams, on demand: elcoreDdl's path, writing a diagram for each
+        // database of the DDL into the build directory instead of the DDL. Run after the code is.
+        TaskProvider<JavaExec> elcoreErd = project.getTasks().register("elcoreErd", JavaExec.class, task -> {
+            task.setGroup(GROUP);
+            task.setDescription("Writes the project's tables as ChartDB diagrams, one for each database of its DDL"
+                    + " (build/elasticore/erd/{group}/{db}.json)");
+            task.setClasspath(tools);
+            task.getMainClass().set(RULE_ENGINE);
+            task.systemProperty("elasticore.erd", "true");
+            task.systemProperty("elasticore.erd.name", project.getName());
+            task.systemProperty(
+                    "elasticore.erd.dir",
+                    new File(project.getLayout().getBuildDirectory().getAsFile().get(), "elasticore/erd")
+                            .getAbsolutePath());
+            task.mustRunAfter(elcore, elcore3);
+        });
+
         // Before a project 2.x generated moves to the 3.0 code: the first 3.0
         // build run with nothing written, and a report of what it would do -
         // conflicts, imports a merge takes out, the files 2.x wrote that the
@@ -185,6 +202,14 @@ public class ElastiCorePlugin implements Plugin<Project> {
             });
             reloadTrigger(evaluated);
             elcoreDdl.configure(task -> ruleEngineArguments(task, evaluated, extension));
+            elcoreErd.configure(task -> {
+                ruleEngineArguments(task, evaluated, extension);
+                if (extension.getDdl().getErdLayout().isPresent()) {
+                    task.systemProperty(
+                            "elasticore.erd.layout",
+                            extension.getDdl().getErdLayout().get().getAsFile().getAbsolutePath());
+                }
+            });
             elcoreMigrationCheck.configure(task -> {
                 ruleEngineArguments(task, evaluated, extension);
                 failWithTheReason(

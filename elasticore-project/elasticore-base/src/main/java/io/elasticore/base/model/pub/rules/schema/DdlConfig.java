@@ -33,6 +33,17 @@ public final class DdlConfig {
     public static final String MIGRATION = "elasticore.ddl.migration";
     public static final String COMMENTS = "elasticore.ddl.comments";
     public static final String ORACLE_VERSION = "elasticore.ddl.oracleVersion";
+    /**
+     * Set by elcoreErd: the run writes each schema the DDL is written from as a ChartDB diagram, one for
+     * each database, and writes no DDL.
+     */
+    public static final String ERD = "elasticore.erd";
+    /** The directory the diagrams are written to (the build's elasticore/erd). */
+    public static final String ERD_DIR = "elasticore.erd.dir";
+    /** The name of the project's diagrams: the project's. */
+    public static final String ERD_NAME = "elasticore.erd.name";
+    /** A diagram exported from ChartDB, to take the positions, colours, areas and notes from. */
+    public static final String ERD_LAYOUT = "elasticore.erd.layout";
 
     /** Off: the DDL is not written for these tables. */
     public static final DdlConfig OFF = new DdlConfig(Collections.<Database>emptyList(), false, false, false, 0);
@@ -128,6 +139,16 @@ public final class DdlConfig {
                             + " tables are for, 12 or later (23 for BOOLEAN columns)");
         }
         return version;
+    }
+
+    /**
+     * The project's settings for its diagrams (elcoreErd): its DDL's, or - where the build names no
+     * database - PostgreSQL's, so a project without ddl {} gets one diagram.
+     */
+    public static DdlConfig forErd() {
+        DdlConfig ddl = global();
+        if (ddl.enabled()) return ddl;
+        return new DdlConfig(Collections.singletonList(Database.POSTGRESQL), false, false, false, ddl.oracleVersion);
     }
 
     static boolean flyway(String text) {

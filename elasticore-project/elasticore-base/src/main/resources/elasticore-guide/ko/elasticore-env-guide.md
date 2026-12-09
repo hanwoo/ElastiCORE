@@ -1692,6 +1692,7 @@ elasticore {
         migration = 'flyway'                   // 생략·none: 전체 스키마만
         comments = true                        // 각 컬럼의 라벨을 그 주석으로 (기본은 꺼짐)
         oracleVersion = 23                     // 테이블이 도는 Oracle: 23 부터 boolean 은 BOOLEAN (미설정: NUMBER(1))
+        erdLayout = file('docs/shop.chartdb.json')   // elcoreErd: 테이블 배치를 가져올, ChartDB 에서 내보낸 다이어그램
     }
 }
 ```
@@ -1699,6 +1700,8 @@ elasticore {
 **컬럼 주석** (`comments = true`): 각 컬럼의 라벨 - 필드의 `-- 라벨`, 엔티티에는 Hibernate 의 `@Comment` 로 실림 - 을 DB 에 알립니다: H2·PostgreSQL·Oracle 은 `COMMENT ON COLUMN`, SQL Server 는 `MS_Description` 속성. 도메인은 env.yml 의 `ddl.comments` 로 켜고 끕니다. 라벨이 바뀌면 그대로 실행되는 마이그레이션이 됩니다. 기본이 꺼짐인 것은, 주석 없이 쓰인 상태가 처음 켤 때 모든 라벨을 한 마이그레이션으로 받기 때문입니다. Oracle 이 담는 것(UTF-8 로 4000 바이트)이나 SQL Server(7500 바이트)보다 긴 라벨은 실행을 멈춥니다. 끄면 DB 에 이미 있는 주석은 그대로 남습니다 - 지우는 마이그레이션은 없습니다. 컬럼만입니다: 엔티티의 라벨은 쓰지 않습니다.
 
 **Oracle 버전** (`oracleVersion = 23`): Oracle 23 부터 boolean 은 그곳에서 `BOOLEAN` 컬럼입니다 - Hibernate 의 `OracleDialect` 가 그 버전부터 그렇게 매핑합니다. 23 에서 `NUMBER(1)` 이면 `ddl-auto=validate` 가 실패합니다(`found [number (Types#NUMERIC)], but expecting [boolean (Types#BOOLEAN)]`). 23 미만과, 설정하지 않았을 때(기본) boolean 은 `NUMBER(1)` 그대로라, 말하지 않는 프로젝트는 아무것도 바뀌지 않습니다. 테이블이 실제로 도는 Oracle 의 버전을 적습니다: 23 미만에는 `BOOLEAN` 타입이 없습니다. 바뀌는 것은 boolean 하나, Oracle 의 DDL 뿐이고, 프로젝트에 한 값입니다(도메인의 env.yml 은 바꾸지 않습니다). 스키마 파일은 그때 `for Oracle 23 or later` 라고 씁니다. 마이그레이션 상태가 이 값을 기록하므로, Oracle 테이블이 이미 있는 데서 켜면 Oracle 만의 **검토** 마이그레이션이 됩니다: Oracle 은 컬럼이 비어 있을 때만 타입을 바꾸므로(ORA-01439) boolean 컬럼마다 `BOOLEAN` 으로 새로 더하고, 값을 옮기고(1 은 TRUE, 0 은 FALSE, 빈 값은 빈 채로), 옛 컬럼을 지운 뒤 새 컬럼에 그 이름을 줍니다. 그 `NOT NULL`, 그 컬럼이 든 인덱스, 주석도 다시 만듭니다. 이미 있는 행 위에서 실행됩니다: 행을 확인하고 주석을 푸세요. MyBatis 도메인은 boolean 을 `jdbcType=BOOLEAN` 으로 묶고, Oracle 드라이버(ojdbc11 23)는 두 컬럼 어느 쪽에도 그대로 쓰고 읽습니다.
+
+**테이블의 ERD** (`./gradlew elcoreErd`): DDL 을 쓰는 테이블을 [ChartDB](https://chartdb.io) 다이어그램으로 씁니다. `databases` 의 DB 마다 하나씩 - `build/elasticore/erd/{프로젝트}/{db}.json`, `ddl.separate: true` 인 도메인은 `build/elasticore/erd/{도메인}/{db}.json` - ChartDB 의 JSON 가져오기로 엽니다. 각 파일은 그 DB 의 DDL 을 쓰는 스키마에서 그 DB 의 타입으로 쓰므로 테이블·컬럼·키·외래 키가 DDL 과 같고(조인·감사·outbox·블라인드 인덱스 테이블, 테이블 접두어, JOINED 상속의 부모, 임베디드 값의 컬럼 포함), `ddl {}` 와 각 도메인 env.yml 의 `ddl` 을 따르며 자기 설정은 없습니다. DB 를 지정하지 않은 프로젝트는 PostgreSQL 다이어그램 하나를 받습니다. DDL 에 없으므로 enum·composite 타입은 그리지 않습니다. 도메인마다 영역(area) 하나이고, 관계는 ChartDB 의 방향 그대로입니다: 참조되는 테이블에서 키를 가진 테이블로. 코드를 생성한 뒤(`elcore3`) 실행합니다: `elcoreDdl` 처럼 JPA 테이블을 엔티티 소스에서 읽습니다. DDL 과 마이그레이션은 쓰지 않으며, 이 태스크를 실행하지 않는 빌드는 다이어그램을 쓰지 않습니다. 손으로 잡은 배치를 유지하려면 ChartDB 에서 다이어그램을 JSON 으로 내보내 그 파일을 지정합니다 - `erdLayout = file('docs/shop.chartdb.json')`: 이름으로 찾은 테이블은 그 위치·색·영역을 그대로 갖고, 그 파일의 영역과 노트가 유지됩니다. 파일의 다른 내용은 읽지 않으며, 파일에 없는 테이블은 그림 아래에 놓입니다. 다이어그램은 출력입니다 - 모델을 거기서 읽지 않습니다 - 빌드 디렉터리에 있으므로 커밋할 것이 없습니다. Since: 3.1
 
 **만들어지는 것** (`src/main/resources/`)
 

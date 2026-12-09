@@ -295,6 +295,43 @@ public class ElastiCorePluginTest {
     }
 
     @Test
+    @DisplayName("elcoreErd writes the diagrams into the build directory, by the project's name; no other task does")
+    public void elcoreErdIsTheDiagramsTask() throws IOException {
+        String erd = "tasks.register('reportErd') {\n"
+                + "    doLast {\n"
+                + "        def t = tasks.getByName('elcoreErd')\n"
+                + "        println '<<<' + t.systemProperties.collect { k, v -> k + '=' + v }.join(';') + '>>>'\n"
+                + "        ['elcore', 'elcore3', 'elcoreDdl'].each { n ->\n"
+                + "            println '<<' + n + ':' + tasks.getByName(n).systemProperties.keySet().any { it.startsWith('elasticore.erd') } + '>>'\n"
+                + "        }\n"
+                + "    }\n"
+                + "}";
+        writeSettings("single");
+        writeBuild(
+                "plugins { id 'io.elasticore' }", "elasticore { ddl { databases = ['postgresql', 'oracle'] } }", erd);
+        BuildResult result = run("reportErd");
+        String reported = reportOf(result).replace('\\', '/');
+        assertTrue(reported.contains("elasticore.erd=true"), reported);
+        assertTrue(reported.contains("elasticore.erd.name=single"), reported);
+        assertTrue(reported.contains("/build/elasticore/erd"), reported);
+        assertTrue(reported.contains("elasticore.ddl.databases=postgresql,oracle"), reported);
+        assertTrue(!reported.contains("elasticore.erd.layout"), reported);
+        // Only elcoreErd draws: a build is as it was.
+        for (String task : new String[] {"elcore", "elcore3", "elcoreDdl"}) {
+            assertTrue(result.getOutput().contains("<<" + task + ":false>>"), task + ": " + result.getOutput());
+        }
+
+        // A diagram exported from ChartDB to place the tables by: its file, whole.
+        writeBuild(
+                "plugins { id 'io.elasticore' }",
+                "elasticore { ddl { erdLayout = file('docs/shop.chartdb.json') } }",
+                erd);
+        reported = reportOf(run("reportErd")).replace('\\', '/');
+        assertTrue(reported.contains("elasticore.erd.layout="), reported);
+        assertTrue(reported.contains("/docs/shop.chartdb.json"), reported);
+    }
+
+    @Test
     @DisplayName("the Oracle version the DDL is for is passed when said, and not otherwise")
     public void theOracleVersionIsPassedWhenSaid() throws IOException {
         writeSettings("single");

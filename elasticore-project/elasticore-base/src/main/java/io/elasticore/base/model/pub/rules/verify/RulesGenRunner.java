@@ -1141,14 +1141,21 @@ public final class RulesGenRunner {
                 runner::dtoCarriesValueObjects);
 
         // The DDL alone (elcoreDdl): for a project whose code another task
-        // wrote - the 2.x generator - the tables are read off that code.
-        if (Boolean.getBoolean("elasticore.ddl.only")) {
+        // wrote - the 2.x generator - the tables are read off that code. The
+        // diagrams (elcoreErd) take the same path, and write no DDL.
+        boolean erd = Boolean.getBoolean(io.elasticore.base.model.pub.rules.schema.DdlConfig.ERD);
+        if (Boolean.getBoolean("elasticore.ddl.only") || erd) {
             for (Map.Entry<String, ECoreModelContext> en : loader.contexts().entrySet()) {
                 String domainDirName = loader.domainDirNameOf(en.getKey());
                 if (domainFilter != null && !domainFilter.contains(domainDirName)) continue;
                 runner.domainRoot = loader.moduleRootOf(en.getKey());
                 for (ECoreModel m : loader.modelsOf(en.getKey())) {
                     runner.currentModel = m;
+                    // A MyBatis domain's tables come from its model: the diagram builds it as elcore3 does.
+                    if (erd && RulesConfig.mybatis(m.getConfig("mode"))) {
+                        runner.recordDdl(domainDirName, m, runner.tableSpecs(domainDirName, m, allModels));
+                        continue;
+                    }
                     // A MyBatis domain's tables come from its generated model, which elcore3 builds and writes itself.
                     if (RulesConfig.mybatis(m.getConfig("mode")) && runner.ddlOf(m).enabled()) {
                         io.elasticore.base.model.pub.rules.ModelCheck.fail("[elcore3] ddl: domain " + domainDirName
@@ -1839,19 +1846,7 @@ public final class RulesGenRunner {
             // or a root's @OneToMany - as the domain rules read it.
             // Over MongoDB the same member is a nested document of its root (issue 412): no
             // collection of its own (MongoDocs.ownCollection), whatever @service it declares.
-            java.util.Set<String> boundMembers = null;
-            if ((((v3 || kotlin) && persistence() == RulesConfig.Persistence.MYBATIS)
-                            || ((v3 || kotlin) && persistence() == RulesConfig.Persistence.MONGO))
-                    && !typescript
-                    && selectsNamed("DddAggregateRules")) {
-                boundMembers = new java.util.HashSet<String>();
-                ModelComponentItems<Entity> all = model.getEntityModels().getItems();
-                for (int i = 0; i < all.size(); i++) {
-                    String name = all.get(i).getIdentity().getName();
-                    String root = SpecFactory.aggregateOfModel(name, model);
-                    if (root != null && !root.equals(name)) boundMembers.add(name);
-                }
-            }
+            java.util.Set<String> boundMembers = boundMembers(model);
             io.elasticore.base.model.pub.rules.mybatis.MyBatisSql.aggregateBoundaries(boundMembers);
 
             List<EntitySpec> specs = new ArrayList<EntitySpec>();
@@ -2798,7 +2793,10 @@ public final class RulesGenRunner {
     private io.elasticore.base.model.pub.rules.schema.DdlConfig projectDdl() {
         if (projectDdl == null) {
             try {
-                projectDdl = io.elasticore.base.model.pub.rules.schema.DdlConfig.global();
+                // The diagrams of a project that names no database are PostgreSQL's.
+                projectDdl = Boolean.getBoolean(io.elasticore.base.model.pub.rules.schema.DdlConfig.ERD)
+                        ? io.elasticore.base.model.pub.rules.schema.DdlConfig.forErd()
+                        : io.elasticore.base.model.pub.rules.schema.DdlConfig.global();
             } catch (IllegalArgumentException e) {
                 io.elasticore.base.model.pub.rules.ModelCheck.fail("[elcore3] " + e.getMessage());
                 projectDdl = io.elasticore.base.model.pub.rules.schema.DdlConfig.OFF;
@@ -2825,6 +2823,45 @@ public final class RulesGenRunner {
             io.elasticore.base.model.pub.rules.ModelCheck.fail("[elcore3] " + model.getInternalDomainName() + ": " + e.getMessage());
             return io.elasticore.base.model.pub.rules.schema.DdlConfig.OFF;
         }
+    }
+
+    /** The members of the domain's aggregates the domain rules bind, which their roots write; null where none are. */
+    private java.util.Set<String> boundMembers(ECoreModel model) {
+        if (!(((v3 || kotlin) && persistence() == RulesConfig.Persistence.MYBATIS)
+                        || ((v3 || kotlin) && persistence() == RulesConfig.Persistence.MONGO))
+                || typescript
+                || !selectsNamed("DddAggregateRules")) return null;
+        java.util.Set<String> members = new java.util.HashSet<String>();
+        ModelComponentItems<Entity> all = model.getEntityModels().getItems();
+        for (int i = 0; i < all.size(); i++) {
+            String name = all.get(i).getIdentity().getName();
+            String root = SpecFactory.aggregateOfModel(name, model);
+            if (root != null && !root.equals(name)) members.add(name);
+        }
+        return members;
+    }
+
+    /**
+     * A MyBatis domain's entities as elcore3 builds them for its tables (MyBatisTables), with nothing
+     * generated: what elcoreErd draws them from.
+     */
+    private List<EntitySpec> tableSpecs(String domainDirName, ECoreModel model, List<ECoreModel> allModels) {
+        currentModel = model;
+        io.elasticore.base.model.pub.rules.mybatis.MyBatisSql.aggregateBoundaries(boundMembers(model));
+        List<EntitySpec> specs = new ArrayList<EntitySpec>();
+        ModelComponentItems<Entity> entities = model.getEntityModels().getItems();
+        for (int i = 0; i < entities.size(); i++) {
+            EntitySpec spec = SpecFactory.fromEntity(entities.get(i), model, domainDirName);
+            for (ECoreModel m : allModels) SpecFactory.registerEnums(spec, m);
+            SpecFactory.registerAllEmbeddables(spec, allModels);
+            if (optionalEmbeddables == null) optionalEmbeddables = SpecFactory.optionalEmbeddables(allModels);
+            SpecFactory.knownOptionalEmbeddables(spec, optionalEmbeddables);
+            SpecFactory.registerParentReferencing(spec, model, allModels);
+            specs.add(spec);
+        }
+        // The entities its relations point at, as the mappers are written with.
+        for (EntitySpec spec : specs) relateMyBatis(spec, specs);
+        return specs;
     }
 
     /** Remembers the domain for the DDL written once every domain is generated. */
@@ -2864,6 +2901,8 @@ public final class RulesGenRunner {
             any |= p.config.enabled();
             indexed |= p.indexed;
         }
+        // The tables as diagrams instead (elcoreErd): drawn from the schema the DDL is written from.
+        boolean erd = Boolean.getBoolean(io.elasticore.base.model.pub.rules.schema.DdlConfig.ERD);
         if (!any && !indexed) return;
         java.util.Set<String> sources = new java.util.LinkedHashSet<String>();
         sources.add(projectRoot);
@@ -2894,6 +2933,17 @@ public final class RulesGenRunner {
             if (d != null) generatedDirs.add(d);
             write(String.format("    %-12s %s", "ddl", out.relativePath()), out, content);
         });
+        // In the build directory; elcoreValidate writes none.
+        if (erd && preview == null) {
+            String dir = System.getProperty(io.elasticore.base.model.pub.rules.schema.DdlConfig.ERD_DIR);
+            String layout = System.getProperty(io.elasticore.base.model.pub.rules.schema.DdlConfig.ERD_LAYOUT);
+            run.erd(
+                    dir != null ? new File(dir) : new File(projectRoot, "build/elasticore/erd"),
+                    System.getProperty(
+                            io.elasticore.base.model.pub.rules.schema.DdlConfig.ERD_NAME,
+                            new File(projectRoot).getAbsoluteFile().getName()),
+                    layout != null ? new File(layout) : null);
+        }
         if (preview != null) {
             // A migration is written once, and only by a build: one this run would write is the DSL changed
             // without one. The state is a file like any other.
@@ -2905,7 +2955,7 @@ public final class RulesGenRunner {
         try {
             // The DDL first: it reads the sources for the databases it is written for, and the check reuses them.
             if (any) run.run(projectDdl());
-            if (indexed) run.checkIndexes();
+            if (indexed && !erd) run.checkIndexes();
         } catch (IOException e) {
             io.elasticore.base.model.pub.rules.ModelCheck.fail("[elcore3] ddl: " + e.getMessage());
         } finally {
@@ -7526,6 +7576,7 @@ public final class RulesGenRunner {
             "elasticore.ddl.databases",
             "elasticore.ddl.migration",
             "elasticore.ddl.only",
+            io.elasticore.base.model.pub.rules.schema.DdlConfig.ERD,
             "elasticore.rules.ts",
             "elasticore.rules.kt",
             "elasticore.rules.list",

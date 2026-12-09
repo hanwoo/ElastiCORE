@@ -7,6 +7,8 @@ import io.elasticore.base.model.pub.rules.schema.Schema;
 import io.elasticore.base.model.pub.rules.schema.SchemaDiff;
 import io.elasticore.base.model.pub.rules.schema.SchemaWriter;
 import io.elasticore.base.model.pub.rules.schema.Table;
+import io.elasticore.base.model.pub.rules.schema.erd.ChartDbErd;
+import io.elasticore.base.model.pub.rules.schema.erd.ChartDbJson;
 
 import java.io.File;
 import java.io.IOException;
@@ -100,6 +102,26 @@ final class DdlRun {
         this.dry = instead;
     }
 
+    /** Set (elcoreErd): each group's schema is written as ChartDB diagrams into this directory, and no DDL. */
+    private File erdDir;
+
+    private String erdName;
+    private File erdLayout;
+
+    /**
+     * The diagrams are written instead of the DDL, from the schema it is written from.
+     *
+     * @param dir where to: {name}/{db}.json for the project's tables, {domain}/{db}.json for a domain
+     *     with a database of its own - one for each database the group's DDL is written for
+     * @param name the project's name
+     * @param layout a diagram exported from ChartDB to place the tables by, or null
+     */
+    void erd(File dir, String name, File layout) {
+        this.erdDir = dir;
+        this.erdName = name;
+        this.erdLayout = layout;
+    }
+
     /** A group of domains in one database: the project's, or one separate domain's. */
     private static final class Group {
         final String name;
@@ -138,6 +160,7 @@ final class DdlRun {
         for (Map.Entry<String, Group> en : groups.entrySet()) {
             Group g = en.getValue();
             Schema schema = new Schema().oracleVersion(project.oracleVersion);
+            Map<String, String> domains = new LinkedHashMap<String, String>();
             for (Part p : g.parts) {
                 Schema part = p.mybatis != null
                         ? io.elasticore.base.model.pub.rules.mybatis.MyBatisTables.of(p.mybatis)
@@ -150,7 +173,11 @@ final class DdlRun {
                             p.domain + " outbox"));
                 }
                 for (Schema.Sequence s : part.sequences()) schema.sequence(s);
-                for (Table t : part.tables()) schema.table(comments(t, p.config.comments));
+                for (Table t : part.tables()) {
+                    schema.table(comments(t, p.config.comments));
+                    String domain = domainOf(t, p);
+                    if (domain != null && !domains.containsKey(t.name)) domains.put(t.name, domain);
+                }
             }
             if (en.getKey().isEmpty() && reader != null) {
                 List<String> rest = new ArrayList<String>();
@@ -164,7 +191,8 @@ final class DdlRun {
             dropForeignKeysLeaving(schema, g);
             if (!sourcesRead(schema, g)) continue;
             if (schema.isEmpty() || !commentsFit(schema, g)) continue;
-            write(g, schema);
+            if (erdDir != null) writeErd(g, en.getKey().isEmpty() ? erdName : g.name, schema, domains);
+            else write(g, schema);
         }
         if (reader != null) {
             for (String w : reader.warnings()) messages.add("[elcore3] ddl: " + w);
@@ -233,6 +261,48 @@ final class DdlRun {
             g.parts.add(p);
         }
         return groups;
+    }
+
+    /**
+     * The domain a table is drawn in. A MyBatis domain's tables are its own; a JPA domain's schema also
+     * names the table of an entity it refers to, so there a table is of the domain whose entity package
+     * holds the class it was read off most closely - none for Envers' revision table.
+     */
+    private String domainOf(Table t, Part from) {
+        if (from.mybatis != null) return from.domain;
+        Part owner = null;
+        for (Part p : parts) {
+            if (p.entityPackage == null || p.entityPackage.isEmpty()) continue;
+            if (!t.source.startsWith(p.entityPackage + ".")) continue;
+            if (owner == null || p.entityPackage.length() > owner.entityPackage.length()) owner = p;
+        }
+        return owner == null ? null : owner.domain;
+    }
+
+    /** The group's schema as a ChartDB diagram for each database its DDL is written for, in that database's types. */
+    private void writeErd(Group g, String name, Schema schema, Map<String, String> domains) throws IOException {
+        Map<String, Object> layout = null;
+        if (erdLayout != null) {
+            try {
+                layout = ChartDbJson.parseObject(
+                        new String(Files.readAllBytes(erdLayout.toPath()), StandardCharsets.UTF_8));
+            } catch (IOException | IllegalArgumentException e) {
+                problems.add(String.format(
+                        "[elcore3] ddl: erdLayout %s cannot be read (%s) - name a diagram exported from ChartDB"
+                                + " (Export - JSON); no diagram was written for %s",
+                        erdLayout, e.getMessage(), g.name));
+                return;
+            }
+        }
+        File dir = new File(erdDir, name.replaceAll("[^A-Za-z0-9._-]", "_"));
+        Files.createDirectories(dir.toPath());
+        for (Database db : g.databases) {
+            File file = new File(dir, db.id + ".json");
+            Files.write(
+                    file.toPath(),
+                    ChartDbErd.write(name, schema, db, domains, layout).getBytes(StandardCharsets.UTF_8));
+            System.out.println("    erd          " + relative(file) + "  WROTE");
+        }
     }
 
     /** The JPA domains' entity sources, read once - for the DDL and for the index check. */

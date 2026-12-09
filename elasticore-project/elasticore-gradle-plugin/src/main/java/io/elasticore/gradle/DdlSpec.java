@@ -14,6 +14,7 @@ import org.gradle.api.provider.Property;
  *         migration = 'flyway'                   // none (the default): the schema only
  *         comments = true                        // each column's label as its comment (off by default)
  *         oracleVersion = 23                     // the Oracle the tables are for (unset: below 23)
+ *         erdLayout = file('docs/shop.chartdb.json')   // elcoreErd: a diagram exported from ChartDB, to place them by
  *     }
  * }
  * </pre>
@@ -45,4 +46,14 @@ public abstract class DdlSpec {
      * DDL is the same either way.
      */
     public abstract Property<Integer> getOracleVersion();
+
+    /**
+     * For elcoreErd, which writes the tables as ChartDB diagrams: a diagram
+     * exported from ChartDB ("Export - JSON") whose layout the diagrams keep:
+     * a table found in it by its name is placed where it is
+     * there, in its colour and area, and its areas and notes are kept.
+     * Nothing else of it is read - the tables, columns and keys are the
+     * model's. A table it does not have is set under the picture.
+     */
+    public abstract org.gradle.api.file.RegularFileProperty getErdLayout();
 }
