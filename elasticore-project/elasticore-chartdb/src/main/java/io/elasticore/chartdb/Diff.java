@@ -29,7 +29,7 @@ final class Diff {
             for (int i = 0; i < Math.min(a.size(), b.size()); i++) {
                 of(a.get(i), b.get(i), path + "[" + label(a.get(i), i) + "]", out);
             }
-        } else if (!Sidecar.same(before, after)) {
+        } else if (!Keys.same(before, after)) {
             out.add(path + ": " + brief(before) + " -> " + brief(after));
         }
     }

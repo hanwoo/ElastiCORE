@@ -38,7 +38,7 @@ final class Layout {
     static void arrange(Map<String, Object> diagram, Map<String, List<String>> groups) {
         Map<String, Map<String, Object>> byKey = new LinkedHashMap<String, Map<String, Object>>();
         List<Map<String, Object>> tables = ChartDbIo.maps(diagram.get("tables"));
-        List<String> keys = Sidecar.keys(tables, Sidecar.TABLE);
+        List<String> keys = Keys.keys(tables, Keys.TABLE);
         for (int i = 0; i < tables.size(); i++) byKey.put(keys.get(i), tables.get(i));
 
         boolean areas = groups.size() > 1;
@@ -90,10 +90,10 @@ final class Layout {
         return new int[]{PAD * 2 + columns * TABLE_WIDTH + (columns - 1) * COLUMN_GAP, bottom - y - ROW_GAP + PAD};
     }
 
-    /** Tables the sidecar has no place for - added to the blueprint since - in a row under the picture. */
+    /** Tables the picture has no place for - added to the blueprint since - in a row under the picture. */
     static void placeNew(Map<String, Object> diagram, List<String> placedKeys) {
         List<Map<String, Object>> tables = ChartDbIo.maps(diagram.get("tables"));
-        List<String> keys = Sidecar.keys(tables, Sidecar.TABLE);
+        List<String> keys = Keys.keys(tables, Keys.TABLE);
         double bottom = 0, left = 0;
         boolean any = false;
         List<Map<String, Object>> fresh = new ArrayList<Map<String, Object>>();

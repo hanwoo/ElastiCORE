@@ -26,12 +26,12 @@ import java.util.regex.Pattern;
  * many-to-many line          List&lt;Entity&gt; @ManyToMany
  * index                      @Index(name, columnList, unique)
  * check constraint           @min/@max where it is a range of one column; the constraint itself is
- *                            no word of the DSL and stays in the sidecar
+ *                            no word of the DSL and stays in the diagram
  * enum type                  enumeration
  * composite type             entity @embeddable, used with @Embedded
  * comment                    -- comment
  * </pre>
- * What has no line here goes to the sidecar ({@link Sidecar}); the writer
+ * What has no line here stays in the diagram file (to-json --base); the writer
  * does not decide that - the difference with what {@link DslReader} reads
  * back does.
  */
@@ -112,14 +112,14 @@ final class DslWriter {
 
     private void collectTables() {
         List<Map<String, Object>> list = ChartDbIo.maps(diagram.get("tables"));
-        List<String> keys = Sidecar.keys(list, Sidecar.TABLE);
+        List<String> keys = Keys.keys(list, Keys.TABLE);
         for (int i = 0; i < list.size(); i++) {
             TableInfo info = new TableInfo();
             info.t = list.get(i);
             info.key = keys.get(i);
             if (byKey.containsKey(Names.key(info.t.get("schema"), info.t.get("name")))) {
-                notes.add("table " + info.key + " is in the diagram twice; the second one is kept in "
-                        + Sidecar.FILE_NAME + " only");
+                notes.add("table " + info.key + " is in the diagram twice; the second one is not written"
+                        + " to the blueprint");
                 continue;
             }
             String name = Names.type(String.valueOf(info.t.get("name")));
@@ -187,6 +187,16 @@ final class DslWriter {
 
     /** Each relationship, on the column that holds the foreign key. */
     private void collectRelationships() {
+        // How often a column is an end of a one-to-one between two keys: the key a JOINED hierarchy's
+        // children all refer to is the parent's.
+        Map<String, Integer> oneOneEnds = new HashMap<String, Integer>();
+        for (Map<String, Object> r : ChartDbIo.maps(diagram.get("relationships"))) {
+            if (!"one".equals(r.get("sourceCardinality")) || !"one".equals(r.get("targetCardinality"))) continue;
+            for (String side : new String[]{"source", "target"}) {
+                String end = r.get(side + "Table") + "." + r.get(side + "Field");
+                oneOneEnds.put(end, oneOneEnds.containsKey(end) ? oneOneEnds.get(end) + 1 : 1);
+            }
+        }
         for (Map<String, Object> r : ChartDbIo.maps(diagram.get("relationships"))) {
             TableInfo source = byKey.get(String.valueOf(r.get("sourceTable")));
             TableInfo target = byKey.get(String.valueOf(r.get("targetTable")));
@@ -203,11 +213,23 @@ final class DslWriter {
                 }
                 continue;
             }
-            // The many side holds the key; of two ones, the side that is not its own table's key.
+            // The many side holds the key; of two ones, the side that is not its own table's key - of two
+            // keys, the one fewer one-to-ones end at, else the target, as ChartDB draws a key: from the table
+            // referred to, to the table that holds the key.
             boolean swap = "one".equals(sc) && "many".equals(tc);
+            if ("one".equals(sc) && "one".equals(tc)) {
+                boolean sourceKey = source.keys.contains(sf), targetKey = target.keys.contains(tf);
+                if (sourceKey && targetKey) {
+                    int s1 = oneOneEnds.get(r.get("sourceTable") + "." + r.get("sourceField"));
+                    int t1 = oneOneEnds.get(r.get("targetTable") + "." + r.get("targetField"));
+                    swap = s1 >= t1;
+                } else {
+                    swap = sourceKey;
+                }
+            }
             TableInfo holder = swap ? target : source, referred = swap ? source : target;
             FieldInfo fk = swap ? tf : sf, to = swap ? sf : tf;
-            if (fk.target != null) continue;       // one column, one reference; the others stay in the sidecar
+            if (fk.target != null) continue;       // one column, one reference; the others stay in the diagram
             fk.target = referred;
             fk.targetField = to;
             fk.one = "one".equals(sc) && "one".equals(tc);
@@ -621,7 +643,7 @@ final class DslWriter {
      * annotation, an {@code =} a key and its value, parentheses must pair and not nest, and a line
      * is one line. A comment with {@code =} or such parentheses is written in quotes, which the
      * loader reads whole; one that still does not fit is written in a form that does, and the
-     * sidecar keeps the original.
+     * diagram file keeps the original.
      */
     static String comment(Object comments) {
         if (comments == null) return "";

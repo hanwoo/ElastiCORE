@@ -36,7 +36,7 @@ import java.util.regex.Pattern;
  * {@code datetime2(6)}.
  *
  * A blueprint written from a diagram (to-yaml) is drawn as it was before this: for the database the
- * diagram had, in ChartDB's types for it, with every comment and default - its sidecar keeps what the
+ * diagram had, in ChartDB's types for it, with every comment and default - the diagram file keeps what the
  * blueprint does not say and was written against that.
  */
 final class Dialect {
@@ -90,39 +90,6 @@ final class Dialect {
         }
         return new Dialect(db != null ? db.id : asked, db, c, "true".equalsIgnoreCase(defaults == null ? "" : defaults.trim()),
                 version);
-    }
-
-    /** What the sidecar keeps of this, for the next diagram to be drawn alike. */
-    Map<String, Object> record() {
-        Map<String, Object> r = new LinkedHashMap<String, Object>();
-        r.put("database", requested);
-        r.put("comments", comments);
-        r.put("defaults", defaults);
-        if (oracleVersion > 0) r.put("oracleVersion", oracleVersion);
-        return r;
-    }
-
-    /**
-     * The dialect of a blueprint: what was asked for, else what its sidecar recorded, else - with a
-     * sidecar that records none, one to-yaml wrote - the diagram that sidecar was written from.
-     *
-     * @param side the sidecar's {@code chartdb} map, or null where the blueprint has none
-     */
-    static Dialect of(Map<String, Object> side, String database, String comments, String defaults, String oracleVersion) {
-        if (side == null) return ddl(database, comments, defaults, oracleVersion);
-        Map<String, Object> record = ChartDbIo.map(side.get("derived"));
-        if (record.isEmpty()) {
-            Object drawn = ChartDbIo.map(side.get("diagram")).get("databaseType");
-            return erd(database != null ? database : drawn == null ? null : String.valueOf(drawn));
-        }
-        return ddl(database != null ? database : text(record.get("database")),
-                comments != null ? comments : text(record.get("comments")),
-                defaults != null ? defaults : text(record.get("defaults")),
-                oracleVersion != null ? oracleVersion : text(record.get("oracleVersion")));
-    }
-
-    private static String text(Object o) {
-        return o == null ? null : String.valueOf(o);
     }
 
     /** The database the tables are worked out in: PostgreSQL's types, which are then said again. */

@@ -22,7 +22,7 @@ import java.util.Map;
 import java.util.Properties;
 
 /**
- * The diagram a blueprint describes, before anything a sidecar adds.
+ * The diagram a blueprint describes.
  *
  * The blueprint is loaded by elasticore-base's own loader - the path the
  * generator takes - and read the way {@code OssieSemanticModelExporter} reads
@@ -30,7 +30,7 @@ import java.util.Properties;
  * join column and a relationship, an enumeration and an {@code @embeddable}
  * are custom types where the database has them. What the DSL does not say -
  * where a table is drawn, its colour, a note - is not made up here beyond a
- * layout that keeps the tables apart; {@link Sidecar} holds the rest.
+ * layout that keeps the tables apart; the diagram file itself keeps the rest (to-json --base).
  *
  * The result is a named diagram ({@link ChartDbIo}). {@link #dslNames} tells
  * which entity or enumeration each table and custom type came from.
@@ -87,8 +87,9 @@ final class DslReader {
         this.database = dialect.readerDatabase();
         this.warnings = warnings;
         // The generator's DDL has no enum or composite type in any database: an enumeration is the
-        // VARCHAR of its stored code and an embedded value the columns of its holder's table.
-        this.customTypes = false;
+        // VARCHAR of its stored code and an embedded value the columns of its holder's table. Drawn as
+        // the diagram a blueprint was written from (to-json --base), they are that diagram's types.
+        this.customTypes = dialect.ofDiagram;
     }
 
     /**
@@ -627,8 +628,8 @@ final class DslReader {
                 c.id = SqlTypes.canonical(database, SqlTypes.TEXT);
                 c.name = displayName(c.id);
                 c.length = null;
-            } else if ("postgresql".equals(database) && "json".equals(SqlTypes.normalize(c.id))) {
-                // SqlTypes.JSON is jsonb on PostgreSQL.
+            } else if ("postgresql".equals(database) && "json".equals(SqlTypes.normalize(c.id)) && !dialect.ofDiagram) {
+                // SqlTypes.JSON is jsonb on PostgreSQL - in the generator's DDL, not in the diagram it came from.
                 c.id = "jsonb";
                 c.name = "jsonb";
             }

@@ -32,7 +32,8 @@ import java.util.TreeSet;
  * stay are not applied. Afterwards the blueprint is read again and compared with the diagram once more:
  * what still differs is what was not applied, whatever the reason.
  *
- * Nothing differs: no file is written. Only the picture differs: only the sidecar is written.
+ * Nothing differs: no file is written. What only the picture says - positions, colours, areas, notes -
+ * is no difference: the blueprint does not carry it, and nothing is written beside it.
  */
 final class Sync {
 
@@ -47,9 +48,6 @@ final class Sync {
         final List<String> dslMessages = new ArrayList<String>();
         /** Tables the generated code makes of an entity - audit tables - that follow an edit of it. */
         final List<String> followed = new ArrayList<String>();
-        boolean pictureChanged;
-        /** What of the picture differs, a line each ({@link Diff}). */
-        final List<String> picture = new ArrayList<String>();
     }
 
     private final File blueprintRoot;
@@ -88,16 +86,52 @@ final class Sync {
     }
 
     private void apply(Map<String, Object> incoming, long stamp, boolean dryRun) throws IOException {
-        File sidecarFile = new File(blueprintRoot, Sidecar.FILE_NAME);
-        Map<String, Object> kept = Sidecar.read(sidecarFile);
-        Map<String, Object> side = kept == null ? null : ChartDbIo.map(kept.get("chartdb"));
-        // The database, where neither the command nor a sidecar says it, is the one the diagram was drawn for.
-        String asked = drawing.database != null || side != null ? drawing.database
-                : Dialect.databaseOf(incoming.get("databaseType"));
-        dialect = Dialect.of(side, asked, drawing.comments, drawing.defaults, drawing.oracleVersion);
-        database = dialect.chartDbType();
+        // The way the blueprint was drawn: what the command says, else the one the diagram differs least from -
+        // for its database as a DDL is, or as the diagram a blueprint to-yaml wrote was.
+        // The diagram is compared as a blueprint would hold it - to-yaml of it, read back - so what the
+        // blueprint has no word for, or says in words of its own (varchar for character varying), is no edit.
         List<String> warnings = new ArrayList<String>();
-        reader = DslReader.read(blueprintRoot, dialect, warnings, null, architecture);
+        File said = null;
+        try {
+            said = java.nio.file.Files.createTempDirectory("chartdb-said").toFile();
+            DslWriter.Options options = new DslWriter.Options();
+            options.domain = "said";
+            DslWriter writer = new DslWriter(incoming, options);
+            writer.write();
+            for (Map.Entry<String, String> e : writer.files.entrySet()) {
+                ChartDbConverter.write(new File(said, e.getKey()), e.getValue());
+            }
+        } catch (RuntimeException e) {
+            if (said != null) ChartDbConverter.deleteTree(said);
+            said = null;
+        }
+        Map<String, Object> drawnAs = incoming;
+        int fewest = Integer.MAX_VALUE;
+        try {
+            for (Dialect candidate : ChartDbConverter.dialects(drawing, incoming.get("databaseType"))) {
+                DslReader r = DslReader.read(blueprintRoot, candidate, new ArrayList<String>(), null, architecture);
+                Map<String, Object> as = incoming;
+                if (said != null) {
+                    try {
+                        as = effective(r.diagram(), incoming,
+                                DslReader.read(said, candidate, new ArrayList<String>(), null, architecture).diagram());
+                    } catch (RuntimeException e) {
+                        as = incoming;
+                    }
+                }
+                int n = Structure.differences(Structure.lines(r.diagram()), Structure.lines(as)).size();
+                if (n < fewest) {
+                    fewest = n;
+                    dialect = candidate;
+                    reader = r;
+                    drawnAs = as;
+                }
+            }
+        } finally {
+            if (said != null) ChartDbConverter.deleteTree(said);
+        }
+        incoming = drawnAs;
+        database = dialect.chartDbType();
         Map<String, Object> base = reader.diagram();
         yaml = YamlModel.read(blueprintRoot);
 
@@ -122,28 +156,12 @@ final class Sync {
         outcome.dslMessages.addAll(again.dslMessages);
         incoming = settled(incoming, after, again);
         outcome.remaining.addAll(Structure.differences(Structure.lines(after), Structure.lines(incoming)));
-
-        // The picture: positions, colours, areas, notes. Kept beside the blueprint only when the model is
-        // the diagram's - a sidecar written over differences would say what the blueprint does not.
-        Map<String, Object> current = ChartDbConverter.named(blueprintRoot, null, drawing.settled(dialect),
-                new ChartDbConverter.Result());
-        List<String> picture = new ArrayList<String>();
-        Diff.of(comparable(incoming), comparable(current), "", picture);
-        outcome.pictureChanged = !picture.isEmpty();
-        outcome.picture.addAll(picture);
-        if (outcome.pictureChanged && outcome.remaining.isEmpty() && !dryRun) {
-            Map<String, Object> sidecar = Sidecar.diff(incoming, after, new LinkedHashMap<String, String>(), stamp);
-            // What the diagram was drawn with, for the next one to be drawn alike.
-            if (!dialect.ofDiagram) ChartDbIo.map(sidecar.get("chartdb")).put("derived", dialect.record());
-            Sidecar.write(sidecarFile, sidecar);
-            outcome.written.add(sidecarFile.getPath());
-        }
     }
 
     /**
      * The diagram with the tables no entity declares as the blueprint now gives them. An audit table has
      * the columns of its entity: a column added to the entity is one more in it, which nobody drew.
-     * That is no difference to report, and nothing for the sidecar to keep - so those tables are taken
+     * That is no difference to report, and nothing to keep - so those tables are taken
      * from the blueprint, where they were drawn kept where they were.
      */
     private Map<String, Object> settled(Map<String, Object> incoming, Map<String, Object> after, DslReader again) {
@@ -191,15 +209,6 @@ final class Sync {
         for (Map<String, Object> f : ChartDbIo.maps(table.get("fields"))) out.add(f.get("name") + " " + Structure.column(f));
         out.addAll(Structure.indexes(table).keySet());
         return out;
-    }
-
-    /** A diagram without what every export writes anew. */
-    private static Map<String, Object> comparable(Map<String, Object> named) {
-        Map<String, Object> copy = new LinkedHashMap<String, Object>(named);
-        copy.remove("id");
-        copy.remove("createdAt");
-        copy.remove("updatedAt");
-        return copy;
     }
 
     // ---- tables --------------------------------------------------------------------------------
@@ -531,6 +540,115 @@ final class Sync {
     }
 
     /** The structural facts of a diagram, a line each, for two diagrams to be compared by. */
+    /**
+     * The edited diagram as far as it is the blueprint's business. Each element is the diagram's - but one
+     * the blueprint already says as it would say the diagram's ({@code said}: the diagram to-yaml, read
+     * back) is the blueprint's, being no edit; and one the blueprint cannot hold at all is left out.
+     *
+     * @param blueprint the diagram the blueprint gives now
+     * @param drawn     the diagram as it was edited
+     * @param said      the edited diagram as a blueprint would hold it
+     */
+    static Map<String, Object> effective(Map<String, Object> blueprint, Map<String, Object> drawn,
+                                         Map<String, Object> said) {
+        // An unquoted name is no other for its case: ChartDB's User is the blueprint's user.
+        Map<String, Map<String, Object>> mine = folded(byKey(blueprint)), as = folded(byKey(said));
+        List<Object> tables = new ArrayList<Object>();
+        for (Map<String, Object> t : ChartDbIo.maps(drawn.get("tables"))) {
+            String key = Names.key(t.get("schema"), String.valueOf(t.get("name")));
+            Map<String, Object> bt = mine.get(key), st = as.get(key);
+            if (bt == null) {
+                if (st != null) tables.add(t);          // a table added the blueprint can hold
+                continue;
+            }
+            Map<String, Object> copy = new LinkedHashMap<String, Object>(t);
+            copy.put("name", bt.get("name"));
+            copy.put("schema", bt.get("schema"));
+            Map<String, Map<String, Object>> bf = fieldsByName(bt), sf = st == null
+                    ? new LinkedHashMap<String, Map<String, Object>>() : fieldsByName(st);
+            List<Object> fields = new ArrayList<Object>();
+            for (Map<String, Object> f : ChartDbIo.maps(t.get("fields"))) {
+                String name = String.valueOf(f.get("name"));
+                Map<String, Object> b = bf.get(name), x = sf.get(name);
+                if (b == null) {
+                    if (st == null || x != null) fields.add(f);
+                } else if (Structure.column(f).equals(Structure.column(b))) {
+                    fields.add(b);
+                } else if (x != null && Structure.column(x).equals(Structure.column(b))) {
+                    fields.add(b);
+                } else {
+                    Map<String, Object> edited = new LinkedHashMap<String, Object>(f);
+                    edited.put("name", b.get("name"));
+                    fields.add(edited);
+                }
+            }
+            copy.put("fields", fields);
+            Map<String, Map<String, Object>> drawnIndexes = Structure.indexes(t), blueprintIndexes = Structure.indexes(bt);
+            Map<String, Map<String, Object>> saidIndexes = st == null
+                    ? new LinkedHashMap<String, Map<String, Object>>() : Structure.indexes(st);
+            List<Object> indexes = new ArrayList<Object>();
+            for (Map<String, Object> i : ChartDbIo.maps(t.get("indexes"))) {
+                if (Boolean.TRUE.equals(i.get("isPrimaryKey"))) indexes.add(i);
+            }
+            for (Map.Entry<String, Map<String, Object>> e : drawnIndexes.entrySet()) {
+                if (blueprintIndexes.containsKey(e.getKey()) || st == null || saidIndexes.containsKey(e.getKey())) {
+                    indexes.add(e.getValue());
+                }
+            }
+            for (Map.Entry<String, Map<String, Object>> e : blueprintIndexes.entrySet()) {
+                if (!drawnIndexes.containsKey(e.getKey()) && saidIndexes.containsKey(e.getKey())) indexes.add(e.getValue());
+            }
+            copy.put("indexes", indexes);
+            tables.add(copy);
+        }
+        Set<String> blueprintRelations = relationLines(blueprint), saidRelations = relationLines(said);
+        List<Object> relationships = new ArrayList<Object>();
+        Set<String> drawnRelations = new java.util.TreeSet<String>(String.CASE_INSENSITIVE_ORDER);
+        Map<String, Map<String, Object>> blueprintByLine =
+                new java.util.TreeMap<String, Map<String, Object>>(String.CASE_INSENSITIVE_ORDER);
+        for (Map<String, Object> r : ChartDbIo.maps(blueprint.get("relationships"))) blueprintByLine.put(relationLine(r), r);
+        for (Map<String, Object> r : ChartDbIo.maps(drawn.get("relationships"))) {
+            String line = relationLine(r);
+            drawnRelations.add(line);
+            if (blueprintRelations.contains(line)) relationships.add(blueprintByLine.get(line));
+            else if (saidRelations.contains(line)) relationships.add(r);
+        }
+        for (Map<String, Object> r : ChartDbIo.maps(blueprint.get("relationships"))) {
+            String line = relationLine(r);
+            if (!drawnRelations.contains(line) && saidRelations.contains(line)) relationships.add(r);
+        }
+        Map<String, Object> out = new LinkedHashMap<String, Object>(drawn);
+        out.put("tables", tables);
+        out.put("relationships", relationships);
+        return out;
+    }
+
+    private static Map<String, Map<String, Object>> folded(Map<String, Map<String, Object>> byKey) {
+        Map<String, Map<String, Object>> out = new java.util.TreeMap<String, Map<String, Object>>(String.CASE_INSENSITIVE_ORDER);
+        out.putAll(byKey);
+        return out;
+    }
+
+    private static Map<String, Map<String, Object>> fieldsByName(Map<String, Object> table) {
+        Map<String, Map<String, Object>> out = new java.util.TreeMap<String, Map<String, Object>>(String.CASE_INSENSITIVE_ORDER);
+        for (Map<String, Object> f : ChartDbIo.maps(table.get("fields"))) out.put(String.valueOf(f.get("name")), f);
+        return out;
+    }
+
+    private static Set<String> relationLines(Map<String, Object> named) {
+        Set<String> out = new java.util.TreeSet<String>(String.CASE_INSENSITIVE_ORDER);
+        for (Map<String, Object> r : ChartDbIo.maps(named.get("relationships"))) out.add(relationLine(r));
+        return out;
+    }
+
+    private static String relationLine(Map<String, Object> r) {
+        Map<String, Object> one = new LinkedHashMap<String, Object>();
+        List<Object> list = new ArrayList<Object>();
+        list.add(r);
+        one.put("relationships", list);
+        return Structure.lines(one).iterator().next();
+    }
+
     static final class Structure {
 
         private Structure() {

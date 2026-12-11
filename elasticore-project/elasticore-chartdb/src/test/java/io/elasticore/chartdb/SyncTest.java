@@ -112,7 +112,7 @@ class SyncTest {
         assertEquals(new ArrayList<String>(), result.notApplied);
         assertEquals(new ArrayList<String>(), result.differs);
         assertEquals(new ArrayList<String>(), result.written);
-        // Byte for byte, and no file more: no sidecar for a picture that is the layout's own.
+        // Byte for byte, and no file more.
         assertEquals(before, files(blueprint));
     }
 
@@ -235,27 +235,29 @@ class SyncTest {
         assertEquals(Sync.Structure.lines(named), Sync.Structure.lines(diagram(blueprint)));
     }
 
+    /** What only ChartDB has - a position, a colour, an area, a note, a collation - is not the blueprint's. */
     @Test
-    void onlyThePictureChangedOnlyTheSidecarIsWritten(@TempDir Path work) throws Exception {
+    void onlyThePictureChangedNothingIsWritten(@TempDir Path work) throws Exception {
         File blueprint = blueprint(work);
         Map<String, String> before = files(blueprint);
         Map<String, Object> named = diagram(blueprint);
         table(named, "ps_item").put("x", 1234);
         table(named, "ps_item").put("color", "#ff6b8a");
+        field(table(named, "ps_item"), "name").put("collation", "ko-KR-x-icu");
+        Map<String, Object> note = new LinkedHashMap<String, Object>();
+        note.put("content", "check the prices");
+        note.put("x", 0);
+        note.put("y", 0);
+        List<Object> notes = new ArrayList<Object>();
+        notes.add(note);
+        named.put("notes", notes);
 
         Sync.Outcome outcome = Sync.run(named, 0L, blueprint, ARCHITECTURE, false);
 
         assertEquals(new ArrayList<String>(), outcome.applied);
         assertEquals(new ArrayList<String>(), outcome.remaining);
-        assertTrue(outcome.pictureChanged);
-        Map<String, String> after = files(blueprint);
-        assertTrue(after.containsKey(Sidecar.FILE_NAME), after.keySet().toString());
-        after.remove(Sidecar.FILE_NAME);
-        assertEquals(before, after);
-        // The next diagram has the table where it was put.
-        Map<String, Object> next = diagram(blueprint);
-        assertEquals(1234, ((Number) table(next, "ps_item").get("x")).intValue());
-        assertEquals("#ff6b8a", table(next, "ps_item").get("color"));
+        assertEquals(new ArrayList<String>(), outcome.written);
+        assertEquals(before, files(blueprint));
     }
 
     @Test
@@ -279,7 +281,7 @@ class SyncTest {
         assertTrue(said.contains("ref_person.party_id changed"), said);
         assertTrue(said.contains("table ps_country removed: remove the entity Country (petstore) yourself"), said);
         assertFalse(outcome.remaining.isEmpty());
-        // Nothing was written - the sidecar neither, which would have said what the blueprint does not.
+        // Nothing was written.
         assertEquals(before, files(blueprint));
     }
 

@@ -8,28 +8,37 @@ Converts between a [ChartDB](https://github.com/chartdb/chartdb) diagram (the JS
 ```
 ChartDB diagram JSON  --to-yaml-->  <blueprint>/<domain>/env.yml
                                     <blueprint>/<domain>/model/*.yml
-                                    <blueprint>/chartdb.yml          (sidecar)
-ChartDB diagram JSON  <--to-json--  the same blueprint, with or without the sidecar
+ChartDB diagram JSON  <--to-json--  the same blueprint
 ```
+
+Neither side gets what only the other has: no position, colour, note or index type goes into the YAML,
+and no `@access`, `@search`, DTO or port into the JSON - nor is either kept in a file beside the other.
+Instead, given the other side's file there is (`-Pbase`), a conversion compares with it and changes in
+it only what was added, removed or changed; the rest of that file stays as it is.
 
 ## Use
 
 ```bash
-# diagram -> blueprint
+# diagram -> a new blueprint
 ./gradlew :elasticore-project:elasticore-chartdb:chartdbToYaml \
     -Pjson=shop.chartdb.json -Pblueprint=src/main/resources/blueprint \
     -Pdomain=shop -Ppackage=com.acme.shop [-Pexpose=20] [-Pforce=true]
 
-# blueprint -> diagram
+# diagram -> the blueprint there is: only the lines that declare the edits change
+./gradlew :elasticore-project:elasticore-chartdb:chartdbToYaml \
+    -Pjson=shop.chartdb.json -Pbase=src/main/resources/blueprint [-Parchitecture=hexagonal] [-PdryRun=true]
+
+# blueprint -> a new diagram
 ./gradlew :elasticore-project:elasticore-chartdb:chartdbToJson \
     -Pblueprint=src/main/resources/blueprint -Pjson=shop.chartdb.json [-Pname=Shop] \
     [-Pdatabase=postgresql|h2|oracle|sqlserver] [-Parchitecture=hexagonal] [-Poutput=v2] \
     [-Pcomments=true|all] [-Pdefaults=true] [-PoracleVersion=23]
 
-# a diagram written from a hand-written blueprint and edited: only the lines that declare the edits change
-./gradlew :elasticore-project:elasticore-chartdb:chartdbSync \
-    -Pjson=build/petstore.chartdb.json -Pblueprint=src/main/resources/blueprint \
-    [-Parchitecture=hexagonal] [-PdryRun=true]
+# blueprint -> the diagram there is: only the tables, columns, indexes and relationships the blueprint changed
+./gradlew :elasticore-project:elasticore-chartdb:chartdbToJson \
+    -Pblueprint=src/main/resources/blueprint -Pbase=docs/shop.chartdb.json -Pjson=docs/shop.chartdb.json
+
+# chartdbSync -Pjson=... -Pblueprint=... is chartdbToYaml -Pbase
 
 # there and back; reports anything that did not survive
 ./gradlew :elasticore-project:elasticore-chartdb:chartdbVerify -Pjson=shop.chartdb.json [-Pwork=build/chartdb-verify]
@@ -40,14 +49,13 @@ Relative paths are resolved against the repository root. The same commands are a
 
 ## What goes where
 
-The model goes to the DSL; the picture, and what a database knows that the DSL has no word for,
-goes to the sidecar `chartdb.yml`. The sidecar holds only the difference between the diagram and
-what the blueprint already says, so the model is never described twice.
+The model goes to the DSL. The picture, and what a database knows that the DSL has no word for, stays
+in the diagram file.
 
 | ChartDB | Blueprint DSL |
 |---|---|
 | table, schema | `entity @table(name) @schema(name)`; one `model/<schema>.yml` per schema |
-| view, materialized view | `entity @immutable` (materialized: flag in the sidecar) |
+| view, materialized view | `entity @immutable` (materialized: in the diagram only) |
 | column type, size, precision/scale | DSL type, `string(40)`, `decimal(12.2)` |
 | a type the DSL lacks (`jsonb`, `inet`, arrays, ...) | nearest DSL type + `@columnDef('...')` |
 | NOT NULL / primary key / auto increment / UNIQUE | `!` / `@id` / `@sequence` / `@unique` |
@@ -57,16 +65,25 @@ what the blueprint already says, so the model is never described twice.
 | foreign key that is part of a composite key | `@id @fk(Entity.field)` |
 | many-to-many | `List<Entity> @ManyToMany` |
 | index | `@Index(name=..., columnList=..., unique=...)` |
-| check constraint | `@min`/`@max` where it is a range; the constraint itself, which the DSL has no word for, stays in `chartdb.yml` |
+| check constraint | `@min`/`@max` where it is a range; the constraint itself, which the DSL has no word for, stays in the diagram |
 | enum custom type | `enum @db(code) @json(code)` in `model/enum.yml` |
 | composite custom type | `entity @embeddable`, used with `@Embedded` |
 
-In the sidecar: table position, size, colour, order and area; areas; notes; view dependencies;
-index type (btree, gin, ...) and comment; collation; relationship names; and any single value the
-DSL form cannot carry exactly (for example the original text of a comment that had to be rewritten).
+In the diagram only: table position, size, colour, order and area; areas; notes; view dependencies;
+the ids; index type (btree, gin, ...) and comment; collation; check constraints; relationship names; and
+any value the DSL form cannot carry exactly (for example the original text of a comment that had to be
+rewritten). to-yaml lists them by kind (`not carried into the blueprint`).
 
-A blueprint without a sidecar converts too: tables are laid out in columns and each domain
-(bounded context) or schema becomes an area.
+Without `-Pbase`, to-json lays the tables out in columns and makes each domain (bounded context) or
+schema an area. With it, the file's own layout, ids and everything the blueprint does not hold stay.
+
+**What is a change.** The two sides say some facts in words of their own (ChartDB's
+`timestamp_with_time_zone` and the blueprint's `timestamptz`, a many-to-many relationship and a join
+table, `serial` and an `int` with identity, a name's case). So the file given as `-Pbase` is also read as
+a blueprint would hold it - written as a blueprint and read back - and an element is changed only where the
+blueprint now says it otherwise than it would say the file's. An element the blueprint cannot hold at all
+is the file's alone and stays. The same holds for to-yaml `-Pbase`: ChartDB's words alone, or what the
+blueprint does not hold, change no line.
 
 ## Round trips with a blueprint someone wrote
 
@@ -85,17 +102,19 @@ A blueprint without a sidecar converts too: tables are laid out in columns and e
   `datetime2(6)`). Held to all four DDLs of the four samples by `SchemaSqlTest` and
   `tools/chartdb-check-samples.sh`. ChartDB's SQL has no sequence, and quotes every name: on Oracle and H2
   remove the quotes before running it.
-- **Diagram to an existing blueprint** is `chartdbSync`: it changes the lines that declare what was
-  edited and no other. Nothing edited, no file written; only the picture edited, only `chartdb.yml`
-  written. What no single line declares (a column of an embedded value or of a parent, a table the
+- **Diagram to an existing blueprint** is `chartdbToYaml -Pbase` (or `chartdbSync`): it changes the lines
+  that declare what was edited and no other. Nothing edited - or only the picture - no file written.
+  What no single line declares (a column of an embedded value or of a parent, a table the
   generated code makes, a removed table) is not applied and is reported as `NOT APPLIED`.
 
 ## Verified
 
 - `samples/shop/shop_chartdb.json` (online shop: member, catalog, inventory, sales, shipping,
   report; 28 tables, 34 relationships, 12 custom types, 6 areas, 2 notes, 4 view dependencies) goes to
-  a blueprint and comes back byte for byte. It is generated by `samples/shop/build_shop_erd.py`.
-- ChartDB's 50 bundled template diagrams round-trip with no difference
+  a blueprint and, back into itself (`-Pbase`), comes back byte for byte. It is generated by
+  `samples/shop/build_shop_erd.py`. A column and a table added in the blueprint change only those in it.
+- ChartDB's 50 bundled template diagrams round-trip with no difference, and to-yaml `-Pbase` of each
+  into the blueprint written from it changes no line
   (`./gradlew :elasticore-project:elasticore-chartdb:test -Dchartdb.extra=<dir of json>`).
 - The diagrams of the pet store's and the three JPA templates' blueprints, for each of `postgresql`,
   `h2`, `oracle` and `sqlserver` (16 in all): ChartDB's own import accepts them, what it exports again
@@ -119,7 +138,8 @@ cannot hold, is reported and is no failure.
 
 ## Limits
 
-- ids are not kept: ChartDB assigns new ones on every import, so diagrams are compared by name.
+- Elements are matched by name, not id: ChartDB assigns new ids on every import. With `-Pbase` the
+  file's ids are kept; without it they are numbered anew.
 - A view's SQL is not part of ChartDB's diagram format, so there is none to convert.
 - A view without a primary key gets one column marked `@id` in the DSL (JPA needs one); the diagram
   keeps the column as it was.

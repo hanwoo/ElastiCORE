@@ -8,28 +8,36 @@ ElastiCORE blueprint를 양방향으로 변환합니다.
 ```
 ChartDB 다이어그램 JSON  --to-yaml-->  <blueprint>/<domain>/env.yml
                                        <blueprint>/<domain>/model/*.yml
-                                       <blueprint>/chartdb.yml          (사이드카)
-ChartDB 다이어그램 JSON  <--to-json--  같은 blueprint (사이드카가 없어도 됨)
+ChartDB 다이어그램 JSON  <--to-json--  같은 blueprint
 ```
+
+한쪽에만 있는 정보는 상대편에 넣지 않습니다. 위치·색·note·인덱스 종류는 YAML에, `@access`·`@search`·DTO·포트는
+JSON에 들어가지 않고, 옆에 따로 저장하는 파일(사이드카)도 없습니다. 대신 상대편의 기존 파일을 `-Pbase`로 주면
+그 파일과 비교해서 **추가·삭제·변경된 부분만** 그 파일에 적용하고 나머지는 그대로 둡니다.
 
 ## 사용법
 
 ```bash
-# 다이어그램 -> blueprint
+# 다이어그램 -> 새 blueprint
 ./gradlew :elasticore-project:elasticore-chartdb:chartdbToYaml \
     -Pjson=shop.chartdb.json -Pblueprint=src/main/resources/blueprint \
     -Pdomain=shop -Ppackage=com.acme.shop [-Pexpose=20] [-Pforce=true]
 
-# blueprint -> 다이어그램
+# 다이어그램 -> 기존 blueprint: 고친 사실을 선언하는 줄만 바꿈
+./gradlew :elasticore-project:elasticore-chartdb:chartdbToYaml \
+    -Pjson=shop.chartdb.json -Pbase=src/main/resources/blueprint [-Parchitecture=hexagonal] [-PdryRun=true]
+
+# blueprint -> 새 다이어그램
 ./gradlew :elasticore-project:elasticore-chartdb:chartdbToJson \
     -Pblueprint=src/main/resources/blueprint -Pjson=shop.chartdb.json [-Pname=Shop] \
     [-Pdatabase=postgresql|h2|oracle|sqlserver] [-Parchitecture=hexagonal] [-Poutput=v2] \
     [-Pcomments=true|all] [-Pdefaults=true] [-PoracleVersion=23]
 
-# 손으로 쓴 blueprint에서 만든 다이어그램을 고친 뒤, 고친 줄만 blueprint에 반영
-./gradlew :elasticore-project:elasticore-chartdb:chartdbSync \
-    -Pjson=build/petstore.chartdb.json -Pblueprint=src/main/resources/blueprint \
-    [-Parchitecture=hexagonal] [-PdryRun=true]
+# blueprint -> 기존 다이어그램: blueprint에서 바뀐 테이블·컬럼·인덱스·관계만 바꿈
+./gradlew :elasticore-project:elasticore-chartdb:chartdbToJson \
+    -Pblueprint=src/main/resources/blueprint -Pbase=docs/shop.chartdb.json -Pjson=docs/shop.chartdb.json
+
+# chartdbSync -Pjson=... -Pblueprint=... 는 chartdbToYaml -Pbase 와 같습니다
 
 # 왕복 변환 후 달라진 것을 보고
 ./gradlew :elasticore-project:elasticore-chartdb:chartdbVerify -Pjson=shop.chartdb.json [-Pwork=build/chartdb-verify]
@@ -40,13 +48,12 @@ ChartDB 다이어그램 JSON  <--to-json--  같은 blueprint (사이드카가 �
 
 ## 무엇이 어디로 가는가
 
-모델은 DSL로, 그림(배치)과 DSL에 표현 수단이 없는 DB 정보는 사이드카 `chartdb.yml`로 갑니다.
-사이드카에는 다이어그램과 blueprint의 차이만 들어가므로 모델이 두 번 기술되지 않습니다.
+모델은 DSL로 갑니다. 그림(배치)과 DSL에 표현 수단이 없는 DB 정보는 다이어그램 JSON에만 남습니다.
 
 | ChartDB | Blueprint DSL |
 |---|---|
 | 테이블, 스키마 | `entity @table(name) @schema(name)`, 스키마마다 `model/<schema>.yml` |
-| 뷰, materialized view | `entity @immutable` (materialized 여부는 사이드카) |
+| 뷰, materialized view | `entity @immutable` (materialized 여부는 JSON에만) |
 | 컬럼 타입, 길이, 정밀도 | DSL 타입, `string(40)`, `decimal(12.2)` |
 | DSL에 없는 타입(`jsonb`, `inet`, 배열 등) | 가장 가까운 DSL 타입 + `@columnDef('...')` |
 | NOT NULL / PK / 자동 증가 / UNIQUE | `!` / `@id` / `@sequence` / `@unique` |
@@ -56,16 +63,22 @@ ChartDB 다이어그램 JSON  <--to-json--  같은 blueprint (사이드카가 �
 | 복합 키에 속한 외래 키 | `@id @fk(Entity.field)` |
 | N:M | `List<Entity> @ManyToMany` |
 | 인덱스 | `@Index(name=..., columnList=..., unique=...)` |
-| check 제약 | 범위이면 `@min`/`@max`. 제약 자체는 DSL에 단어가 없어 `chartdb.yml`에 보관 |
+| check 제약 | 범위이면 `@min`/`@max`. 제약 자체는 DSL에 단어가 없어 JSON에만 |
 | enum 커스텀 타입 | `model/enum.yml`의 `enum @db(code) @json(code)` |
 | composite 커스텀 타입 | `entity @embeddable`, 사용처는 `@Embedded` |
 
-사이드카에 들어가는 것: 테이블 위치·크기·색·순서·소속 area, area, note, 뷰 dependency,
-인덱스 타입(btree, gin 등)과 주석, collation, 관계 이름, 그리고 DSL 표기로는 그대로 담을 수 없는 값
-(예: 고쳐 써야 했던 주석의 원문).
+JSON에만 있는 것: 테이블 위치·크기·색·순서·소속 area, area, note, 뷰 dependency, id, 인덱스 타입(btree, gin 등)과
+주석, collation, check 제약, 관계 이름, 그리고 DSL 표기로는 그대로 담을 수 없는 값(예: 고쳐 써야 했던 주석의 원문).
+to-yaml이 콘솔에 종류별로 알려 줍니다(`not carried into the blueprint`).
 
-사이드카가 없는 blueprint도 변환됩니다. 테이블은 열 단위로 자동 배치되고, 도메인(바운디드 컨텍스트)이나
-스키마마다 area가 만들어집니다.
+`-Pbase` 없는 to-json은 테이블을 열 단위로 자동 배치하고 도메인(바운디드 컨텍스트)이나 스키마마다 area를
+만듭니다. `-Pbase`를 주면 그 파일의 배치, id, blueprint가 담지 않는 정보가 그대로 남습니다.
+
+**무엇을 바뀐 것으로 보나.** 두 쪽이 같은 사실을 다르게 적는 경우가 있습니다(ChartDB의
+`timestamp_with_time_zone`과 blueprint의 `timestamptz`, N:M 관계와 조인 테이블, `serial`과 `int` + 자동 증가,
+이름의 대소문자). 그래서 `-Pbase`로 준 파일을 blueprint로 썼다가 다시 읽은 모양도 같이 만들고, 지금 blueprint가
+그 모양과 다르게 말하는 요소만 바뀐 것으로 봅니다. blueprint가 아예 담지 못하는 요소는 그 파일의 것으로 남습니다.
+to-yaml `-Pbase`도 같아서, ChartDB 표기만 다르거나 blueprint가 담지 않는 정보만 다르면 바뀌는 줄이 없습니다.
 
 ## 기존 blueprint와의 왕복
 
@@ -80,21 +93,23 @@ ChartDB 다이어그램 JSON  <--to-json--  같은 blueprint (사이드카가 �
   `-Pcomments`, `-Pdefaults`로 켭니다. 네 샘플 x 네 DB 모두 `SchemaSqlTest`와 `tools/chartdb-check-samples.sh`로
   확인했습니다. ChartDB의 SQL에는 시퀀스가 없고, Oracle·H2에서는 이름의 따옴표를 지워야 실행할 수 있습니다
   ([GUIDE.ko.md](GUIDE.ko.md) 5.1.1절).
-- **다이어그램 → 기존 blueprint**는 `chartdbSync`가 고친 사실을 선언하는 줄만 바꿉니다. 아무것도 고치지
-  않았으면 파일을 쓰지 않고, 그림만 바뀌었으면 `chartdb.yml`만 씁니다. 한 줄로 되돌릴 수 없는 변경
+- **다이어그램 → 기존 blueprint**는 `chartdbToYaml -Pbase`(또는 `chartdbSync`)가 고친 사실을 선언하는 줄만
+  바꿉니다. 아무것도 고치지 않았거나 그림만 바뀌었으면 파일을 쓰지 않습니다. 한 줄로 되돌릴 수 없는 변경
   (임베디드·상속 컬럼, 생성기가 만드는 테이블, 테이블 삭제 등)은 적용하지 않고 `NOT APPLIED`로 알립니다.
   자세한 표는 [GUIDE.ko.md](GUIDE.ko.md) 4.5절.
 
 ## 검증한 것
 
 - `samples/shop/shop_chartdb.json`(온라인 쇼핑몰: 회원, 상품, 재고, 주문, 배송, 현황. 테이블 28, 관계 34,
-  커스텀 타입 12, area 6, note 2, 뷰 dependency 4)이 blueprint로 갔다가 바이트 단위로 같게 돌아옵니다.
-  이 파일은 `samples/shop/build_shop_erd.py`가 생성합니다.
+  커스텀 타입 12, area 6, note 2, 뷰 dependency 4)이 blueprint로 갔다가 자기 자신에(`-Pbase`) 되돌리면 바이트
+  단위로 같게 돌아옵니다. 이 파일은 `samples/shop/build_shop_erd.py`가 생성합니다. blueprint에서 컬럼 하나와
+  테이블 하나를 추가하면 JSON에서도 그것만 바뀝니다.
 - petstore·template·template-ddd·template-kt의 blueprint로 만든 다이어그램이 `postgresql`, `h2`, `oracle`,
   `sqlserver` 각각에서(16개 조합) ChartDB 자체 import를 통과하고, ChartDB가 다시 내보낸 JSON이 blueprint를 바꾸지
   않으며, ChartDB의 SQL export가 `db/schema-{db}.sql`과 테이블·컬럼·키·FK·인덱스에서 일치합니다
   (ChartDB 1.21.0, `tools/chartdb-check-samples.sh`).
-- ChartDB에 들어 있는 템플릿 다이어그램 50개가 차이 없이 왕복됩니다
+- ChartDB에 들어 있는 템플릿 다이어그램 50개가 차이 없이 왕복되고, 각 JSON을 그 JSON으로 만든 blueprint에
+  `chartdbToYaml -Pbase`로 다시 반영해도 바뀌는 줄이 없습니다
   (`./gradlew :elasticore-project:elasticore-chartdb:test -Dchartdb.extra=<json 폴더>`. 폴더는
   `tools/templates.test.ts`로 만듭니다 - GUIDE 6절).
 - 쇼핑몰 다이어그램에서 만든 blueprint를 `elcore3`이 받아들이고, 생성된 코드가 컴파일됩니다
@@ -113,6 +128,7 @@ blueprint를 바꾸지 않는지, ChartDB의 SQL export가 프로젝트의 `db/s
 
 ## 한계
 
-- id는 보존하지 않습니다. ChartDB가 import할 때마다 새로 부여하므로 이름으로 비교합니다.
+- 요소는 id가 아니라 이름으로 맞춥니다. ChartDB가 import할 때마다 id를 새로 부여하기 때문입니다. `-Pbase`를
+  주면 그 파일의 id가 유지되고, 주지 않으면 새로 매깁니다.
 - 뷰의 SQL은 ChartDB 다이어그램 형식에 없어서 변환 대상이 아닙니다.
 - PK가 없는 뷰는 DSL에서 컬럼 하나에 `@id`가 붙습니다(JPA 요구 사항). 다이어그램에서는 원래대로 유지됩니다.

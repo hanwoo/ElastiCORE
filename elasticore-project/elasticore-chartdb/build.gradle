@@ -1,11 +1,15 @@
 // ChartDB diagrams and the blueprint DSL, in both directions.
 //
 // A ChartDB diagram (the JSON its "Export > JSON" writes and "Import > JSON"
-// reads) becomes a blueprint - env.yml, model/*.yml and a sidecar that keeps
-// what the DSL has no word for - and a blueprint becomes a diagram.
+// reads) becomes a blueprint - env.yml and model/*.yml - and a blueprint
+// becomes a diagram. Neither side gets what only the other has: given the
+// file there is (-Pbase), each conversion changes in it only what was added,
+// removed or changed on the other side.
 //
 //   ./gradlew :elasticore-project:elasticore-chartdb:chartdbToYaml -Pjson=shop.chartdb.json -Pblueprint=src/main/resources/blueprint -Pdomain=shop -Ppackage=com.acme.shop
+//   ./gradlew :elasticore-project:elasticore-chartdb:chartdbToYaml -Pjson=shop.chartdb.json -Pbase=src/main/resources/blueprint
 //   ./gradlew :elasticore-project:elasticore-chartdb:chartdbToJson -Pblueprint=src/main/resources/blueprint -Pjson=shop.chartdb.json
+//   ./gradlew :elasticore-project:elasticore-chartdb:chartdbToJson -Pblueprint=src/main/resources/blueprint -Pjson=shop.chartdb.json -Pbase=shop.chartdb.json
 //
 // The DSL is read with elasticore-base's own loader, so a blueprint means
 // here what it means to the generator.
@@ -70,9 +74,10 @@ def converter = { String name, String command, List<String> keys ->
         }
     }
 }
-converter('chartdbToYaml', 'to-yaml', ['json', 'blueprint', 'domain', 'package', 'expose', 'force'])
+converter('chartdbToYaml', 'to-yaml', ['json', 'blueprint', 'domain', 'package', 'expose', 'force', 'base', 'database',
+        'architecture', 'output', 'comments', 'defaults', 'oracleVersion', 'dryRun'])
         .configure { description = 'Writes a blueprint from a ChartDB diagram JSON' }
-converter('chartdbToJson', 'to-json', ['blueprint', 'json', 'database', 'name', 'architecture', 'output', 'comments', 'defaults',
+converter('chartdbToJson', 'to-json', ['blueprint', 'json', 'base', 'database', 'name', 'architecture', 'output', 'comments', 'defaults',
         'oracleVersion'])
         .configure { description = 'Writes a ChartDB diagram JSON from a blueprint' }
 converter('chartdbSync', 'sync', ['json', 'blueprint', 'database', 'architecture', 'output', 'comments', 'defaults',

@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 /**
  * Blueprints written by hand - the sample modules' own - as diagrams.
  *
- * They have no sidecar, so everything in the diagram is what the DSL says:
+ * Drawn anew (no --base), so everything in the diagram is what the DSL says:
  * the pet store's seven tables under its table prefix, and the three bounded
  * contexts of elasticore-template-ddd as three areas.
  */
@@ -234,7 +234,7 @@ class BlueprintToDiagramTest {
         String dir = System.getProperty("chartdb.extra", "");
         assumeTrue(!dir.isEmpty() && new File(dir).isDirectory(), "no -Dchartdb.extra");
         List<String> failures = new ArrayList<String>();
-        // What went to the sidecar, by kind: a kind that is there often is a line the DSL could have.
+        // What the blueprint did not carry, by kind: a kind that is there often is a line the DSL could have.
         java.util.Map<String, int[]> kept = new java.util.TreeMap<String, int[]>();
         java.util.Map<String, String> example = new java.util.HashMap<String, String>();
         int n = 0;
@@ -244,10 +244,17 @@ class BlueprintToDiagramTest {
             if (!json.getName().endsWith(".json")) continue;
             n++;
             try {
-                ChartDbConverter.Result result = ChartDbConverter.verify(json, new File(work.toFile(), json.getName()));
+                File into = new File(work.toFile(), json.getName());
+                ChartDbConverter.Result result = ChartDbConverter.verify(json, into);
                 for (String lost : result.lost) failures.add(json.getName() + " LOST " + lost);
+                // And to-yaml --base of the same file into that blueprint: nothing to change.
+                ChartDbConverter.Result sync = ChartDbConverter.sync(json, new File(into, "blueprint"),
+                        new ChartDbConverter.Drawing(), true);
+                for (String a : sync.applied) failures.add(json.getName() + " SYNC APPLIED " + a);
+                for (String a : sync.notApplied) failures.add(json.getName() + " SYNC NOT APPLIED " + a);
+                for (String a : sync.differs) failures.add(json.getName() + " SYNC DIFFERS " + a);
                 for (String m : result.dslMessages) failures.add(json.getName() + " DSL " + m);
-                for (Map.Entry<String, List<String>> k : result.kept.entrySet()) {
+                for (Map.Entry<String, List<String>> k : result.notCarried.entrySet()) {
                     int[] count = kept.get(k.getKey());
                     if (count == null) kept.put(k.getKey(), count = new int[2]);
                     count[0] += k.getValue().size();
@@ -261,7 +268,7 @@ class BlueprintToDiagramTest {
         System.out.println("[chartdb] corpus: " + n + " diagram(s), " + failures.size() + " problem(s)");
         for (String f : failures) System.out.println("[chartdb]   " + f);
         for (Map.Entry<String, int[]> k : kept.entrySet()) {
-            System.out.println("[chartdb] kept " + k.getKey() + " x" + k.getValue()[0] + " in " + k.getValue()[1]
+            System.out.println("[chartdb] not carried " + k.getKey() + " x" + k.getValue()[0] + " in " + k.getValue()[1]
                     + " diagram(s), e.g. " + example.get(k.getKey()));
         }
         assertEquals(new ArrayList<String>(), failures);
