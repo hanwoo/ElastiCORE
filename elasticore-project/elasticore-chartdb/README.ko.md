@@ -35,7 +35,7 @@ JSON에 들어가지 않고, 옆에 따로 저장하는 파일(사이드카)도 
 
 # blueprint -> 기존 다이어그램: blueprint에서 바뀐 테이블·컬럼·인덱스·관계만 바꿈
 ./gradlew :elasticore-project:elasticore-chartdb:chartdbToJson \
-    -Pblueprint=src/main/resources/blueprint -Pbase=docs/shop.chartdb.json -Pjson=docs/shop.chartdb.json
+    -Pblueprint=src/main/resources/blueprint -Pbase        # -Pjson 생략: docs/<도메인>.chartdb.json
 
 # chartdbSync -Pjson=... -Pblueprint=... 는 chartdbToYaml -Pbase 와 같습니다
 
@@ -75,8 +75,8 @@ to-yaml이 콘솔에 종류별로 알려 줍니다(`not carried into the bluepri
 만듭니다. `-Pbase`를 주면 그 파일의 배치, id, blueprint가 담지 않는 정보가 그대로 남습니다.
 
 **무엇을 바뀐 것으로 보나.** 두 쪽이 같은 사실을 다르게 적는 경우가 있습니다(ChartDB의
-`timestamp_with_time_zone`과 blueprint의 `timestamptz`, N:M 관계와 조인 테이블, `serial`과 `int` + 자동 증가,
-이름의 대소문자). 그래서 `-Pbase`로 준 파일을 blueprint로 썼다가 다시 읽은 모양도 같이 만들고, 지금 blueprint가
+`timestamp_with_time_zone`과 blueprint의 `timestamptz`, N:M 관계와 조인 테이블, `serial`과 `int` + 자동 증가).
+그래서 `-Pbase`로 준 파일을 blueprint로 썼다가 다시 읽은 모양도 같이 만들고, 지금 blueprint가
 그 모양과 다르게 말하는 요소만 바뀐 것으로 봅니다. blueprint가 아예 담지 못하는 요소는 그 파일의 것으로 남습니다.
 to-yaml `-Pbase`도 같아서, ChartDB 표기만 다르거나 blueprint가 담지 않는 정보만 다르면 바뀌는 줄이 없습니다.
 
@@ -128,7 +128,12 @@ blueprint를 바꾸지 않는지, ChartDB의 SQL export가 프로젝트의 `db/s
 
 ## 한계
 
-- 요소는 id가 아니라 이름으로 맞춥니다. ChartDB가 import할 때마다 id를 새로 부여하기 때문입니다. `-Pbase`를
+- 이름을 바꾼 것은 먼저 찾습니다. 이름이 비슷하고 컬럼이 대부분 같은 테이블, 타입이 같고 이름이 비슷하거나 같은
+  자리에 있는 컬럼은 삭제 + 추가가 아니라 이름 변경입니다. JSON에서는 id·위치·관계를 유지한 채 이름만 바뀌고,
+  YAML에서는 엔티티·필드 이름이 바뀝니다(다른 곳에서 그 이름을 쓰면 이름은 두고 `@table`·`@Column(name=...)`).
+  점수가 같은 후보가 둘이면 추측하지 않습니다.
+- JSON 파일은 `-Pjson`을 생략하면 프로젝트의 `docs/<도메인>.chartdb.json`이고, blueprint와 함께 커밋합니다.
+- 요소는 id가 아니라 이름으로, 대소문자까지 적힌 그대로 맞춥니다. ChartDB가 import할 때마다 id를 새로 부여하기 때문입니다. `-Pbase`를
   주면 그 파일의 id가 유지되고, 주지 않으면 새로 매깁니다.
 - 뷰의 SQL은 ChartDB 다이어그램 형식에 없어서 변환 대상이 아닙니다.
 - PK가 없는 뷰는 DSL에서 컬럼 하나에 `@id`가 붙습니다(JPA 요구 사항). 다이어그램에서는 원래대로 유지됩니다.

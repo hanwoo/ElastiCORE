@@ -30,6 +30,9 @@ import java.util.TreeMap;
  * Everything else of the file - and the file's own order of tables and columns - stays as it is. With
  * nothing changed the merge gives the file back unchanged.
  *
+ * A table or column the blueprint renamed is renamed in the file ({@link Renames}): it keeps its id, its
+ * place, its colour and its relationships, and what else changed of it is changed as of any other.
+ *
  * Only what the blueprint changed is a change. The blueprint cannot say all a diagram says, nor say it in
  * ChartDB's words - timestamp_with_time_zone is timestamptz to it, a many-to-many relationship a join
  * table. So the file is also read as a blueprint would hold it (to-yaml, then read back: "the file as the
@@ -59,7 +62,7 @@ final class JsonMerge {
     }
 
     private final Map<String, Object> base;
-    private final Map<String, Object> derived;
+    private Map<String, Object> derived;
     private final long stamp;
     private final Outcome outcome = new Outcome();
     private final Set<String> usedIds = new HashSet<String>();
@@ -69,9 +72,9 @@ final class JsonMerge {
     private final Map<String, String> derivedTableKey = new HashMap<String, String>();
     private final Map<String, String> derivedFieldName = new HashMap<String, String>();
     // The result's: table key -> id, table key + '\n' + field -> id.
-    // An unquoted name is no other for its case: ChartDB's User is the blueprint's user.
-    private final Map<String, String> tableId = new TreeMap<String, String>(String.CASE_INSENSITIVE_ORDER);
-    private final Map<String, String> fieldId = new TreeMap<String, String>(String.CASE_INSENSITIVE_ORDER);
+    // Names are matched as they are written, case and all.
+    private final Map<String, String> tableId = new TreeMap<String, String>(Keys.NAMES);
+    private final Map<String, String> fieldId = new TreeMap<String, String>(Keys.NAMES);
     private final Map<String, String> baseTableKey = new HashMap<String, String>();
     private final Map<String, String> baseFieldName = new HashMap<String, String>();
     private final Map<String, String> baseTableOfField = new HashMap<String, String>();
@@ -79,13 +82,16 @@ final class JsonMerge {
     /** The file as the blueprint says it: by table key, and its fields' and tables' names by id. Null: not read. */
     private final Map<String, Object> said;
     private final Map<String, Map<String, Object>> saidTables =
-            new TreeMap<String, Map<String, Object>>(String.CASE_INSENSITIVE_ORDER);
+            new TreeMap<String, Map<String, Object>>(Keys.NAMES);
     private final Map<String, String> saidTableKey = new HashMap<String, String>();
     private final Map<String, String> saidFieldName = new HashMap<String, String>();
+
+    private final Map<String, Object> derivedNamedOriginal;
 
     private JsonMerge(Map<String, Object> base, Map<String, Object> derivedNamed, Map<String, Object> saidNamed,
                       long stamp) {
         this.base = base;
+        this.derivedNamedOriginal = derivedNamed;
         this.derived = ChartDbIo.diagram(derivedNamed, stamp);
         this.said = saidNamed == null ? null : ChartDbIo.diagram(saidNamed, stamp);
         this.stamp = stamp;
@@ -113,6 +119,11 @@ final class JsonMerge {
 
     private void run() {
         collectIds(base);
+        if (said != null) {
+            for (Map<String, Object> t : ChartDbIo.maps(said.get("tables"))) saidTables.put(Names.key(t.get("schema"), t.get("name")), t);
+        }
+        Renames renames = renames();
+        if (!renames.isEmpty()) derived = renamedBack(derived, renames);
         for (Map<String, Object> t : ChartDbIo.maps(derived.get("tables"))) {
             String key = Names.key(t.get("schema"), t.get("name"));
             derivedTableKey.put(String.valueOf(t.get("id")), key);
@@ -155,7 +166,139 @@ final class JsonMerge {
             out.put("relationships", relationships());
         }
         if (!added.isEmpty()) place(out, added);
+        if (!renames.isEmpty()) out.put("tables", renamed(ChartDbIo.list(out.get("tables")), renames));
         outcome.diagram = out;
+    }
+
+    // ---- renames -----------------------------------------------------------------------------
+
+    /** The tables and columns the blueprint renamed: of those the file has and the blueprint not, by name. */
+    private Renames renames() {
+        String database = String.valueOf(base.get("databaseType"));
+        Map<String, Map<String, Object>> baseByKey = new LinkedHashMap<String, Map<String, Object>>();
+        for (Map<String, Object> t : ChartDbIo.maps(base.get("tables"))) baseByKey.put(Names.key(t.get("schema"), t.get("name")), t);
+        Map<String, Map<String, Object>> derivedByKey = new LinkedHashMap<String, Map<String, Object>>();
+        for (Map<String, Object> t : ChartDbIo.maps(derived.get("tables"))) derivedByKey.put(Names.key(t.get("schema"), t.get("name")), t);
+        List<Renames.Table> removed = new ArrayList<Renames.Table>(), added = new ArrayList<Renames.Table>();
+        List<Renames.Table[]> kept = new ArrayList<Renames.Table[]>();
+        for (Map.Entry<String, Map<String, Object>> e : baseByKey.entrySet()) {
+            Map<String, Object> dt = derivedByKey.get(e.getKey());
+            if (dt != null) {
+                kept.add(new Renames.Table[]{renameable(e.getKey(), e.getValue(), dt, database, true),
+                        renameable(e.getKey(), dt, e.getValue(), database, false)});
+            } else if (said == null || saidTables.containsKey(e.getKey())) {
+                removed.add(renameable(e.getKey(), e.getValue(), null, database, true));
+            }
+        }
+        for (Map.Entry<String, Map<String, Object>> e : derivedByKey.entrySet()) {
+            if (baseByKey.containsKey(e.getKey()) || saidTables.containsKey(e.getKey())) continue;
+            added.add(renameable(e.getKey(), e.getValue(), null, database, false));
+        }
+        return Renames.find(removed, added, kept);
+    }
+
+    /**
+     * A table for {@link Renames}: of the file's, the columns the blueprint can hold; of the blueprint's,
+     * those that are no word of its for a column of the file. Both with their columns' types as the
+     * blueprint names them, so a file's character varying is the blueprint's varchar.
+     */
+    private Renames.Table renameable(String key, Map<String, Object> t, Map<String, Object> other, String database,
+                                     boolean ofFile) {
+        Renames.Table out = new Renames.Table(key, t.get("schema"), t.get("name"));
+        Set<String> otherHas = new HashSet<String>();
+        if (other != null) for (Map<String, Object> f : ChartDbIo.maps(other.get("fields"))) otherHas.add(String.valueOf(f.get("name")));
+        for (Map<String, Object> f : ChartDbIo.maps(t.get("fields"))) {
+            String name = String.valueOf(f.get("name"));
+            if (!otherHas.contains(name) && said != null && saidTables.containsKey(key)) {
+                boolean saidHas = saidField(key, name) != null;
+                if (ofFile != saidHas) continue;
+            }
+            out.column(name, typeWord(database, f));
+        }
+        return out;
+    }
+
+    private static String typeWord(String database, Map<String, Object> f) {
+        return Renames.typeWord(database, f);
+    }
+
+    /** The blueprint's diagram with what it renamed under the file's names, for the two to be matched. */
+    private Map<String, Object> renamedBack(Map<String, Object> diagram, Renames renames) {
+        Map<String, Map<String, Object>> baseByKey = new HashMap<String, Map<String, Object>>();
+        for (Map<String, Object> t : ChartDbIo.maps(base.get("tables"))) baseByKey.put(Names.key(t.get("schema"), t.get("name")), t);
+        List<Object> tables = new ArrayList<Object>();
+        for (Map<String, Object> t : ChartDbIo.maps(diagram.get("tables"))) {
+            String key = Names.key(t.get("schema"), t.get("name"));
+            String old = renames.tables.containsKey(key) ? renames.tables.get(key) : key;
+            Map<String, String> columns = renames.columns.get(old);
+            if (old.equals(key) && columns == null) {
+                tables.add(t);
+                continue;
+            }
+            Map<String, Object> copy = new LinkedHashMap<String, Object>(t);
+            if (!old.equals(key)) {
+                copy.put("name", baseByKey.get(old).get("name"));
+                copy.put("schema", baseByKey.get(old).get("schema"));
+            }
+            if (columns != null) copy.put("fields", renamedFields(ChartDbIo.maps(t.get("fields")), columns));
+            tables.add(copy);
+        }
+        Map<String, Object> out = new LinkedHashMap<String, Object>(diagram);
+        out.put("tables", tables);
+        return out;
+    }
+
+    /** The merged tables with what the blueprint renamed under its new names. */
+    private List<Object> renamed(List<Object> tables, Renames renames) {
+        Map<String, String> newKey = new HashMap<String, String>();
+        for (Map.Entry<String, String> e : renames.tables.entrySet()) newKey.put(e.getValue(), e.getKey());
+        Map<String, Map<String, Object>> derivedByKey = new HashMap<String, Map<String, Object>>();
+        for (Map<String, Object> t : ChartDbIo.maps(ChartDbIo.diagram(derivedNamedOriginal, stamp).get("tables"))) {
+            derivedByKey.put(Names.key(t.get("schema"), t.get("name")), t);
+        }
+        List<Object> out = new ArrayList<Object>();
+        for (Object o : tables) {
+            Map<String, Object> t = ChartDbIo.map(o);
+            String key = Names.key(t.get("schema"), t.get("name"));
+            Map<String, String> columns = renames.columns.get(key);
+            if (!newKey.containsKey(key) && columns == null) {
+                out.add(o);
+                continue;
+            }
+            Map<String, Object> copy = new LinkedHashMap<String, Object>(t);
+            if (columns != null) {
+                Map<String, String> forward = new LinkedHashMap<String, String>();
+                for (Map.Entry<String, String> e : columns.entrySet()) {
+                    forward.put(e.getValue(), e.getKey());
+                    outcome.changes.add(key + "." + e.getValue() + " renamed to " + e.getKey());
+                }
+                copy.put("fields", renamedFields(ChartDbIo.maps(t.get("fields")), forward));
+            }
+            if (newKey.containsKey(key)) {
+                Map<String, Object> dt = derivedByKey.get(newKey.get(key));
+                copy.put("name", dt.get("name"));
+                if (dt.get("schema") != null || copy.get("schema") != null) copy.put("schema", dt.get("schema"));
+                outcome.changes.add("table " + key + " renamed to " + newKey.get(key));
+            }
+            out.add(copy);
+        }
+        return out;
+    }
+
+    /** Fields with some of them under other names: {@code names} from -> to. */
+    private static List<Object> renamedFields(List<Map<String, Object>> fields, Map<String, String> names) {
+        List<Object> out = new ArrayList<Object>();
+        for (Map<String, Object> f : fields) {
+            String to = names.get(String.valueOf(f.get("name")));
+            if (to == null) {
+                out.add(f);
+                continue;
+            }
+            Map<String, Object> copy = new LinkedHashMap<String, Object>(f);
+            copy.put("name", to);
+            out.add(copy);
+        }
+        return out;
     }
 
     // ---- tables ------------------------------------------------------------------------------
@@ -163,8 +306,8 @@ final class JsonMerge {
     private List<Object> tables() {
         List<Map<String, Object>> baseTables = ChartDbIo.maps(base.get("tables"));
         List<Map<String, Object>> derivedTables = ChartDbIo.maps(derived.get("tables"));
-        List<String> baseKeys = lower(Keys.keys(baseTables, Keys.TABLE));
-        List<String> derivedKeys = lower(Keys.keys(derivedTables, Keys.TABLE));
+        List<String> baseKeys = Keys.keys(baseTables, Keys.TABLE);
+        List<String> derivedKeys = Keys.keys(derivedTables, Keys.TABLE);
         List<Object> out = new ArrayList<Object>();
         for (int i = 0; i < baseTables.size(); i++) {
             int at = derivedKeys.indexOf(baseKeys.get(i));
@@ -201,7 +344,7 @@ final class JsonMerge {
     private Map<String, Object> saidField(String table, Object name) {
         Map<String, Object> t = saidTables.get(table);
         if (t == null) return null;
-        for (Map<String, Object> f : ChartDbIo.maps(t.get("fields"))) if (String.valueOf(name).equalsIgnoreCase(String.valueOf(f.get("name")))) return f;
+        for (Map<String, Object> f : ChartDbIo.maps(t.get("fields"))) if (String.valueOf(name).equals(String.valueOf(f.get("name")))) return f;
         return null;
     }
 
@@ -219,7 +362,7 @@ final class JsonMerge {
         // Columns: the file's own, in its order; the blueprint's new ones after the column they follow there.
         Map<String, Map<String, Object>> derivedFields = byName(ChartDbIo.maps(dt.get("fields")));
         List<Map<String, Object>> fields = new ArrayList<Map<String, Object>>();
-        Set<String> kept = new java.util.TreeSet<String>(String.CASE_INSENSITIVE_ORDER);
+        Set<String> kept = new java.util.TreeSet<String>(Keys.NAMES);
         for (Map<String, Object> bf : ChartDbIo.maps(bt.get("fields"))) {
             String name = String.valueOf(bf.get("name"));
             Map<String, Object> df = derivedFields.get(name);
@@ -387,15 +530,15 @@ final class JsonMerge {
 
     private List<Object> indexes(String table, List<Map<String, Object>> baseIndexes,
                                  List<Map<String, Object>> derivedIndexes, Map<String, Map<String, Object>> baseFields) {
-        List<String> baseKeys = lower(Keys.keys(named(baseIndexes, baseFieldName), Keys.INDEX));
-        List<String> derivedKeys = lower(Keys.keys(named(derivedIndexes, derivedFieldName), Keys.INDEX));
+        List<String> baseKeys = Keys.keys(named(baseIndexes, baseFieldName), Keys.INDEX);
+        List<String> derivedKeys = Keys.keys(named(derivedIndexes, derivedFieldName), Keys.INDEX);
         List<Map<String, Object>> saidIndexes = named(ChartDbIo.maps(ChartDbIo.map(saidTables.get(table)).get("indexes")),
                 saidFieldName);
-        List<String> saidKeys = lower(Keys.keys(saidIndexes, Keys.INDEX));
+        List<String> saidKeys = Keys.keys(saidIndexes, Keys.INDEX);
         // The file's columns of this table the blueprint removed: an index the file alone has loses them.
         Set<String> removed = new HashSet<String>();
         for (Map.Entry<String, String> e : baseFieldName.entrySet()) {
-            if (baseTableOfField.containsKey(e.getKey()) && table.equalsIgnoreCase(baseTableOfField.get(e.getKey()))
+            if (baseTableOfField.containsKey(e.getKey()) && table.equals(baseTableOfField.get(e.getKey()))
                     && !fieldId.containsKey(table + "\n" + e.getValue())) removed.add(e.getKey());
         }
         List<Object> out = new ArrayList<Object>();
@@ -506,13 +649,13 @@ final class JsonMerge {
     private List<Object> relationships() {
         List<Map<String, Object>> baseList = ChartDbIo.maps(base.get("relationships"));
         List<Map<String, Object>> derivedList = ChartDbIo.maps(derived.get("relationships"));
-        List<String> baseKeys = lower(Keys.keys(namedRelationships(baseList, baseTableKey, baseFieldName), Keys.RELATIONSHIP));
-        List<String> derivedKeys = lower(Keys.keys(namedRelationships(derivedList, derivedTableKey, derivedFieldName),
-                Keys.RELATIONSHIP));
+        List<String> baseKeys = Keys.keys(namedRelationships(baseList, baseTableKey, baseFieldName), Keys.RELATIONSHIP);
+        List<String> derivedKeys = Keys.keys(namedRelationships(derivedList, derivedTableKey, derivedFieldName),
+                Keys.RELATIONSHIP);
         List<Map<String, Object>> saidList = namedRelationships(
                 said == null ? new ArrayList<Map<String, Object>>() : ChartDbIo.maps(said.get("relationships")),
                 saidTableKey, saidFieldName);
-        List<String> saidKeys = lower(Keys.keys(saidList, Keys.RELATIONSHIP));
+        List<String> saidKeys = Keys.keys(saidList, Keys.RELATIONSHIP);
         List<Map<String, Object>> derivedNamed = namedRelationships(derivedList, derivedTableKey, derivedFieldName);
         List<Object> out = new ArrayList<Object>();
         for (int i = 0; i < baseList.size(); i++) {
@@ -714,7 +857,7 @@ final class JsonMerge {
     }
 
     private static Map<String, Map<String, Object>> byName(List<Map<String, Object>> list) {
-        Map<String, Map<String, Object>> out = new TreeMap<String, Map<String, Object>>(String.CASE_INSENSITIVE_ORDER);
+        Map<String, Map<String, Object>> out = new TreeMap<String, Map<String, Object>>(Keys.NAMES);
         for (Map<String, Object> e : list) {
             String name = String.valueOf(e.get("name"));
             if (!out.containsKey(name)) out.put(name, e);
@@ -722,14 +865,8 @@ final class JsonMerge {
         return out;
     }
 
-    private static List<String> lower(List<String> keys) {
-        List<String> out = new ArrayList<String>();
-        for (String k : keys) out.add(k.toLowerCase(Locale.ROOT));
-        return out;
-    }
-
     private static int indexOf(List<Map<String, Object>> fields, String name) {
-        for (int i = 0; i < fields.size(); i++) if (name.equalsIgnoreCase(String.valueOf(fields.get(i).get("name")))) return i;
+        for (int i = 0; i < fields.size(); i++) if (name.equals(String.valueOf(fields.get(i).get("name")))) return i;
         return -1;
     }
 

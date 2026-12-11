@@ -18,6 +18,13 @@ final class Keys {
     static final Set<String> LAYOUT = new HashSet<String>(Arrays.asList(
             "x", "y", "color", "width", "order", "expanded", "parentArea", "parentAreaId"));
 
+    /** Names are matched as they are written: User and user are two tables. */
+    static final java.util.Comparator<String> NAMES = new java.util.Comparator<String>() {
+        public int compare(String a, String b) {
+            return a.compareTo(b);
+        }
+    };
+
     private Keys() {
     }
 
@@ -54,7 +61,7 @@ final class Keys {
             String source = r.get("sourceTable") + "." + r.get("sourceField");
             String target = r.get("targetTable") + "." + r.get("targetField");
             if (String.valueOf(r.get("sourceCardinality")).equals(String.valueOf(r.get("targetCardinality")))) {
-                return source.compareToIgnoreCase(target) <= 0 ? source + ">" + target : target + ">" + source;
+                return source.compareTo(target) <= 0 ? source + ">" + target : target + ">" + source;
             }
             boolean fromOne = "one".equals(r.get("sourceCardinality")) && "many".equals(r.get("targetCardinality"));
             return fromOne ? target + ">" + source : source + ">" + target;

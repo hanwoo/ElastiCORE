@@ -25,7 +25,13 @@ import java.util.TreeSet;
  * key, identity, unique           @id, @sequence, @unique on the field line
  * a table added                   an entity at the end of a model file of its domain
  * an index added or removed       @Index(...) on the entity's meta line
+ * a table renamed                 the entity's name, or @table(...) where something else names the entity
+ * a column renamed                the field's name, or @Column(name=...) where something else names the field
  * </pre>
+ *
+ * A rename is told from a removal and an addition by {@link Renames}: a table removed and one added whose
+ * names are alike and whose columns are mostly the same, a column removed and one added of the same type
+ * whose names are alike or that are in the same place.
  *
  * A column of an embedded value, an inherited column, a column or table the generated code makes on its
  * own (a join, audit or outbox table, a blind index), a removed table and a foreign key on columns that
@@ -135,8 +141,11 @@ final class Sync {
         Map<String, Object> base = reader.diagram();
         yaml = YamlModel.read(blueprintRoot);
 
-        if (!Structure.lines(base).equals(Structure.lines(incoming))) {
-            tables(base, incoming);
+        Renames renames = renames(base, incoming);
+        Map<String, Object> matched = renames.isEmpty() ? incoming : renamedBack(incoming, renames, base);
+        if (!Structure.lines(base).equals(Structure.lines(matched)) || !renames.isEmpty()) {
+            tables(base, matched);
+            rename(renames, incoming);
             if (!dryRun) {
                 for (YamlModel.Source s : yaml.sources) {
                     if (!s.dirty) continue;
@@ -464,6 +473,261 @@ final class Sync {
         }
     }
 
+    // ---- renames -------------------------------------------------------------------------------
+
+    /** What the diagram renamed of the tables and columns the blueprint declares. */
+    private Renames renames(Map<String, Object> base, Map<String, Object> incoming) {
+        Map<String, Map<String, Object>> before = byKey(base), now = byKey(incoming);
+        List<Renames.Table> removed = new ArrayList<Renames.Table>(), added = new ArrayList<Renames.Table>();
+        List<Renames.Table[]> kept = new ArrayList<Renames.Table[]>();
+        for (Map.Entry<String, Map<String, Object>> e : before.entrySet()) {
+            if (!reader.tableEntity.containsKey(e.getKey())) continue;
+            if (now.containsKey(e.getKey())) {
+                kept.add(new Renames.Table[]{renameable(e.getKey(), e.getValue()), renameable(e.getKey(), now.get(e.getKey()))});
+            } else {
+                removed.add(renameable(e.getKey(), e.getValue()));
+            }
+        }
+        for (Map.Entry<String, Map<String, Object>> e : now.entrySet()) {
+            if (!before.containsKey(e.getKey())) added.add(renameable(e.getKey(), e.getValue()));
+        }
+        return Renames.find(removed, added, kept);
+    }
+
+    private Renames.Table renameable(String key, Map<String, Object> t) {
+        Renames.Table out = new Renames.Table(key, t.get("schema"), t.get("name"));
+        for (Map<String, Object> f : ChartDbIo.maps(t.get("fields"))) {
+            out.column(String.valueOf(f.get("name")), Renames.typeWord(database, f));
+        }
+        return out;
+    }
+
+    /** The diagram with what it renamed under the blueprint's names, for the other edits to be found. */
+    private static Map<String, Object> renamedBack(Map<String, Object> incoming, Renames renames, Map<String, Object> base) {
+        Map<String, Map<String, Object>> before = byKey(base);
+        List<Object> tables = new ArrayList<Object>();
+        for (Map<String, Object> t : ChartDbIo.maps(incoming.get("tables"))) {
+            String key = Names.key(t.get("schema"), String.valueOf(t.get("name")));
+            String old = renames.tables.containsKey(key) ? renames.tables.get(key) : key;
+            Map<String, String> columns = renames.columns.get(old);
+            if (old.equals(key) && columns == null) {
+                tables.add(t);
+                continue;
+            }
+            Map<String, Object> copy = new LinkedHashMap<String, Object>(t);
+            copy.put("name", before.get(old).get("name"));
+            copy.put("schema", before.get(old).get("schema"));
+            if (columns != null) {
+                List<Object> fields = new ArrayList<Object>();
+                for (Map<String, Object> f : ChartDbIo.maps(t.get("fields"))) {
+                    String to = columns.get(String.valueOf(f.get("name")));
+                    if (to == null) {
+                        fields.add(f);
+                        continue;
+                    }
+                    Map<String, Object> c = new LinkedHashMap<String, Object>(f);
+                    c.put("name", to);
+                    fields.add(c);
+                }
+                copy.put("fields", fields);
+            }
+            tables.add(copy);
+        }
+        // Relationships and indexes name tables and columns too.
+        Map<String, String> tableBack = renames.tables;
+        List<Object> relationships = new ArrayList<Object>();
+        for (Map<String, Object> r : ChartDbIo.maps(incoming.get("relationships"))) {
+            Map<String, Object> copy = new LinkedHashMap<String, Object>(r);
+            for (String side : new String[]{"source", "target"}) {
+                String key = Names.key(r.get(side + "Schema"), String.valueOf(r.get(side + "Table")));
+                String old = tableBack.containsKey(key) ? tableBack.get(key) : key;
+                if (!old.equals(key)) {
+                    copy.put(side + "Table", before.get(old).get("name"));
+                    copy.put(side + "Schema", before.get(old).get("schema"));
+                }
+                Map<String, String> columns = renames.columns.get(old);
+                String to = columns == null ? null : columns.get(String.valueOf(r.get(side + "Field")));
+                if (to != null) copy.put(side + "Field", to);
+            }
+            relationships.add(copy);
+        }
+        for (Object o : tables) {
+            Map<String, Object> t = ChartDbIo.map(o);
+            Map<String, String> columns = renames.columns.get(Names.key(t.get("schema"), String.valueOf(t.get("name"))));
+            if (columns == null) continue;
+            List<Object> indexes = new ArrayList<Object>();
+            for (Map<String, Object> ix : ChartDbIo.maps(t.get("indexes"))) {
+                Map<String, Object> copy = new LinkedHashMap<String, Object>(ix);
+                List<Object> on = new ArrayList<Object>();
+                for (Object c : ChartDbIo.list(ix.get("fields"))) on.add(columns.containsKey(String.valueOf(c)) ? columns.get(String.valueOf(c)) : c);
+                copy.put("fields", on);
+                indexes.add(copy);
+            }
+            t.put("indexes", indexes);
+        }
+        Map<String, Object> out = new LinkedHashMap<String, Object>(incoming);
+        out.put("tables", tables);
+        out.put("relationships", relationships);
+        return out;
+    }
+
+    /** The renames, on the lines that declare the tables and columns - after the other edits, by the old names. */
+    private void rename(Renames renames, Map<String, Object> incoming) throws IOException {
+        Map<String, Map<String, Object>> now = byKey(incoming);
+        for (Map.Entry<String, Map<String, String>> e : renames.columns.entrySet()) {
+            for (Map.Entry<String, String> c : e.getValue().entrySet()) renameColumn(e.getKey(), c.getValue(), c.getKey());
+        }
+        for (Map.Entry<String, String> e : renames.tables.entrySet()) renameTable(e.getValue(), now.get(e.getKey()));
+    }
+
+    private void renameColumn(String table, String from, String to) throws IOException {
+        String at = table + "." + from;
+        Map<String, String[]> origin = reader.origin.get(table);
+        String[] of = origin == null ? null : origin.get(from);
+        YamlModel.EntityLines lines = editable(at, of, "renamed to " + to);
+        if (lines == null) return;
+        if ("reference".equals(of[3])) {
+            outcome.notApplied.add(at + " renamed to " + to + ": the column of a reference is named after its field and"
+                    + " the target's key - rename " + of[1] + "." + of[2] + " yourself");
+            return;
+        }
+        int line = lines.fields.get(of[2]);
+        YamlModel.FieldLine f = YamlModel.field(lines.source.lines.get(line));
+        if (f == null || !f.plain) {
+            outcome.notApplied.add(at + " renamed to " + to + ": its line is one quoted value, edit it yourself");
+            return;
+        }
+        String old = lines.source.lines.get(line);
+        String field = Names.field(to);
+        String tail = f.tail.replaceAll("\\s+@Column\\(\\s*name\\s*=\\s*\"[^\"]*\"\\s*\\)", "");
+        boolean ownName = !mentionedElsewhere(of[2]) && !lines.fields.containsKey(field);
+        String named = ownName ? field : of[2];
+        if (!Names.snake(named).equals(to)) tail = " @Column(name=\"" + to + "\")" + tail;
+        String head = f.head;
+        if (ownName) {
+            String indent = head.substring(0, head.indexOf(of[2]));
+            String gap = head.substring(head.indexOf(':') + 1);
+            int width = head.length() - indent.length();
+            String key = indent + field + ":";
+            head = key + (gap.isEmpty() ? "" : pad(Math.max(1, indent.length() + width - key.length())));
+        }
+        f.head = head;
+        f.tail = tail;
+        lines.source.lines.set(line, f.text());
+        // The entity's own @Index lists name the column too.
+        for (int i = lines.meta; i >= 0 && i <= lines.metaEnd; i++) {
+            String meta = lines.source.lines.get(i);
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("columnList\\s*=\\s*\"([^\"]*)\"").matcher(meta);
+            StringBuffer b = new StringBuffer();
+            while (m.find()) {
+                String list = m.group(1).replaceAll("(?<![A-Za-z0-9_])" + java.util.regex.Pattern.quote(from) + "(?![A-Za-z0-9_])", to);
+                m.appendReplacement(b, java.util.regex.Matcher.quoteReplacement("columnList=\"" + list + "\""));
+            }
+            m.appendTail(b);
+            if (!b.toString().equals(meta)) lines.source.lines.set(i, b.toString());
+        }
+        lines.source.dirty = true;
+        outcome.applied.add(where(lines, line) + " " + of[1] + "." + of[2] + ": column " + from + " renamed to " + to
+                + (ownName ? "" : " (the field keeps its name: " + of[2] + " is named elsewhere)") + "  " + old.trim()
+                + "  ->  " + f.text().trim());
+        yaml.reindex(lines.source);
+    }
+
+    private void renameTable(String old, Map<String, Object> table) throws IOException {
+        String[] own = reader.tableEntity.get(old);
+        String name = String.valueOf(table.get("name"));
+        String at = "table " + old + " renamed to " + Names.key(table.get("schema"), name);
+        YamlModel.EntityLines lines = own == null ? null : yaml.entity(own[0], own[1]);
+        if (lines == null || lines.meta < 0) {
+            outcome.notApplied.add(at + ": " + (own == null ? "no entity declares it" : "the entity " + own[1]
+                    + " has no meta line to say it on"));
+            return;
+        }
+        String prefix = reader.prefixes.containsKey(own[0]) ? reader.prefixes.get(own[0]) : "";
+        if (!name.startsWith(prefix)) {
+            outcome.notApplied.add(at + ": the domain's tables begin with " + prefix + " (table.prefix)");
+            return;
+        }
+        String bare = name.substring(prefix.length());
+        String entity = Names.pascal(bare);
+        boolean ownName = !mentionedElsewhere(own[1]) && yaml.entity(own[0], entity) == null
+                && Names.snake(entity).equals(bare) && !entity.equals(own[1]);
+        String named = ownName ? entity : own[1];
+        StringBuilder done = new StringBuilder();
+        if (ownName) {
+            String header = lines.source.lines.get(lines.header);
+            lines.source.lines.set(lines.header, header.replaceFirst(java.util.regex.Pattern.quote(own[1]) + ":",
+                    java.util.regex.Matcher.quoteReplacement(entity) + ":"));
+            done.append("entity ").append(own[1]).append(" renamed to ").append(entity);
+        }
+        String table0 = Names.snake(named).equals(bare) ? null : bare;
+        Object schema = table.get("schema");
+        boolean schemaMoved = !String.valueOf(schema).equals(String.valueOf(byKeySchema(old)));
+        for (int i = lines.meta; i <= lines.metaEnd; i++) {
+            String meta = lines.source.lines.get(i);
+            String without = meta.replaceAll("\\s+@(?:table|tbl)\\([^)]*\\)", "");
+            if (schemaMoved) without = without.replaceAll("\\s+@schema\\([^)]*\\)", "");
+            if (!without.equals(meta)) lines.source.lines.set(i, without);
+        }
+        StringBuilder add = new StringBuilder();
+        if (table0 != null) add.append(" @table(").append(table0).append(')');
+        if (schemaMoved && schema != null) add.append(" @schema(").append(schema).append(')');
+        if (add.length() > 0) {
+            String meta = lines.source.lines.get(lines.meta);
+            int label = meta.indexOf(" -- ");
+            int after = meta.indexOf("entity") >= 0 ? meta.indexOf("entity") + "entity".length() : meta.length();
+            if (label >= 0 && label < after) after = label;
+            lines.source.lines.set(lines.meta, meta.substring(0, after) + add + meta.substring(after));
+            done.append(done.length() > 0 ? ", " : "").append(add.toString().trim());
+        }
+        lines.source.dirty = true;
+        outcome.applied.add(where(lines, lines.header) + " " + at + ": " + done
+                + (ownName || table0 == null ? "" : " (the entity keeps its name: " + own[1] + " is named elsewhere)"));
+        yaml.reindex(lines.source);
+    }
+
+    private Object byKeySchema(String key) {
+        int dot = key.indexOf('.');
+        return dot < 0 ? null : key.substring(0, dot);
+    }
+
+    /** Whether a name is in the blueprint more than where it is declared: a reference, a DTO, a port, a rule. */
+    private boolean mentionedElsewhere(String word) throws IOException {
+        java.util.regex.Pattern p = java.util.regex.Pattern.compile("(?<![A-Za-z0-9_])" + java.util.regex.Pattern.quote(word)
+                + "(?![A-Za-z0-9_])");
+        int count = 0;
+        // The domains' files: what is beside them at the root (guides, a schema dump) declares nothing.
+        List<File> files = new ArrayList<File>();
+        File[] domains = blueprintRoot.listFiles();
+        if (domains != null) {
+            java.util.Arrays.sort(domains);
+            for (File d : domains) if (new File(d, "env.yml").isFile()) collectYaml(d, files);
+        }
+        for (File f : files) {
+            String text = new String(java.nio.file.Files.readAllBytes(f.toPath()), java.nio.charset.StandardCharsets.UTF_8);
+            java.util.regex.Matcher m = p.matcher(text);
+            while (m.find()) count++;
+            if (count > 1) return true;
+        }
+        return false;
+    }
+
+    private static void collectYaml(File dir, List<File> out) {
+        File[] files = dir.listFiles();
+        if (files == null) return;
+        java.util.Arrays.sort(files);
+        for (File f : files) {
+            if (f.isDirectory()) collectYaml(f, out);
+            else if (f.getName().endsWith(".yml") || f.getName().endsWith(".yaml")) out.add(f);
+        }
+    }
+
+    private static String pad(int n) {
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < n; i++) b.append(' ');
+        return b.toString();
+    }
+
     // ---- a table added -------------------------------------------------------------------------
 
     private void added(String key, Map<String, Object> table, Map<String, Object> incoming) {
@@ -551,7 +815,7 @@ final class Sync {
      */
     static Map<String, Object> effective(Map<String, Object> blueprint, Map<String, Object> drawn,
                                          Map<String, Object> said) {
-        // An unquoted name is no other for its case: ChartDB's User is the blueprint's user.
+        // Names are matched as they are written, case and all.
         Map<String, Map<String, Object>> mine = folded(byKey(blueprint)), as = folded(byKey(said));
         List<Object> tables = new ArrayList<Object>();
         for (Map<String, Object> t : ChartDbIo.maps(drawn.get("tables"))) {
@@ -603,9 +867,9 @@ final class Sync {
         }
         Set<String> blueprintRelations = relationLines(blueprint), saidRelations = relationLines(said);
         List<Object> relationships = new ArrayList<Object>();
-        Set<String> drawnRelations = new java.util.TreeSet<String>(String.CASE_INSENSITIVE_ORDER);
+        Set<String> drawnRelations = new java.util.TreeSet<String>(Keys.NAMES);
         Map<String, Map<String, Object>> blueprintByLine =
-                new java.util.TreeMap<String, Map<String, Object>>(String.CASE_INSENSITIVE_ORDER);
+                new java.util.TreeMap<String, Map<String, Object>>(Keys.NAMES);
         for (Map<String, Object> r : ChartDbIo.maps(blueprint.get("relationships"))) blueprintByLine.put(relationLine(r), r);
         for (Map<String, Object> r : ChartDbIo.maps(drawn.get("relationships"))) {
             String line = relationLine(r);
@@ -624,19 +888,19 @@ final class Sync {
     }
 
     private static Map<String, Map<String, Object>> folded(Map<String, Map<String, Object>> byKey) {
-        Map<String, Map<String, Object>> out = new java.util.TreeMap<String, Map<String, Object>>(String.CASE_INSENSITIVE_ORDER);
+        Map<String, Map<String, Object>> out = new java.util.TreeMap<String, Map<String, Object>>(Keys.NAMES);
         out.putAll(byKey);
         return out;
     }
 
     private static Map<String, Map<String, Object>> fieldsByName(Map<String, Object> table) {
-        Map<String, Map<String, Object>> out = new java.util.TreeMap<String, Map<String, Object>>(String.CASE_INSENSITIVE_ORDER);
+        Map<String, Map<String, Object>> out = new java.util.TreeMap<String, Map<String, Object>>(Keys.NAMES);
         for (Map<String, Object> f : ChartDbIo.maps(table.get("fields"))) out.put(String.valueOf(f.get("name")), f);
         return out;
     }
 
     private static Set<String> relationLines(Map<String, Object> named) {
-        Set<String> out = new java.util.TreeSet<String>(String.CASE_INSENSITIVE_ORDER);
+        Set<String> out = new java.util.TreeSet<String>(Keys.NAMES);
         for (Map<String, Object> r : ChartDbIo.maps(named.get("relationships"))) out.add(relationLine(r));
         return out;
     }

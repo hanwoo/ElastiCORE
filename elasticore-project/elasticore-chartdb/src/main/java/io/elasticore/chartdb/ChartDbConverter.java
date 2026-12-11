@@ -98,6 +98,7 @@ public final class ChartDbConverter {
             }
         }
         PrintStream out = new PrintStream(System.out, true, "UTF-8");
+        defaults(command, options);
         Result result;
         if ("to-yaml".equals(command) && options.containsKey("json") && options.containsKey("base")) {
             // Into a blueprint there is: only what the diagram changed, line by line.
@@ -127,7 +128,7 @@ public final class ChartDbConverter {
                     + " [--expose=20] [--force=true]\n"
                     + "       to-yaml --json=<diagram.json> --base=<blueprint dir> [the options to-json was given]"
                     + " [--dryRun=true]\n"
-                    + "       to-json --blueprint=<dir> --json=<diagram.json> [--base=<diagram.json>]"
+                    + "       to-json --blueprint=<dir> [--json=<diagram.json>] [--base[=<diagram.json>]]"
                     + " [--database=postgresql|h2|oracle|sqlserver] [--name=...]\n"
                     + "               [--architecture=layered|ddd|hexagonal[/kotlin]] [--output=v2] [--comments=false|true|all]"
                     + " [--defaults=true] [--oracleVersion=23]\n"
@@ -139,6 +140,51 @@ public final class ChartDbConverter {
         }
         result.print(out);
         if (!result.lost.isEmpty() || !result.differs.isEmpty() || !result.dslMessages.isEmpty()) System.exit(1);
+    }
+
+    /**
+     * The diagram file, where none is given, is the project's docs/&lt;domain&gt;.chartdb.json - the domains
+     * the blueprint has, joined by '-' - beside the blueprint's src/main/resources/blueprint (or beside the
+     * blueprint directory). to-json's --base with no value is that file, or the --json given.
+     */
+    static void defaults(String command, Map<String, String> options) {
+        String blueprint = options.containsKey("blueprint") ? options.get("blueprint")
+                : "to-yaml".equals(command) ? emptyToNull(options.get("base")) : null;
+        if (!options.containsKey("json") && blueprint != null && !"verify".equals(command)) {
+            boolean fresh = "to-yaml".equals(command) && !options.containsKey("base");
+            options.put("json", defaultJson(new File(blueprint), fresh ? options.get("domain") : null).getPath());
+        }
+        if ("to-json".equals(command) && options.containsKey("base") && emptyToNull(options.get("base")) == null
+                || "true".equals(options.get("base")) && "to-json".equals(command)) {
+            // The diagram file itself - unless there is none yet: then it is drawn anew.
+            if (options.containsKey("json") && new File(options.get("json")).isFile()) options.put("base", options.get("json"));
+            else options.remove("base");
+        }
+    }
+
+    private static String emptyToNull(String s) {
+        return s == null || s.trim().isEmpty() || "true".equals(s.trim()) ? null : s;
+    }
+
+    /** docs/&lt;domain&gt;.chartdb.json of the project a blueprint is of. */
+    static File defaultJson(File blueprintRoot, String domain) {
+        File root = blueprintRoot.getAbsoluteFile();
+        String path = root.getPath().replace('\\', '/');
+        File project = path.endsWith("src/main/resources/blueprint")
+                ? root.getParentFile().getParentFile().getParentFile().getParentFile() : root.getParentFile();
+        String name = domain;
+        if (name == null || name.trim().isEmpty()) {
+            List<String> domains = new ArrayList<String>();
+            File[] dirs = root.listFiles();
+            if (dirs != null) {
+                java.util.Arrays.sort(dirs);
+                for (File d : dirs) if (new File(d, "env.yml").isFile()) domains.add(d.getName());
+            }
+            StringBuilder b = new StringBuilder();
+            for (String d : domains) b.append(b.length() > 0 ? "-" : "").append(d);
+            name = b.length() > 0 ? b.toString() : "erd";
+        }
+        return new File(new File(project, "docs"), name + ".chartdb.json");
     }
 
     // ---- diagram -> blueprint ---------------------------------------------------------------

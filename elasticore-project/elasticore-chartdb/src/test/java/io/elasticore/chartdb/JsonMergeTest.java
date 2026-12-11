@@ -222,6 +222,76 @@ class JsonMergeTest {
         assertEquals(text, ChartDbConverter.read(json));
     }
 
+    @Test
+    void aRenameKeepsTheElementAndItsPicture(@TempDir Path work) throws Exception {
+        File blueprint = blueprint(work);
+        File json = arranged(blueprint, work);
+        Map<String, Object> file = Json.parseObject(ChartDbConverter.read(json));
+        table(file, "ps_country").put("color", "#123456");
+        ChartDbConverter.write(json, Json.write(file));
+        Map<String, Object> before = Json.parseObject(ChartDbConverter.read(json));
+
+        File entity = new File(blueprint, "petstore/model/entity.yml");
+        String text = ChartDbConverter.read(entity);
+        String edited = text
+                // a table renamed, a name alike and the same columns - one of them renamed too
+                .replace("  Country:\n", "  Countries:\n").replace("  Country:\r\n", "  Countries:\r\n")
+                .replace("      printableName: string(80)!", "      printName:     string(80)!")
+                // a column renamed to a name nothing like it: the same place, the same type
+                .replaceFirst("(?s)(  Item:.*?)description: string\\(3000\\)!", "$1details:     string(3000)!")
+                // and a column of the renamed column's table made longer
+                .replace("      name:          string(80)! @search(like)", "      name:          string(90)! @search(like)");
+        assertFalse(text.equals(edited));
+        ChartDbConverter.write(entity, edited);
+
+        ChartDbConverter.Result result = ChartDbConverter.toDiagram(blueprint, json, null, drawing(), json);
+
+        List<String> applied = result.applied;
+        assertTrue(applied.contains("table ps_country renamed to ps_countries"), applied.toString());
+        assertTrue(applied.contains("ps_country.printable_name renamed to print_name"), applied.toString());
+        assertTrue(applied.contains("ps_item.description renamed to details"), applied.toString());
+        assertTrue(applied.contains("ps_country.name: varchar(80) NOT NULL -> varchar(90) NOT NULL"), applied.toString());
+        assertEquals(4, applied.size(), applied.toString());
+
+        Map<String, Object> after = Json.parseObject(ChartDbConverter.read(json));
+        assertNull(table(after, "ps_country"));
+        Map<String, Object> countries = table(after, "ps_countries"), country = table(before, "ps_country");
+        // The same table: its id, place and colour; the renamed column keeps its id.
+        assertEquals(country.get("id"), countries.get("id"));
+        assertEquals(country.get("x"), countries.get("x"));
+        assertEquals("#123456", countries.get("color"));
+        assertEquals(field(country, "printable_name").get("id"), field(countries, "print_name").get("id"));
+        Map<String, Object> item = table(after, "ps_item");
+        assertEquals(field(table(before, "ps_item"), "description").get("id"), field(item, "details").get("id"));
+        assertEquals("ko-KR-x-icu", field(item, "name").get("collation"));
+        List<String> warnings = new ArrayList<String>();
+        ChartDbIo.named(after, warnings);
+        assertEquals(new ArrayList<String>(), warnings);
+
+        // And back to the blueprint: nothing to change.
+        ChartDbConverter.Result yaml = ChartDbConverter.sync(json, blueprint, drawing(), true);
+        assertEquals(new ArrayList<String>(), yaml.applied);
+        assertEquals(new ArrayList<String>(), yaml.differs);
+    }
+
+    @Test
+    void namesUnlikeAreNoRename(@TempDir Path work) throws Exception {
+        File blueprint = blueprint(work);
+        File json = arranged(blueprint, work);
+        File entity = new File(blueprint, "petstore/model/entity.yml");
+        String text = ChartDbConverter.read(entity);
+        // Country removed and a table of other columns added under a name nothing like it.
+        String edited = text.replaceFirst("(?s)  Country:.*?printableName: string\\(80\\)!\\r?\\n",
+                "  Shelf:\n    meta: entity\n    fields:\n      shelfId: long @id @sequence\n      label: string(20)\n");
+        assertFalse(text.equals(edited));
+        ChartDbConverter.write(entity, edited);
+
+        ChartDbConverter.Result result = ChartDbConverter.toDiagram(blueprint, json, null, drawing(), json);
+
+        assertTrue(result.applied.contains("table ps_country removed"), result.applied.toString());
+        assertTrue(result.applied.contains("table ps_shelf added"), result.applied.toString());
+    }
+
     private static void collectIds(Object node, Set<String> seen, List<String> twice) {
         if (node instanceof Map) {
             for (Map.Entry<?, ?> e : ((Map<?, ?>) node).entrySet()) {

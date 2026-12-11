@@ -349,7 +349,7 @@ final class DslReader {
         prefix = prefix != null ? prefix.trim() : "";
         String declared = u.entity.getMetaInfo().getMetaAnnotationValue("table", "tbl");
         if (declared != null && !declared.trim().isEmpty()) {
-            return prefix + unquote(declared).trim().toLowerCase(java.util.Locale.ROOT);
+            return prefix + unquote(declared).trim();
         }
         return prefix + u.entity.getTableName();
     }

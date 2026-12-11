@@ -235,6 +235,52 @@ class SyncTest {
         assertEquals(Sync.Structure.lines(named), Sync.Structure.lines(diagram(blueprint)));
     }
 
+    @Test
+    void aRenameInTheDiagramRenamesTheDeclaration(@TempDir Path work) throws Exception {
+        File blueprint = blueprint(work);
+        Map<String, String> before = files(blueprint);
+        Map<String, Object> named = diagram(blueprint);
+        // Country -> ps_countries, its printable_name -> print_name, Item's image_path -> image_url, and
+        // Category's featured_until -> featured_till.
+        Map<String, Object> country = table(named, "ps_country");
+        country.put("name", "ps_countries");
+        field(country, "printable_name").put("name", "print_name");
+        field(table(named, "ps_item"), "image_path").put("name", "image_url");
+        field(table(named, "ps_category"), "featured_until").put("name", "featured_till");
+        // Named elsewhere: Item's name (every entity has one), the entity Product (Item refers to it).
+        field(table(named, "ps_item"), "name").put("name", "item_name");
+        table(named, "ps_product").put("name", "ps_products");
+        for (Map<String, Object> r : ChartDbIo.maps(named.get("relationships"))) {
+            for (String side : new String[]{"sourceTable", "targetTable"}) {
+                if ("ps_country".equals(r.get(side))) r.put(side, "ps_countries");
+                if ("ps_product".equals(r.get(side))) r.put(side, "ps_products");
+            }
+        }
+
+        Sync.Outcome outcome = Sync.run(named, 0L, blueprint, ARCHITECTURE, false);
+
+        assertEquals(new ArrayList<String>(), outcome.notApplied);
+        assertEquals(new ArrayList<String>(), outcome.remaining, "what the blueprint and the diagram still differ in");
+        String file = "petstore/model/entity.yml";
+        List<String> changed = changedLines(before.get(file), files(blueprint).get(file));
+        // Named nowhere else: the field's and the entity's own name, the value kept where it was.
+        assertTrue(changed.contains("+ featuredTill:  datetime @future -- 추천 노출이 끝나는 시각 (지난 시각은 받지 않음)"),
+                changed.toString());
+        assertTrue(changed.contains("+ imageUrl:    string(100)"), changed.toString());
+        assertTrue(changed.contains("+ Countries:"), changed.toString());
+        assertTrue(changed.contains("+ printName:     string(80)!"), changed.toString());
+        // Named elsewhere: the name stays, the column or table is said.
+        assertTrue(changed.contains("+ name:        string(30)! @Column(name=\"item_name\") @search(like)"), changed.toString());
+        boolean product = false;
+        for (String c : changed) product |= c.startsWith("+ meta: entity @table(products) @root @editable");
+        assertTrue(product, changed.toString());
+        assertEquals(11, changed.size(), changed.toString());     // the old name line is in other entities too
+        assertEquals(Sync.Structure.lines(named), Sync.Structure.lines(diagram(blueprint)));
+        // Annotations and comments of what was renamed are kept.
+        String after = files(blueprint).get(file);
+        assertTrue(after.contains("@expose(300) @access(read=public)"), after);
+    }
+
     /** What only ChartDB has - a position, a colour, an area, a note, a collation - is not the blueprint's. */
     @Test
     void onlyThePictureChangedNothingIsWritten(@TempDir Path work) throws Exception {

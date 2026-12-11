@@ -36,7 +36,7 @@ it only what was added, removed or changed; the rest of that file stays as it is
 
 # blueprint -> the diagram there is: only the tables, columns, indexes and relationships the blueprint changed
 ./gradlew :elasticore-project:elasticore-chartdb:chartdbToJson \
-    -Pblueprint=src/main/resources/blueprint -Pbase=docs/shop.chartdb.json -Pjson=docs/shop.chartdb.json
+    -Pblueprint=src/main/resources/blueprint -Pbase        # -Pjson unsaid: docs/<domain>.chartdb.json
 
 # chartdbSync -Pjson=... -Pblueprint=... is chartdbToYaml -Pbase
 
@@ -79,7 +79,7 @@ schema an area. With it, the file's own layout, ids and everything the blueprint
 
 **What is a change.** The two sides say some facts in words of their own (ChartDB's
 `timestamp_with_time_zone` and the blueprint's `timestamptz`, a many-to-many relationship and a join
-table, `serial` and an `int` with identity, a name's case). So the file given as `-Pbase` is also read as
+table, `serial` and an `int` with identity). So the file given as `-Pbase` is also read as
 a blueprint would hold it - written as a blueprint and read back - and an element is changed only where the
 blueprint now says it otherwise than it would say the file's. An element the blueprint cannot hold at all
 is the file's alone and stays. The same holds for to-yaml `-Pbase`: ChartDB's words alone, or what the
@@ -138,8 +138,15 @@ cannot hold, is reported and is no failure.
 
 ## Limits
 
-- Elements are matched by name, not id: ChartDB assigns new ids on every import. With `-Pbase` the
-  file's ids are kept; without it they are numbered anew.
+- Elements are matched by name as written, case and all, not by id: ChartDB assigns new ids on every
+  import. With `-Pbase` the file's ids are kept; without it they are numbered anew.
+- A rename is found before: a table removed and one added whose names are alike and whose columns are
+  mostly the same, a column removed and one added of the same type whose names are alike or that sit in
+  the same place. In the diagram the element is renamed and keeps its id, place and relationships; in the
+  blueprint the entity or field is renamed - or, where something else names it, keeps its name and gets
+  `@table(...)` / `@Column(name=...)`. Two candidates as good as each other: no guess, removed and added.
+- The diagram file is the project's `docs/<domain>.chartdb.json` where `-Pjson` is not given, committed
+  with the blueprint.
 - A view's SQL is not part of ChartDB's diagram format, so there is none to convert.
 - A view without a primary key gets one column marked `@id` in the DSL (JPA needs one); the diagram
   keeps the column as it was.
