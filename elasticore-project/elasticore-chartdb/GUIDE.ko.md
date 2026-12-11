@@ -11,7 +11,7 @@ ChartDB 다이어그램 JSON과 ElastiCORE blueprint(YAML)를 서로 변환하�
 - [6. 왕복 검증](#6-왕복-검증)
 - [7. 일상 작업 순서](#7-일상-작업-순서)
 - [8. 변환 규칙](#8-변환-규칙)
-- [9. 한쪽에만 있는 정보](#9-한쪽에만-있는-정보)
+- [9. 한쪽에만 있는 정보](#9-한쪽에만-있는-정보) — 바뀐 것 가려내기, 이름 변경, 대소문자, 이전 버전(chartdb.yml)
 - [10. 콘솔 메시지 읽는 법](#10-콘솔-메시지-읽는-법)
 - [11. 문제 해결](#11-문제-해결)
 
@@ -21,7 +21,7 @@ ChartDB 다이어그램 JSON과 ElastiCORE blueprint(YAML)를 서로 변환하�
         ChartDB (브라우저)
    Export Diagram │ ▲ Import / Restore Diagram
                   ▼ │
-          shop.chartdb.json
+      docs/shop.chartdb.json       ← 저장소에 커밋 (-Pjson 기본 위치)
      chartdbToYaml │ ▲ chartdbToJson
      [-Pbase=기존 blueprint] │ │ [-Pbase=기존 JSON]
                    ▼ │
@@ -45,6 +45,12 @@ ChartDB 다이어그램 JSON과 ElastiCORE blueprint(YAML)를 서로 변환하�
 |---|---|---|
 | JSON → YAML (`chartdbToYaml`) | 새 blueprint를 씀 | 기존 blueprint에서 바뀐 사실을 선언하는 **줄만** 고침(4.5절) |
 | YAML → JSON (`chartdbToJson`) | 새 다이어그램을 그림(자동 배치) | 기존 JSON에서 바뀐 테이블·컬럼·인덱스·관계만 고침(5.2절) |
+
+- 두 파일의 요소는 **이름**으로 맞춥니다. 이름은 적힌 그대로, 대소문자까지 비교합니다(`User` ≠ `user`).
+- 테이블·컬럼 **이름을 바꾼 것**은 삭제 + 추가가 아니라 이름 변경으로 찾아서 반영합니다(9.2절). JSON에서는 id·위치·
+  색이, YAML에서는 어노테이션·주석이 그대로 남습니다.
+- 다이어그램 JSON은 프로젝트의 `docs/<도메인>.chartdb.json`에 두고 blueprint와 함께 커밋합니다. `-Pjson`을
+  생략하면 이 경로를 씁니다(5.2절).
 
 ## 2. 준비
 
@@ -120,6 +126,7 @@ JSON 형식을 골라 저장합니다. 이 파일이 4장의 입력입니다.
 
 > ChartDB는 불러오고 내보낼 때마다 `id`를 새로 붙입니다. 그래서 변환기는 `id`가 아니라 이름
 > (`스키마.테이블.컬럼`)으로 대상을 찾고 비교합니다. 내보낸 파일의 id가 바뀌어 있어도 정상입니다.
+> 내보낸 JSON은 `docs/<도메인>.chartdb.json`에 덮어써 저장해 두면 다음 변환의 `-Pbase`가 됩니다.
 
 ### 3.5 SQL로도 확인하기
 
@@ -138,9 +145,11 @@ ChartDB의 **File → Export SQL**에서 DB 종류를 고르면 같은 다이어
     -Ppackage=com.acme.shop
 ```
 
+이미 있는 blueprint에 반영할 때는 이 명령이 아니라 `-Pbase`를 씁니다(4.5절).
+
 | 옵션 | 필수 | 뜻 | 기본값 |
 |---|---|---|---|
-| `-Pjson` | ○ | ChartDB에서 내보낸 JSON 파일 | |
+| `-Pjson` | | ChartDB에서 내보낸 JSON 파일 | `<프로젝트>/docs/<도메인>.chartdb.json` |
 | `-Pblueprint` | ○ | blueprint 루트 폴더. 보통 `src/main/resources/blueprint` | |
 | `-Pdomain` | | 도메인 이름. `<blueprint>/<domain>/` 폴더가 됩니다 | `erd` |
 | `-Ppackage` | | 생성될 코드의 기본 패키지 | `com.example.<domain>` |
@@ -225,16 +234,16 @@ ChartDB의 `catalog.products` 테이블은 `model/catalog.yml`에서 이렇게 �
 (`-Pblueprint`가 `-Pbase` 역할).
 
 ```bash
-# 1) blueprint -> JSON, 2) ChartDB에서 고치고 내보내기, 3) 반영
+# 1) blueprint -> JSON, 2) ChartDB에서 고치고 docs/<도메인>.chartdb.json으로 내보내기, 3) 반영
 ./gradlew :elasticore-project:elasticore-chartdb:chartdbToYaml \
-    -Pjson=build/petstore.chartdb.json \
     -Pbase=elasticore-project/elasticore-sample-petstore/src/main/resources/blueprint \
     -Parchitecture=hexagonal [-PdryRun=true]
+# JSON이 다른 곳에 있으면 -Pjson=<파일>
 ```
 
 | 옵션 | 필수 | 뜻 |
 |---|---|---|
-| `-Pjson` | | ChartDB에서 내보낸(고친) JSON. 없으면 `<프로젝트>/docs/<도메인>.chartdb.json`(5.2절) |
+| `-Pjson` | | ChartDB에서 내보낸(고친) JSON. 생략하면 `<프로젝트>/docs/<도메인>.chartdb.json`(5.2절) |
 | `-Pbase` | ○ | 반영할 기존 blueprint 루트 (`chartdbSync`에서는 `-Pblueprint`) |
 | `-Parchitecture` | | `chartdbToJson` 때 준 값과 같은 값 |
 | `-Poutput`, `-Pdatabase`, `-Pcomments`, `-Pdefaults`, `-PoracleVersion` | | `chartdbToJson` 때 준 값과 같은 값(5.1.1절). `-Pdatabase`는 생략하면 JSON의 DB 종류를 따름 |
@@ -242,9 +251,9 @@ ChartDB의 `catalog.products` 테이블은 `model/catalog.yml`에서 이렇게 �
 
 동작: 지금 blueprint가 주는 다이어그램을 계산해서 고친 JSON과 **이름 기준으로** 비교하고(ChartDB가 id를 새로
 매기므로 id는 보지 않습니다. 이름은 적힌 그대로, 대소문자까지 비교합니다), 차이마다 해당 줄을 고칩니다.
-이름을 바꾼 테이블·컬럼은 9장의 규칙으로 찾아서 선언한 줄의 이름을 바꿉니다.
+이름을 바꾼 테이블·컬럼은 9.2절의 규칙으로 찾아서 선언한 줄의 이름을 바꿉니다.
 
-JSON은 blueprint가 **담을 수 있는 만큼으로** 비교합니다. JSON을 blueprint로 썼다가 다시 읽은 모양(9장)과
+JSON은 blueprint가 **담을 수 있는 만큼으로** 비교합니다. JSON을 blueprint로 썼다가 다시 읽은 모양(9.1절)과
 지금 blueprint가 같은 요소는 고친 것이 아닙니다. 그래서 ChartDB의 표기(`character varying` ↔ `varchar`,
 `timestamp with time zone` ↔ `timestamptz`)나 blueprint가 담지 못하는 정보(위치, 색,
 area, note, collation, 인덱스 종류, check 제약)만 다르면 아무 줄도 바뀌지 않습니다.
@@ -258,6 +267,8 @@ area, note, collation, 인덱스 종류, check 제약)만 다르면 아무 줄�
 | 참조 컬럼의 NOT NULL | 참조 필드의 `!` (`category: Category` → `Category!`) |
 | 인덱스 추가·삭제 | 엔티티 `meta:` 줄의 `@Index(name=…, columnList=…)` |
 | 테이블 추가 | 그 도메인 모델 파일 끝에 엔티티 하나 |
+| 컬럼 이름 변경 | 그 필드 줄의 이름(`imagePath:` → `imageUrl:`, 값 열 정렬 유지). 다른 곳에서 그 필드 이름을 쓰면 이름은 두고 `@Column(name="image_url")` |
+| 테이블 이름 변경 | 엔티티 이름(`Country:` → `Countries:`). 다른 곳에서 그 엔티티를 쓰면 이름은 두고 `meta:` 줄에 `@table(countries)`. 스키마가 바뀌면 `@schema(…)` |
 | 위치·색·area·note, collation, 인덱스 종류 등 ChartDB 정보만 변경 | 아무 파일도 쓰지 않음 (blueprint가 담지 않는 정보) |
 | 아무것도 안 고침 | 아무 파일도 쓰지 않음 |
 
@@ -268,6 +279,7 @@ area, note, collation, 인덱스 종류, check 제약)만 다르면 아무 줄�
 ```
 [chartdb] applied      shop/model/entity.yml:45 Product.category: Category @dtype(CategoryDTO) @ManyToOne …  ->  Category! @dtype(CategoryDTO) @ManyToOne …
 [chartdb] applied      shop/model/entity.yml:47 added: memoText: string(300)
+[chartdb] applied      shop/model/entity.yml:32 Item.imagePath: column image_path renamed to image_url  imagePath:   string(100)  ->  imageUrl:    string(100)
 [chartdb] NOT APPLIED  shop_products.created_by changed (varchar(50) -> varchar(222)): it is inherited from AuditEntity, … change AuditEntity.createdBy yourself
 [chartdb] DIFFERS      - column shop_products.created_by varchar(50)
 [chartdb] DIFFERS      + column shop_products.created_by varchar(222)
@@ -289,7 +301,9 @@ area, note, collation, 인덱스 종류, check 제약)만 다르면 아무 줄�
 | 생성기가 만드는 테이블·컬럼(조인·감사·outbox 테이블, `_bidx`, JOINED 자식의 키) | 선언하는 줄이 없음 |
 | 테이블 삭제 | 다른 엔티티·DTO·규칙이 그 엔티티를 부를 수 있음 |
 | 참조 컬럼의 타입 | 대상 엔티티의 키 타입을 따름 |
-| 유지되는 컬럼에 대한 FK(관계) 추가·삭제, 컬럼 이름 변경 | 이름 변경은 "삭제 + 추가"로 보이므로 미리 `-PdryRun=true`로 확인 |
+| 유지되는 컬럼에 대한 FK(관계) 추가·삭제 | 참조 필드로 바꾸는 일은 다른 줄·DTO에 영향이 있어 직접 고침 |
+| 참조 컬럼(`item_id`)·임베디드·상속 컬럼의 이름 변경 | 컬럼 이름이 필드 이름과 대상의 키에서 나오므로 필드나 값 객체를 직접 고침 |
+| 이름 변경으로 찾지 못한 변경(이름도 컬럼도 많이 다름) | "컬럼 삭제 + 추가"로 반영되고, 테이블이면 삭제가 `NOT APPLIED`. `-PdryRun=true`로 미리 확인(11장) |
 | DSL에 타입 단어가 없는 DB 타입 | 추가 시에는 `string` + `@columnDef('…')`로 쓰고, 변경은 보고만 함 |
 
 `dto.yml`, `port/*.yml`, `states`, 권한 설정은 건드리지 않습니다. 삭제한 필드를 DTO나 규칙이 쓰고 있으면
@@ -304,6 +318,8 @@ area, note, collation, 인덱스 종류, check 제약)만 다르면 아무 줄�
     -Pblueprint=build/shop-blueprint \
     -Pjson=build/shop.chartdb.json
 ```
+
+기존 다이어그램이 있으면 `-Pbase`를 붙입니다(5.2절).
 
 | 옵션 | 필수 | 뜻 | 기본값 |
 |---|---|---|---|
@@ -401,7 +417,7 @@ JSON은 `<프로젝트>/docs/<도메인>.chartdb.json`에 두고 blueprint와 �
 | 타입·길이·NOT NULL·키·자동 증가·unique | 그 컬럼의 해당 속성만 |
 | `@Index` 추가·삭제·변경 | 그 인덱스만 |
 | 참조 추가·삭제, 1:1 ↔ N:1 | 그 관계만 |
-| 엔티티·필드 이름 변경 | 그 테이블·컬럼의 이름만. id·위치·색·관계 유지(9장의 이름 변경 규칙) |
+| 엔티티·필드 이름 변경 | 그 테이블·컬럼의 이름만. id·위치·색·관계·인덱스 유지(9.2절) |
 | 아무것도 안 고침 | 아무것도 안 바뀜. `-Pjson`이 `-Pbase`와 같으면 파일도 쓰지 않음 |
 
 그대로 두는 것: 테이블·컬럼·인덱스·관계·area·note의 `id`, 위치, 색, 너비, area, note, dependency, 컬럼 순서,
@@ -409,7 +425,7 @@ collation, 인덱스 종류, check 제약, 관계 이름, 커스텀 타입, 다�
 테이블·컬럼·인덱스·관계(예: ChartDB에서만 그린 테이블).
 
 비교는 이름 기준이고 대소문자까지 적힌 그대로입니다. 이름 변경은 따로 찾습니다. 같은 사실을 다르게 적은 것은
-바뀐 것으로 보지 않습니다(9장).
+바뀐 것으로 보지 않습니다(9.1절).
 콘솔에는 바뀐 것이 한 줄씩 `applied`로 나옵니다.
 
 ```
@@ -417,6 +433,8 @@ collation, 인덱스 종류, check 제약, 관계 이름, 커스텀 타입, 다�
 [chartdb] applied      ps_item.bar_code added (varchar(20))
 [chartdb] applied      table ps_wish_list added
 [chartdb] applied      relationship ps_wish_list.item_id>ps_item.item_id added
+[chartdb] applied      table ps_country renamed to ps_countries
+[chartdb] applied      ps_item.description renamed to details
 ```
 
 ### 5.3 새로 그릴 때 (-Pbase 없음)
@@ -572,10 +590,8 @@ ChartDB의 SQL은 표기가 달라서 다음은 같은 것으로 봅니다.
 
 ## 7. 일상 작업 순서
 
-**ERD에서 시작할 때**
-
 JSON 파일(`<프로젝트>/docs/<도메인>.chartdb.json`)과 blueprint를 둘 다 버전 관리에 넣고, 한쪽을 고치면
-`-Pbase`로 다른 쪽에 바뀐 부분만 반영합니다.
+`-Pbase`로 다른 쪽에 바뀐 부분만 반영합니다. 한쪽에만 있는 정보(9장)는 각자의 파일에 남습니다.
 
 **ERD에서 시작할 때**
 
@@ -593,13 +609,18 @@ JSON 파일(`<프로젝트>/docs/<도메인>.chartdb.json`)과 blueprint를 둘 
 
 **ERD를 고친 뒤 blueprint를 갱신할 때**
 
-1. ChartDB에서 ERD를 고치고 JSON으로 내보냅니다(손으로 쓴 blueprint라면 먼저 `chartdbToJson`으로 JSON을 만듭니다).
-2. `chartdbToYaml -Pbase=<blueprint> -PdryRun=true`로 바뀔 줄과 적용되지 않을 변경을 먼저 봅니다.
+1. ChartDB에서 `docs/shop.chartdb.json`을 불러와 고치고, 같은 파일로 내보냅니다. JSON이 아직 없는 blueprint라면
+   먼저 `chartdbToJson -Pblueprint=<blueprint> -Pbase`로 만듭니다(파일이 없으면 새로 그림).
+2. `chartdbToYaml -Pbase=<blueprint> -PdryRun=true`로 바뀔 줄과 적용되지 않을 변경을 먼저 봅니다. 이름 변경이
+   `renamed`로 나오는지, 삭제 + 추가로 나오는지도 여기서 확인합니다.
 3. `chartdbToYaml -Pbase=<blueprint>`로 반영하고, `NOT APPLIED`로 나온 것은 직접 고칩니다.
 4. `elcore3`으로 코드를 다시 생성합니다.
 
 **주의** — `-Pbase` 없는 `chartdbToYaml -Pforce=true`는 `env.yml`과 `model/*.yml`을 다시 씁니다. 이미 있는
 blueprint에는 `-Pbase`를 쓰세요. `-Pbase` 없는 `chartdbToJson`도 그림을 새로 그리므로 정리한 배치가 없어집니다.
+
+**이름을 크게 바꿀 때** — 이름과 컬럼을 한꺼번에 많이 바꾸면 이름 변경으로 찾지 못할 수 있습니다(9.2절). 이름만
+먼저 바꿔 반영하고, 나머지 변경은 그다음에 하면 안전합니다.
 
 ## 8. 변환 규칙
 
@@ -613,7 +634,8 @@ blueprint에는 `-Pbase`를 쓰세요. `-Pbase` 없는 `chartdbToJson`도 그림
 
 DSL 이름에서 생성기가 유도하는 DB 이름이 원래 이름과 다르면 `@table(...)`, `@Column(...)`/`@col(...)`으로
 원래 이름을 적어 둡니다. Java 예약어나 생성기가 쓰는 이름과 겹치면 필드 이름을 바꾸고 원래 컬럼 이름을
-같은 방식으로 남깁니다.
+같은 방식으로 남깁니다. 대소문자도 그대로 남습니다: ChartDB의 `User` 테이블은 `@table(User)`이고, 다시
+JSON으로 그리면 `User`입니다.
 
 ### 8.2 구조
 
@@ -690,7 +712,9 @@ DSL 타입마다 표준 DB 타입이 하나 있습니다. ChartDB의 타입이 �
 어느 쪽도 상대편 정보를 자기 파일에 따로 저장하지 않습니다. 대신 `-Pbase`로 상대편 기존 파일을 받아서 그
 파일을 직접 고칩니다.
 
-**바뀐 것을 가려내는 방법.** 두 파일이 같은 사실을 다르게 적는 경우가 있습니다(ChartDB의
+### 9.1 바뀐 것을 가려내는 방법
+
+두 파일이 같은 사실을 다르게 적는 경우가 있습니다(ChartDB의
 `timestamp_with_time_zone`과 blueprint의 `timestamptz`, ChartDB의 N:M 관계와 blueprint의 조인 테이블,
 `serial`과 `int` + 자동 증가, 컬럼의 UNIQUE와 unique 인덱스). 그래서 기존 JSON을 blueprint로 한 번
 쓰고 다시 읽은 모양("JSON을 blueprint가 말하는 모양")을 같이 만들어 요소마다 비교합니다.
@@ -705,7 +729,9 @@ DSL 타입마다 표준 DB 타입이 하나 있습니다. ChartDB의 타입이 �
 JSON → YAML(`-Pbase`)도 같은 방법으로 비교하므로, ChartDB 표기만 다르거나 blueprint가 담지 못하는 정보만
 다르면 바뀌는 줄이 없습니다.
 
-**이름 변경.** 이름으로 맞추므로, 그냥 두면 이름을 바꾼 테이블·컬럼은 "삭제 + 추가"가 되어 id·위치·어노테이션을
+### 9.2 이름 변경
+
+이름으로 맞추므로, 그냥 두면 이름을 바꾼 테이블·컬럼은 "삭제 + 추가"가 되어 id·위치·어노테이션을
 잃습니다. 그래서 먼저 이름 변경을 찾습니다.
 
 | 무엇 | 같은 것으로 보는 조건 |
@@ -725,11 +751,30 @@ JSON → YAML(`-Pbase`)도 같은 방법으로 비교하므로, ChartDB 표기�
   적습니다. 참조 필드의 컬럼(`item_id`), 임베디드·상속 컬럼은 `NOT APPLIED`로 알려 줍니다. `@Index`의
   `columnList`에 있는 옛 컬럼 이름도 바꿉니다.
 
-**대소문자.** 이름은 적힌 그대로 비교합니다. `User`와 `user`는 다른 테이블이고, `@table(User)`는 `User`
-테이블입니다.
+예: 다음은 모두 이름 변경으로 찾습니다.
 
-이전 버전이 만든 `chartdb.yml`은 더 이상 읽지도 쓰지도 않습니다. 지워도 됩니다. 그 안의 배치를 살리려면 이전
-버전으로 JSON을 한 번 만들어 두고, 그 JSON을 `-Pbase`로 쓰면 됩니다.
+| 바꾼 것 | 근거 |
+|---|---|
+| `ps_country` → `ps_countries` | 이름 유사도 0.73, 컬럼 같음 |
+| `printable_name` → `print_name` (같은 `varchar`) | 이름 유사도 0.69, 타입 같음 |
+| `item.name` → `item_name` | 한쪽이 다른 쪽을 포함(0.75), 타입 같음 |
+| `description` → `details` (같은 자리, 같은 타입) | 남은 컬럼이 양쪽에 하나씩, 앞뒤 컬럼 같음 |
+
+`ps_country`를 지우고 컬럼이 전혀 다른 `ps_shelf`를 추가하면 이름 변경이 아니라 삭제 + 추가입니다.
+
+### 9.3 대소문자
+
+이름은 적힌 그대로 비교합니다. `User`와 `user`는 다른 테이블이고, `@table(User)`는 `User` 테이블입니다.
+(이름 변경의 유사도만 대소문자를 무시하고 잽니다.)
+
+### 9.4 이전 버전에서 넘어올 때 (chartdb.yml)
+
+이전 버전은 YAML에 없는 ChartDB 정보(배치 등)를 blueprint 폴더의 `chartdb.yml`에 따로 저장했습니다. 지금은
+그 정보를 JSON에만 두고 `-Pbase`로 유지하므로, `chartdb.yml`은 읽지도 쓰지도 않습니다.
+
+- ChartDB에서 내보낸 JSON이 이미 있으면: 그 JSON을 `docs/<도메인>.chartdb.json`에 두고 `chartdb.yml`을 지웁니다.
+- `chartdb.yml`에만 배치가 남아 있으면: 이전 버전(`c3ab3cfa`)으로 `chartdbToJson`을 한 번 실행해 그 배치가 들어간
+  JSON을 `docs/<도메인>.chartdb.json`에 만든 뒤 `chartdb.yml`을 지웁니다. 그다음부터는 그 JSON이 `-Pbase`입니다.
 
 ## 10. 콘솔 메시지 읽는 법
 
@@ -742,6 +787,7 @@ JSON → YAML(`-Pbase`)도 같은 방법으로 비교하므로, ChartDB 표기�
 | `note` | 변환기가 내린 결정. 예: `jsonb is not a type the DSL has; kept as a string with @columnDef` | 확인만 |
 | `not carried into the blueprint (…)` | 다이어그램에는 있지만 blueprint에 넣지 않은 항목의 종류와 개수 | 확인만. JSON에 남아 있음 |
 | `applied` | `-Pbase`로 고친 줄(YAML) 또는 고친 요소(JSON) | 확인 |
+| `applied … renamed to …` | 이름 변경으로 찾은 것(9.2절). YAML에서 `(the field keeps its name: … is named elsewhere)`가 붙으면 이름은 두고 `@Column`/`@table`을 썼다는 뜻 | 의도한 이름 변경인지 확인 |
 | `NOT APPLIED` / `DIFFERS` | 한 줄로 반영하지 못한 변경 / 반영 후에도 남은 차이(4.5절) | 직접 고침 |
 | `WARN` | 입력에 문제가 있어 그 부분을 빼고 변환함. 예: 없는 테이블을 가리키는 관계 | 원본 다이어그램 수정 |
 | `DSL` | 만든 blueprint를 ElastiCORE 로더가 읽으며 낸 메시지 | 비어 있어야 정상. 나오면 변환기 문제 |
@@ -761,7 +807,11 @@ JSON → YAML(`-Pbase`)도 같은 방법으로 비교하므로, ChartDB 표기�
 | ChartDB가 “Error importing diagram”을 냄 | ChartDB JSON이 아니거나 손으로 고치다 형식이 깨진 파일입니다. `chartdbToJson`으로 다시 만듭니다 |
 | 되돌린 JSON의 `id`가 원본과 다름 | `-Pbase` 없이 만들었기 때문입니다. `-Pbase`를 주면 기존 요소의 id가 유지되고, 새 요소만 새 id를 받습니다 |
 | 자동 배치가 마음에 안 듦 | ChartDB에서 정리한 뒤 내보내고, 다음부터는 그 JSON을 `chartdbToJson -Pbase`로 씁니다 |
-| 이전 버전의 `chartdb.yml`이 남아 있음 | 더 이상 쓰지 않습니다(9장). 지워도 됩니다 |
+| 이전 버전의 `chartdb.yml`이 남아 있음 | 더 이상 쓰지 않습니다. 배치를 옮기는 방법은 9.4절 |
+| 이름을 바꿨는데 삭제 + 추가로 나옴 | 이름이 너무 다르거나 컬럼도 많이 바뀌었거나, 비슷한 후보가 둘이라 추측하지 않은 경우입니다(9.2절). 이름만 먼저 바꿔 반영한 뒤 나머지를 고칩니다 |
+| 다른 컬럼인데 이름 변경으로 나옴 | 같은 자리·같은 타입의 컬럼 하나를 지우고 하나를 추가하면 이름 변경으로 봅니다. 삭제와 추가를 따로 두 번 반영합니다 |
+| `User`와 `user`가 둘 다 생김 | 대소문자를 적힌 그대로 비교합니다(9.3절). 한쪽 표기로 맞춥니다 |
+| `docs/…chartdb.json`이 아닌 곳에 써짐 | `-Pjson`을 생략하면 blueprint의 프로젝트 기준 `docs/<도메인들을 -로 이은 이름>.chartdb.json`입니다(5.2절). 다른 경로는 `-Pjson`으로 줍니다 |
 | 뷰의 SELECT 문이 안 넘어옴 | ChartDB 다이어그램 JSON에 뷰의 SQL이 없습니다. 변환 대상이 아닙니다 |
 | `Unsupported class file major version` 등 Gradle 오류 | wrapper 버전을 확인합니다(2장) |
 
@@ -771,11 +821,14 @@ JSON → YAML(`-Pbase`)도 같은 방법으로 비교하므로, ChartDB 표기�
 Jackson(databind, dataformat-yaml)이 필요합니다.
 
 ```
-io.elasticore.chartdb.ChartDbConverter to-yaml --json=… --blueprint=… [--domain=…] [--package=…] [--expose=20] [--force=true]
-io.elasticore.chartdb.ChartDbConverter to-yaml --json=… --base=<기존 blueprint> [to-json에 준 옵션] [--dryRun=true]
-io.elasticore.chartdb.ChartDbConverter to-json --blueprint=… --json=… [--base=<기존 JSON>] [--database=postgresql|h2|oracle|sqlserver] [--name=…]
+io.elasticore.chartdb.ChartDbConverter to-yaml [--json=…] --blueprint=… [--domain=…] [--package=…] [--expose=20] [--force=true]
+io.elasticore.chartdb.ChartDbConverter to-yaml [--json=…] --base=<기존 blueprint> [to-json에 준 옵션] [--dryRun=true]
+io.elasticore.chartdb.ChartDbConverter to-json --blueprint=… [--json=…] [--base[=<기존 JSON>]] [--database=postgresql|h2|oracle|sqlserver] [--name=…]
                                                [--architecture=layered|ddd|hexagonal[/kotlin]] [--comments=false|true|all]
                                                [--defaults=true] [--oracleVersion=23]
 io.elasticore.chartdb.ChartDbConverter sync    --json=… --blueprint=… [to-json에 준 옵션] [--dryRun=true]
 io.elasticore.chartdb.ChartDbConverter verify  --json=… [--work=build/chartdb-verify]
 ```
+
+`--json`을 생략하면 `<프로젝트>/docs/<도메인>.chartdb.json`입니다. to-json의 값 없는 `--base=`는 그 `--json` 파일
+자신이고, 아직 없으면 새로 그립니다.
