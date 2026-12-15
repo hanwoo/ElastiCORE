@@ -74,3 +74,10 @@ elasticore-project/*/src/main/resources/blueprint/elasticore-*.md
 # Local databases and traces from running samples
 *.mv.db
 *.trace.db
+.bkit
+
+# The ChartDB checkout the chartdb check builds, with the module's tools/ files
+# copied into src/__ext/ (templates.test.ts, validate.test.ts, ...). The
+# originals are elasticore-project/elasticore-chartdb/tools/.
+elasticore-project/elasticore-chartdb/build/
+**/chartdb-src/
